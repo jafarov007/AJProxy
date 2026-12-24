@@ -1,10 +1,18 @@
-use egui::{self, RichText, Color32, Stroke, Rounding, FontFamily, ScrollArea};
-use crate::models::*;
-use crate::theme::*;
-use crate::proxy::store::{PENDING_WS_FRAMES, set_ws_intercept_enabled, PendingWsFrame};
-use crate::proxy::websocket::protocol::WsRawFrame;
+use egui::{Label, Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
 
-fn build_raw_frame(opcode: &WsOpcode, payload_text: &str, _raw_bytes: &[u8], fallback_opcode_u8: u8) -> WsRawFrame {
+use super::{direction, direction_label, opcode_name};
+use crate::models::*;
+use crate::proxy::store::{set_ws_intercept_enabled, PendingWsFrame, PENDING_WS_FRAMES};
+use crate::proxy::websocket::protocol::WsRawFrame;
+use crate::theme::*;
+use crate::ui::widgets::*;
+
+fn build_raw_frame(
+    opcode: &WsOpcode,
+    payload_text: &str,
+    _raw_bytes: &[u8],
+    fallback_opcode_u8: u8,
+) -> WsRawFrame {
     let opcode_u8 = match opcode {
         WsOpcode::Text => 0x1,
         WsOpcode::Binary => 0x2,
@@ -17,7 +25,10 @@ fn build_raw_frame(opcode: &WsOpcode, payload_text: &str, _raw_bytes: &[u8], fal
 
     let payload = match opcode {
         WsOpcode::Binary => {
-            let clean_hex: String = payload_text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            let clean_hex: String = payload_text
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect();
             if clean_hex.len() % 2 == 0 && !clean_hex.is_empty() {
                 (0..clean_hex.len())
                     .step_by(2)
@@ -39,344 +50,231 @@ fn build_raw_frame(opcode: &WsOpcode, payload_text: &str, _raw_bytes: &[u8], fal
     }
 }
 
-pub fn render(
-    ui: &mut egui::Ui,
-    state: &mut WsInterceptState,
-    repeater_tabs: &mut Vec<WsRepeaterTab>,
-    active_repeater_tab: &mut usize,
-    ws_sub_tab: &mut WsSubTab,
+fn original_frame(pending: &PendingWsFrame) -> WsRawFrame {
+    build_raw_frame(
+        &pending.opcode,
+        &pending.payload,
+        &pending.payload_bytes,
+        pending.raw_opcode_u8,
+    )
+}
+
+/// Takes the frames picked by `which` out of the queue and answers each one.
+/// A `None` answer drops the frame.
+fn resolve(
+    which: impl Fn(&PendingWsFrame) -> bool,
+    answer: impl Fn(&PendingWsFrame) -> Option<WsRawFrame>,
 ) {
-    let pending_count = if let Ok(lock) = PENDING_WS_FRAMES.lock() {
-        lock.len()
-    } else {
-        0
+    let Ok(mut queue) = PENDING_WS_FRAMES.lock() else {
+        return;
     };
+    queue.retain(|pending| {
+        if !which(pending) {
+            return true;
+        }
+        if let Some(sender) = pending.responder.lock().ok().and_then(|mut r| r.take()) {
+            let _ = sender.send(answer(pending));
+        }
+        false
+    });
+}
 
-    let mut action_forward_all = false;
-    let mut action_drop_all = false;
+/// Returns a tab to open when a frame is sent to the repeater.
+pub fn render(
+    ui: &mut Ui,
+    state: &mut WsInterceptState,
+    connections: &[WsConnection],
+) -> Option<WsRepeaterTab> {
+    let pending: Vec<PendingWsFrame> = PENDING_WS_FRAMES
+        .lock()
+        .map(|queue| queue.clone())
+        .unwrap_or_default();
 
-    // ── Top Toolbar ──────────────────────────────────────────────────
     ui.horizontal(|ui| {
-        ui.label(RichText::new("WebSocket Interceptor").size(14.0).color(TEXT_0).strong());
-        ui.add_space(10.0);
-
-        // Toggle Intercept Status Button
-        let (btn_text, btn_bg, btn_fg) = if state.enabled {
-            ("🛡️ INTERCEPT IS ON", Color32::from_rgb(15, 60, 30), ACCENT_GREEN)
+        let label = if state.enabled {
+            "Holding frames"
         } else {
-            ("⏸️ INTERCEPT IS OFF", BG_RAISED, TEXT_2)
+            "Hold frames"
         };
-
-        if ui.add(
-            egui::Button::new(RichText::new(btn_text).size(12.0).color(btn_fg).strong())
-                .fill(btn_bg)
-                .stroke(Stroke::new(1.0_f32, if state.enabled { ACCENT_GREEN } else { BORDER }))
-                .rounding(Rounding::same(6.0))
-        ).clicked() {
-            state.enabled = !state.enabled;
+        if switch(ui, &mut state.enabled, label, ACCENT_ORANGE).changed() {
             set_ws_intercept_enabled(state.enabled);
-
-            // If turned OFF, flush any pending frames in queue so proxy threads unblock
             if !state.enabled {
-                action_forward_all = true;
+                resolve(|_| true, |p| Some(original_frame(p)));
             }
         }
-
-        if state.enabled {
-            ui.add_space(10.0);
-            let badge_color = if pending_count > 0 { ACCENT_AMBER } else { TEXT_2 };
-            ui.label(RichText::new(format!("📋 {} Frames Paused in Queue", pending_count)).size(11.0).color(badge_color).strong());
-
-            if pending_count > 0 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(
-                        egui::Button::new(RichText::new("❌ Drop All").size(10.0).color(ACCENT_RED).strong())
-                            .fill(Color32::from_rgb(50, 15, 20))
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        action_drop_all = true;
-                    }
-
-                    ui.add_space(6.0);
-
-                    if ui.add(
-                        egui::Button::new(RichText::new("⏩ Forward All").size(10.0).color(ACCENT_GREEN).strong())
-                            .fill(Color32::from_rgb(15, 45, 25))
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        action_forward_all = true;
-                    }
-                });
-            }
+        if !pending.is_empty() {
+            ui.label(RichText::new(format!("{} held", pending.len())).color(ACCENT_ORANGE));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(danger("Drop all")).clicked() {
+                    resolve(|_| true, |_| None);
+                }
+                if ui
+                    .add(secondary(with_icon(icon::FAST_FORWARD, "Forward all")))
+                    .clicked()
+                {
+                    resolve(|_| true, |p| Some(original_frame(p)));
+                }
+            });
         }
     });
+    ui.add_space(2.0);
 
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
-
-    // ── Batch Action Handlers (Forward All / Drop All) ─────────────
-    if action_forward_all {
-        if let Ok(mut lock) = PENDING_WS_FRAMES.lock() {
-            for pending in lock.drain(..) {
-                let frame = build_raw_frame(&pending.opcode, &pending.payload, &pending.payload_bytes, pending.raw_opcode_u8);
-                if let Ok(mut r_lock) = pending.responder.lock() {
-                    if let Some(sender) = r_lock.take() {
-                        let _ = sender.send(Some(frame));
-                    }
-                }
-            }
-        }
-        state.selected_frame_id = None;
-    }
-
-    if action_drop_all {
-        if let Ok(mut lock) = PENDING_WS_FRAMES.lock() {
-            for pending in lock.drain(..) {
-                if let Ok(mut r_lock) = pending.responder.lock() {
-                    if let Some(sender) = r_lock.take() {
-                        let _ = sender.send(None);
-                    }
-                }
-            }
-        }
-        state.selected_frame_id = None;
-    }
-
-    if !state.enabled {
-        section_frame().show(ui, |ui| {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("WebSocket Intercept is currently OFF.").size(13.0).color(TEXT_1).strong());
-                ui.add_space(4.0);
-                ui.label(RichText::new("Click 'INTERCEPT IS OFF' above to pause and modify live incoming and outgoing WebSocket frames.").size(11.0).color(TEXT_2));
-            });
-            ui.add_space(40.0);
-        });
-        return;
-    }
-
-    // ── Sync Selected Frame ID with current queue ────────────────────
-    let pending_snapshot: Vec<PendingWsFrame> = if let Ok(lock) = PENDING_WS_FRAMES.lock() {
-        lock.clone()
-    } else {
-        Vec::new()
-    };
-
-    if pending_snapshot.is_empty() {
-        section_frame().show(ui, |ui| {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Waiting for WebSocket frames...").size(13.0).color(ACCENT_CYAN).strong());
-                ui.add_space(4.0);
-                ui.label(RichText::new("No WebSocket frames are currently paused in the queue.").size(11.0).color(TEXT_2));
-            });
-            ui.add_space(40.0);
-        });
-        return;
-    }
-
-    // Ensure state.selected_frame_id points to a valid pending frame
-    let selected_frame_exists = pending_snapshot.iter().any(|p| Some(p.id) == state.selected_frame_id);
-    if !selected_frame_exists {
-        let first = &pending_snapshot[0];
-        state.selected_frame_id = Some(first.id);
-        state.edited_payload = first.payload.clone();
-        state.edited_opcode = first.opcode.clone();
-    }
-
-    let mut action_forward_selected = false;
-    let mut action_drop_selected = false;
-
-    // ── Workbench Split: Left Pending Queue List | Right Editor ──────
-    ui.columns(2, |cols| {
-        // Left Column: Paused Intercept Queue Stream
-        cols[0].group(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Paused Intercept Queue").size(12.0).color(TEXT_0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} items", pending_snapshot.len())).size(10.0).color(ACCENT_CYAN));
-                });
-            });
-
-            ui.separator();
-            ui.add_space(4.0);
-
-            ScrollArea::vertical()
-                .id_source("ws_intercept_queue_scroll")
-                .show(ui, |ui| {
-                    egui::Grid::new("ws_intercept_queue_grid")
-                        .striped(true)
-                        .num_columns(5)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(RichText::new("#").size(10.0).color(TEXT_1).strong());
-                            ui.label(RichText::new("Conn").size(10.0).color(TEXT_1).strong());
-                            ui.label(RichText::new("Dir").size(10.0).color(TEXT_1).strong());
-                            ui.label(RichText::new("Opcode").size(10.0).color(TEXT_1).strong());
-                            ui.label(RichText::new("Payload Preview").size(10.0).color(TEXT_1).strong());
-                            ui.end_row();
-
-                            for pending in &pending_snapshot {
-                                let is_selected = state.selected_frame_id == Some(pending.id);
-
-                                let (dir_icon, dir_color) = match pending.direction {
-                                    WsDirection::ClientToServer => ("⬆️ Client", ACCENT_GREEN),
-                                    WsDirection::ServerToClient => ("⬇️ Server", ACCENT_BLUE),
-                                };
-
-                                if ui.add(
-                                    egui::SelectableLabel::new(
-                                        is_selected,
-                                        RichText::new(format!("{}", pending.id)).size(10.0).family(FontFamily::Monospace)
-                                    )
-                                ).clicked() {
-                                    state.selected_frame_id = Some(pending.id);
-                                    state.edited_payload = pending.payload.clone();
-                                    state.edited_opcode = pending.opcode.clone();
-                                }
-
-                                ui.label(RichText::new(format!("WS #{}", pending.connection_id)).size(10.0).color(TEXT_2).family(FontFamily::Monospace));
-                                ui.label(RichText::new(dir_icon).size(10.0).color(dir_color).strong());
-                                ui.label(RichText::new(pending.opcode.label()).size(10.0).color(ACCENT_CYAN).strong());
-
-                                let payload_short = if pending.payload.len() > 30 {
-                                    format!("{}...", &pending.payload[..30])
-                                } else {
-                                    pending.payload.clone()
-                                };
-                                ui.label(RichText::new(&payload_short).size(10.0).color(TEXT_0).family(FontFamily::Monospace));
-
-                                ui.end_row();
-                            }
-                        });
-                });
-        });
-
-        // Right Column: Selected Frame Content Editor & Action Controls
-        cols[1].group(|ui| {
-            let current_selected = pending_snapshot.iter().find(|p| Some(p.id) == state.selected_frame_id);
-
-            if let Some(pending) = current_selected {
-                let (dir_text, dir_color) = match pending.direction {
-                    WsDirection::ClientToServer => ("⬆️ Outbound Client Frame", ACCENT_GREEN),
-                    WsDirection::ServerToClient => ("⬇️ Inbound Server Frame", ACCENT_BLUE),
-                };
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(dir_text).size(12.0).color(dir_color).strong());
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(
-                            egui::Button::new(RichText::new("▶️ Forward Selected").size(11.0).color(TEXT_0).strong())
-                                .fill(ACCENT_BLUE)
-                                .rounding(Rounding::same(4.0))
-                        ).clicked() {
-                            action_forward_selected = true;
-                        }
-
-                        ui.add_space(4.0);
-
-                        if ui.add(
-                            egui::Button::new(RichText::new("✖ Drop").size(11.0).color(ACCENT_RED).strong())
-                                .fill(BG_RAISED)
-                                .stroke(Stroke::new(1.0_f32, ACCENT_RED))
-                                .rounding(Rounding::same(4.0))
-                        ).clicked() {
-                            action_drop_selected = true;
-                        }
-
-                        ui.add_space(4.0);
-
-                        // Feature: Send to Repeater from Intercept!
-                        if ui.add(
-                            egui::Button::new(RichText::new("➡️ Repeater").size(11.0).color(ACCENT_CYAN).strong())
-                                .fill(BG_RAISED)
-                                .rounding(Rounding::same(4.0))
-                        ).clicked() {
-                            let new_tab = WsRepeaterTab {
-                                name: format!("Repeater #{}", repeater_tabs.len() + 1),
-                                target_url: format!("WS #{}", pending.connection_id),
-                                is_connected: true,
-                                send_opcode: state.edited_opcode.clone(),
-                                payload_input: state.edited_payload.clone(),
-                                log_messages: vec![],
-                            };
-                            repeater_tabs.push(new_tab);
-                            *active_repeater_tab = repeater_tabs.len() - 1;
-                            *ws_sub_tab = WsSubTab::Repeater;
-                        }
-                    });
-                });
-
-                ui.separator();
-                ui.add_space(4.0);
-
-                egui::Grid::new("ws_intercept_single_edit_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Connection ID:").size(11.0).color(TEXT_1).strong());
-                        ui.label(RichText::new(format!("WS #{}", pending.connection_id)).size(11.0).color(TEXT_0).family(FontFamily::Monospace));
-                        ui.end_row();
-
-                        ui.label(RichText::new("Opcode:").size(11.0).color(TEXT_1).strong());
-                        ui.horizontal(|ui| {
-                            let opcodes = [WsOpcode::Text, WsOpcode::Binary, WsOpcode::Ping, WsOpcode::Pong, WsOpcode::Close, WsOpcode::Continuation];
-                            for op in opcodes {
-                                if ui.selectable_label(state.edited_opcode == op, RichText::new(op.label()).size(10.0)).clicked() {
-                                    state.edited_opcode = op;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    });
-
-                ui.add_space(6.0);
-                ui.label(RichText::new("Payload Editor:").size(11.0).color(TEXT_1).strong());
-                ui.add_space(4.0);
-
-                ui.add(
-                    egui::TextEdit::multiline(&mut state.edited_payload)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(12)
+    if pending.is_empty() {
+        surface().show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            if state.enabled {
+                empty_state(
+                    ui,
+                    icon::HAND_PALM,
+                    "Waiting for the next frame",
+                    "It will be held here so you can edit, forward or drop it.",
                 );
             } else {
-                ui.add_space(40.0);
-                ui.label(RichText::new("Select a frame from the queue list on the left to inspect and edit.").size(11.0).color(TEXT_2));
+                empty_state(
+                    ui,
+                    icon::HAND_PALM,
+                    "Frames pass straight through",
+                    "Turn on Hold frames to edit messages in both directions.",
+                );
             }
         });
-    });
-
-    // ── Single Frame Action Handlers (Forward Selected / Drop Selected) ──
-    if (action_forward_selected || action_drop_selected) && state.selected_frame_id.is_some() {
-        let target_id = state.selected_frame_id.unwrap();
-        let mut target_pending = None;
-
-        if let Ok(mut lock) = PENDING_WS_FRAMES.lock() {
-            if let Some(pos) = lock.iter().position(|p| p.id == target_id) {
-                target_pending = Some(lock.remove(pos));
-            }
-        }
-
-        if let Some(pending) = target_pending {
-            let responder_mutex = pending.responder.clone();
-            let mut sender_opt = None;
-            if let Ok(mut lock) = responder_mutex.lock() {
-                sender_opt = lock.take();
-            }
-
-            if let Some(sender) = sender_opt {
-                if action_forward_selected {
-                    let modified_frame = build_raw_frame(&state.edited_opcode, &state.edited_payload, &pending.payload_bytes, pending.raw_opcode_u8);
-                    let _ = sender.send(Some(modified_frame));
-                } else if action_drop_selected {
-                    let _ = sender.send(None);
-                }
-            }
-        }
-
-        state.selected_frame_id = None;
+        return None;
     }
+
+    if !pending
+        .iter()
+        .any(|p| Some(p.id) == state.selected_frame_id)
+    {
+        select(state, &pending[0]);
+    }
+    egui::SidePanel::left("ws_intercept_queue")
+        .resizable(true)
+        .show_separator_line(false)
+        .default_width(360.0)
+        .width_range(240.0..=600.0)
+        .frame(egui::Frame::none().inner_margin(Margin {
+            right: 8.0,
+            ..Margin::ZERO
+        }))
+        .show_inside(ui, |ui| {
+            pane(ui, "Queue", |_| {}, |ui| queue(ui, &pending, state));
+        });
+
+    let mut to_repeater = None;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| {
+            if let Some(item) = pending
+                .iter()
+                .find(|p| Some(p.id) == state.selected_frame_id)
+            {
+                to_repeater = editor(ui, state, item, connections);
+            }
+        });
+    to_repeater
+}
+
+fn select(state: &mut WsInterceptState, item: &PendingWsFrame) {
+    state.selected_frame_id = Some(item.id);
+    state.edited_payload = item.payload.clone();
+    state.edited_opcode = item.opcode.clone();
+}
+
+fn queue(ui: &mut Ui, pending: &[PendingWsFrame], state: &mut WsInterceptState) {
+    ScrollArea::vertical()
+        .id_source("ws_queue")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .inner_margin(Margin::same(6.0))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for item in pending {
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 30.0),
+                            Sense::click(),
+                        );
+                        let is_selected = state.selected_frame_id == Some(item.id);
+                        if is_selected || response.hovered() {
+                            let fill = if is_selected { ROW_SELECTED } else { BG_RAISED };
+                            ui.painter().rect_filled(rect, Rounding::same(RADIUS), fill);
+                        }
+                        let mut row = ui.child_ui(
+                            rect.shrink2(Vec2::new(8.0, 0.0)),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                        );
+                        direction_label(&mut row, &item.direction);
+                        row.label(muted(format!("#{}", item.connection_id)));
+                        let preview: String = item.payload.chars().take(200).collect();
+                        row.add(Label::new(mono(preview.replace('\n', " "))).truncate(true));
+                        if response.clicked() {
+                            select(state, item);
+                        }
+                    }
+                });
+        });
+}
+
+fn editor(
+    ui: &mut Ui,
+    state: &mut WsInterceptState,
+    item: &PendingWsFrame,
+    connections: &[WsConnection],
+) -> Option<WsRepeaterTab> {
+    let mut to_repeater = None;
+    let (_, _, title) = direction(&item.direction);
+    pane_with(
+        ui,
+        title,
+        state,
+        |ui, state| {
+            if ui.add(primary(with_icon(icon::PLAY, "Forward"))).clicked() {
+                resolve(
+                    |p| p.id == item.id,
+                    |p| {
+                        Some(build_raw_frame(
+                            &state.edited_opcode,
+                            &state.edited_payload,
+                            &p.payload_bytes,
+                            p.raw_opcode_u8,
+                        ))
+                    },
+                );
+            }
+            if ui.add(danger(with_icon(icon::X, "Drop"))).clicked() {
+                resolve(|p| p.id == item.id, |_| None);
+            }
+            if icon_button(ui, icon::REPEAT, "Send to Repeater").clicked() {
+                to_repeater = connections
+                    .iter()
+                    .find(|c| c.id == item.connection_id)
+                    .map(|c| {
+                        WsRepeaterTab::new(
+                            c.url.clone(),
+                            state.edited_opcode.clone(),
+                            state.edited_payload.clone(),
+                        )
+                    });
+            }
+            egui::ComboBox::from_id_source("ws_edit_opcode")
+                .selected_text(opcode_name(&state.edited_opcode))
+                .show_ui(ui, |ui| {
+                    for opcode in [
+                        WsOpcode::Text,
+                        WsOpcode::Binary,
+                        WsOpcode::Ping,
+                        WsOpcode::Pong,
+                        WsOpcode::Close,
+                        WsOpcode::Continuation,
+                    ] {
+                        let name = opcode_name(&opcode);
+                        ui.selectable_value(&mut state.edited_opcode, opcode, name);
+                    }
+                });
+        },
+        |ui, state| {
+            plain_edit(ui, "ws_edit_payload", &mut state.edited_payload);
+        },
+    );
+    to_repeater
 }

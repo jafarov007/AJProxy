@@ -71,15 +71,21 @@ pub struct WsConnection {
     pub message_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PayloadView {
+    #[default]
+    Text,
+    Json,
+    Hex,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WsHistoryState {
     pub selected_connection_id: Option<u32>,
     pub search_query: String,
     pub filter_opcode: Option<WsOpcode>,
     pub selected_frame_id: Option<u64>,
-    pub inspector_mode: usize, // 0: Raw Text, 1: Hex, 2: JSON
-    pub show_export_modal: bool,
-    pub export_status_msg: String,
+    pub payload_view: PayloadView,
 }
 
 #[derive(Clone, Default)]
@@ -92,23 +98,56 @@ pub struct WsInterceptState {
 
 #[derive(Clone, Debug)]
 pub struct WsRepeaterTab {
+    /// Identifies the tab's socket. Positions change when tabs are closed.
+    pub id: usize,
     pub name: String,
     pub target_url: String,
-    pub is_connected: bool,
     pub send_opcode: WsOpcode,
     pub payload_input: String,
     pub log_messages: Vec<WsFrameEntry>,
 }
 
-impl Default for WsRepeaterTab {
-    fn default() -> Self {
+impl WsRepeaterTab {
+    pub fn new(target_url: String, send_opcode: WsOpcode, payload_input: String) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
-            name: "WS Tab 1".into(),
-            target_url: "wss://echo.websocket.events".into(),
-            is_connected: false,
-            send_opcode: WsOpcode::Text,
-            payload_input: "{\"event\":\"ping\",\"data\":\"hello_ajproxy\"}".into(),
+            id,
+            name: format!("Socket {id}"),
+            target_url: websocket_url(&target_url),
+            send_opcode,
+            payload_input,
             log_messages: vec![],
         }
+    }
+}
+
+/// Captured connections are stored with the scheme of their HTTP upgrade.
+pub fn websocket_url(url: &str) -> String {
+    match url.strip_prefix("http") {
+        Some(rest) => format!("ws{rest}"),
+        None => url.to_string(),
+    }
+}
+
+impl Default for WsRepeaterTab {
+    fn default() -> Self {
+        Self::new(
+            "wss://echo.websocket.events".into(),
+            WsOpcode::Text,
+            "{\"event\":\"ping\",\"data\":\"hello_ajproxy\"}".into(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::websocket_url;
+
+    #[test]
+    fn upgrade_urls_become_websocket_urls() {
+        assert_eq!(websocket_url("http://a/x"), "ws://a/x");
+        assert_eq!(websocket_url("https://a/x"), "wss://a/x");
+        assert_eq!(websocket_url("wss://a/x"), "wss://a/x");
     }
 }

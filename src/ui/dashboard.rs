@@ -1,109 +1,263 @@
-use egui::{self, RichText, ScrollArea, FontFamily};
-use std::collections::HashSet;
+use egui::{Color32, Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
+use std::collections::HashMap;
+
+use super::status_bar::is_listening;
+use super::traffic::table::method_label;
+use super::widgets::*;
 use crate::models::*;
 use crate::theme::*;
 
-pub fn render(ui: &mut egui::Ui, entries: &[HttpEntry], proxy_running: bool) {
-    let total_requests = entries.len();
-    let unique_hosts: HashSet<_> = entries.iter().map(|e| &e.host).collect();
-    let total_bytes: usize = entries.iter().map(|e| e.length).sum();
+/// Returns the tab to switch to when the user follows a link.
+pub fn render(ui: &mut Ui, entries: &[HttpEntry], settings: &AppSettings) -> Option<Tab> {
+    let mut go_to = None;
+    let mut hosts: HashMap<&str, usize> = HashMap::new();
+    for entry in entries {
+        *hosts.entry(&entry.host).or_default() += 1;
+    }
+    let bytes: usize = entries.iter().map(|e| e.length).sum();
+    let average = if entries.is_empty() {
+        "–".to_string()
+    } else {
+        let total: u64 = entries.iter().map(|e| e.duration_ms).sum();
+        format!("{} ms", total / entries.len() as u64)
+    };
 
-    // ── Stats row ─────────────────────────────────────────────────
     ui.columns(4, |cols| {
-        let stats = [
-            ("Captured Packets", format!("{}", total_requests), TEXT_0),
-            ("Proxy Listener", if proxy_running { "Active" } else { "Stopped" }.to_string(), if proxy_running { ACCENT_GREEN } else { ACCENT_RED }),
-            ("Unique Hosts", format!("{}", unique_hosts.len()), TEXT_1),
-            ("Data Transferred", format!("{:.2} KB", total_bytes as f64 / 1024.0), TEXT_1),
-        ];
-
-        for (i, (label, value, color)) in stats.iter().enumerate() {
-            section_frame().show(&mut cols[i], |ui| {
-                ui.label(RichText::new(*label).size(10.0).color(TEXT_2));
-                ui.label(RichText::new(value).size(16.0).color(*color).strong().family(FontFamily::Monospace));
-            });
-        }
+        stat(&mut cols[0], "Requests", &entries.len().to_string());
+        stat(&mut cols[1], "Hosts", &hosts.len().to_string());
+        stat(&mut cols[2], "Received", &format_size(bytes));
+        stat(&mut cols[3], "Average response time", &average);
     });
+    ui.add_space(4.0);
 
+    egui::SidePanel::right("dashboard_side")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_width(332.0)
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| {
+            egui::TopBottomPanel::top("dashboard_status")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_height(186.0)
+                .frame(egui::Frame::none().inner_margin(Margin {
+                    bottom: 8.0,
+                    ..Margin::ZERO
+                }))
+                .show_inside(ui, |ui| {
+                    pane(ui, "Responses", |_| {}, |ui| status_breakdown(ui, entries));
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show_inside(ui, |ui| {
+                    pane(ui, "Busiest hosts", |_| {}, |ui| top_hosts(ui, hosts));
+                });
+        });
+
+    let main = egui::Frame::none().inner_margin(Margin {
+        right: 8.0,
+        ..Margin::ZERO
+    });
+    egui::CentralPanel::default()
+        .frame(main)
+        .show_inside(ui, |ui| {
+            pane_with(
+                ui,
+                "Latest requests",
+                &mut go_to,
+                |ui, go_to| {
+                    if !entries.is_empty() && ui.add(secondary("Open history")).clicked() {
+                        *go_to = Some(Tab::Traffic);
+                    }
+                },
+                |ui, go_to| {
+                    if entries.is_empty() {
+                        *go_to = getting_started(ui, settings);
+                    } else {
+                        latest(ui, entries);
+                    }
+                },
+            );
+        });
+    go_to
+}
+
+fn stat(ui: &mut Ui, label: &str, value: &str) {
+    surface()
+        .inner_margin(Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(muted(label));
+            ui.label(strong(value).size(22.0));
+        });
+}
+
+fn getting_started(ui: &mut Ui, settings: &AppSettings) -> Option<Tab> {
+    let mut go_to = None;
+    egui::Frame::none()
+        .inner_margin(Margin::same(20.0))
+        .show(ui, |ui| {
+            ui.label(strong("No traffic yet").size(15.0));
+            ui.label(muted(
+                "Send something through the proxy and it will show up here.",
+            ));
+            ui.add_space(14.0);
+            let address = format!("127.0.0.1:{}", settings.listen_port);
+            if !is_listening(settings) {
+                notice(
+                    ui,
+                    icon::WARNING,
+                    "The proxy could not open its port. Pick another one in Settings.",
+                    ACCENT_RED,
+                );
+                ui.add_space(8.0);
+            }
+            step(ui, "1", "Start a browser that is already set up", |ui| {
+                if ui
+                    .add(secondary(with_icon(icon::GLOBE, "Open browser")))
+                    .clicked()
+                {
+                    super::top_bar::open_browser(ui.ctx(), settings);
+                }
+            });
+            step(ui, "2", "Or point your own client at the proxy", |ui| {
+                if ui
+                    .add(secondary(format!("{address}  {}", icon::COPY)))
+                    .clicked()
+                {
+                    copy(ui, address.clone(), "Proxy address");
+                }
+            });
+            step(ui, "3", "For HTTPS, trust the AJProxy certificate", |ui| {
+                if ui.add(secondary("Certificate settings")).clicked() {
+                    go_to = Some(Tab::Settings);
+                }
+            });
+        });
+    go_to
+}
+
+fn step(ui: &mut Ui, number: &str, text: &str, action: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 11.0, BG_RAISED);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            number,
+            egui::FontId::new(12.0, semibold()),
+            TEXT_1,
+        );
+        ui.label(RichText::new(text).color(TEXT_0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
+    });
     ui.add_space(6.0);
+}
 
-    // ── Two-column layout ───────────────────────────
-    ui.columns(2, |cols| {
-        // Left: Recent Live Requests
-        section_frame().show(&mut cols[0], |ui| {
-            ui.label(RichText::new("Live Traffic Stream").size(11.0).color(TEXT_0).strong());
-            ui.separator();
-
-            if entries.is_empty() {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("🌐 Waiting for live traffic...").size(13.0).color(TEXT_2));
-                    ui.label(RichText::new("Open 🌐 Browser to start intercepting real packets").size(11.0).color(TEXT_2));
+fn latest(ui: &mut Ui, entries: &[HttpEntry]) {
+    ScrollArea::vertical()
+        .id_source("dashboard_latest")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .inner_margin(Margin::symmetric(12.0, 6.0))
+                .show(ui, |ui| {
+                    for entry in entries.iter().rev().take(60) {
+                        ui.horizontal(|ui| {
+                            ui.set_height(24.0);
+                            ui.label(
+                                mono(entry.timestamp.get(..8).unwrap_or(&entry.timestamp))
+                                    .color(TEXT_2),
+                            );
+                            ui.add_sized([56.0, 20.0], method_label(&entry.method));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        mono(entry.status_code.to_string())
+                                            .color(status_color(entry.status_code)),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(RichText::new(&entry.host).color(TEXT_0));
+                                            ui.add(
+                                                egui::Label::new(mono(&entry.path).color(TEXT_2))
+                                                    .truncate(true),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        });
+                    }
                 });
-            } else {
-                ScrollArea::vertical()
-                    .id_source("dashboard_recent_scroll")
-                    .max_height(400.0)
-                    .show(ui, |ui| {
-                        for entry in entries.iter().rev().take(15) {
-                            let host_disp = if entry.host.chars().count() > 22 {
-                                format!("{}...", entry.host.chars().take(19).collect::<String>())
-                            } else {
-                                entry.host.clone()
-                            };
-                            let path_disp = if entry.path.chars().count() > 32 {
-                                format!("{}...", entry.path.chars().take(29).collect::<String>())
-                            } else {
-                                entry.path.clone()
-                            };
+        });
+}
 
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&entry.timestamp).size(10.0).color(TEXT_2).family(FontFamily::Monospace));
-                                ui.label(RichText::new(&entry.method).size(10.0).color(method_color(&entry.method)).strong().family(FontFamily::Monospace));
-                                ui.label(RichText::new(&host_disp).size(10.0).color(TEXT_0)).on_hover_text(&entry.url);
-                                ui.label(RichText::new(&path_disp).size(10.0).color(TEXT_1).family(FontFamily::Monospace)).on_hover_text(&entry.url);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("{}", entry.status_code)).size(10.0).color(status_color(entry.status_code)).strong().family(FontFamily::Monospace));
-                                });
-                            });
-                        }
-                    });
+fn status_breakdown(ui: &mut Ui, entries: &[HttpEntry]) {
+    let rows: [(&str, u16, Color32); 4] = [
+        ("2xx success", 2, status_color(200)),
+        ("3xx redirect", 3, status_color(300)),
+        ("4xx client error", 4, status_color(400)),
+        ("5xx server error", 5, status_color(500)),
+    ];
+    egui::Frame::none()
+        .inner_margin(Margin::symmetric(14.0, 10.0))
+        .show(ui, |ui| {
+            for (label, class, color) in rows {
+                let count = entries
+                    .iter()
+                    .filter(|e| e.status_code / 100 == class)
+                    .count();
+                bar_row(ui, label, count, entries.len(), color);
             }
         });
+}
 
-        // Right: Engine Info & Real Status
-        section_frame().show(&mut cols[1], |ui| {
-            ui.label(RichText::new("Proxy Engine Status").size(11.0).color(TEXT_0).strong());
-            ui.separator();
-
-            let rows = [
-                ("Listener Socket", "127.0.0.1:8080"),
-                ("Intercept State", if proxy_running { "Running & Capturing" } else { "Paused" }),
-                ("TLS MITM", "Enabled (ca_cert.pem)"),
-                ("Storage", "Real-Time In-Memory Buffer"),
-            ];
-            for (k, v) in &rows {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(*k).size(11.0).color(TEXT_2));
-                    ui.label(RichText::new(*v).size(11.0).color(TEXT_0).family(FontFamily::Monospace));
+fn top_hosts(ui: &mut Ui, hosts: HashMap<&str, usize>) {
+    if hosts.is_empty() {
+        empty_state(
+            ui,
+            icon::GLOBE,
+            "No hosts yet",
+            "Hosts appear as soon as traffic arrives.",
+        );
+        return;
+    }
+    let mut hosts: Vec<_> = hosts.into_iter().collect();
+    hosts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let largest = hosts[0].1;
+    ScrollArea::vertical()
+        .id_source("dashboard_hosts")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .inner_margin(Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    for (host, count) in hosts.into_iter().take(30) {
+                        bar_row(ui, host, count, largest, ACCENT_BLUE);
+                    }
                 });
-            }
+        });
+}
 
-            ui.add_space(16.0);
-            ui.label(RichText::new("HTTP Status Distribution").size(11.0).color(TEXT_2));
-            ui.separator();
-
-            let count_2xx = entries.iter().filter(|e| e.status_code >= 200 && e.status_code < 300).count();
-            let count_3xx = entries.iter().filter(|e| e.status_code >= 300 && e.status_code < 400).count();
-            let count_4xx_5xx = entries.iter().filter(|e| e.status_code >= 400).count();
-
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("2xx OK: {}", count_2xx)).size(11.0).color(ACCENT_GREEN).family(FontFamily::Monospace));
-                ui.add_space(12.0);
-                ui.label(RichText::new(format!("3xx Redir: {}", count_3xx)).size(11.0).color(ACCENT_BLUE).family(FontFamily::Monospace));
-                ui.add_space(12.0);
-                ui.label(RichText::new(format!("4xx/5xx Err: {}", count_4xx_5xx)).size(11.0).color(ACCENT_RED).family(FontFamily::Monospace));
+fn bar_row(ui: &mut Ui, label: &str, count: usize, max: usize, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.set_height(18.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(mono(count.to_string()).color(TEXT_0));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(label).color(TEXT_1)).truncate(true));
             });
         });
     });
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, Rounding::same(2.0), BG_RAISED);
+    if count > 0 {
+        let share = count as f32 / max.max(1) as f32;
+        let filled = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * share, 4.0));
+        ui.painter().rect_filled(filled, Rounding::same(2.0), color);
+    }
 }

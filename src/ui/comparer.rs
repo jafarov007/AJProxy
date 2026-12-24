@@ -1,234 +1,126 @@
-use egui::{self, Color32, RichText, Rounding, ScrollArea, Stroke, TextStyle};
-use crate::models::*;
-use crate::theme::*;
-use crate::comparer::{self, DiffItem};
+use egui::text::LayoutJob;
+use egui::{FontId, Margin, ScrollArea, TextFormat, Ui};
 use similar::ChangeTag;
 
-pub fn render(ui: &mut egui::Ui, state: &mut ComparerState) {
-    ui.vertical(|ui| {
-        // ── Top Bar: Mode Selectors & Controls ─────────────────────────
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Diff Mode:").size(11.0).color(TEXT_2).strong());
-            ui.add_space(4.0);
+use super::widgets::*;
+use crate::comparer::{self, DiffItem};
+use crate::models::*;
+use crate::theme::*;
 
-            for (mode, label) in &[
+pub fn render(ui: &mut Ui, state: &mut ComparerState) {
+    ui.horizontal(|ui| {
+        segmented(
+            ui,
+            &mut state.diff_mode,
+            &[
                 (DiffMode::Words, "Words"),
                 (DiffMode::Lines, "Lines"),
                 (DiffMode::Bytes, "Bytes"),
-            ] {
-                let active = state.diff_mode == *mode;
-                let color = if active { TEXT_0 } else { TEXT_2 };
-                let bg = if active { BG_OVERLAY } else { Color32::TRANSPARENT };
-                let stroke = if active { Stroke::new(1.0_f32, ACCENT_BLUE) } else { Stroke::NONE };
-
-                if ui.add(
-                    egui::Button::new(RichText::new(*label).size(11.0).color(color).strong())
-                        .fill(bg)
-                        .rounding(Rounding::same(3.0))
-                        .stroke(stroke)
-                ).clicked() {
-                    state.diff_mode = mode.clone();
-                }
-            }
-
-            ui.add_space(16.0);
-
-            let is_ic = state.ignore_case;
-            ui.checkbox(
-                &mut state.ignore_case,
-                RichText::new("Ignore Case").size(10.0).color(if is_ic { ACCENT_CYAN } else { TEXT_2 })
-            ).on_hover_text("Ignore uppercase / lowercase differences");
-
-            ui.add_space(6.0);
-
-            let is_iw = state.ignore_whitespace;
-            ui.checkbox(
-                &mut state.ignore_whitespace,
-                RichText::new("Ignore Whitespace").size(10.0).color(if is_iw { ACCENT_CYAN } else { TEXT_2 })
-            ).on_hover_text("Ignore extra spaces and newlines");
-
-            ui.add_space(16.0);
-
-            if ui.add(
-                egui::Button::new(RichText::new("Swap A / B").size(10.0).color(TEXT_1))
-                    .fill(BG_RAISED)
-                    .rounding(Rounding::same(3.0))
-            ).on_hover_text("Swap Item A and Item B text").clicked() {
-                std::mem::swap(&mut state.left_text, &mut state.right_text);
-            }
-
-            ui.add_space(4.0);
-
-            if ui.add(
-                egui::Button::new(RichText::new("Clear").size(10.0).color(ACCENT_RED))
-                    .fill(BG_RAISED)
-                    .rounding(Rounding::same(3.0))
-            ).on_hover_text("Clear Item A and Item B").clicked() {
+            ],
+        );
+        checkbox(ui, &mut state.ignore_case, "Ignore case");
+        checkbox(ui, &mut state.ignore_whitespace, "Ignore whitespace");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_button(ui, icon::ERASER, "Clear both sides").clicked() {
                 state.left_text.clear();
                 state.right_text.clear();
             }
-        });
-
-        ui.add_space(4.0);
-
-        // ── Compute Diff & Render Summary Bar ─────────────────────────────
-        let diff_res = comparer::compute_diff(state);
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Summary:").size(10.0).color(TEXT_2));
-            ui.add_space(6.0);
-
-            ui.label(
-                RichText::new(format!("+ Added: {}", diff_res.added_count))
-                    .size(10.0)
-                    .color(ACCENT_GREEN)
-                    .strong()
-            );
-            ui.add_space(10.0);
-
-            ui.label(
-                RichText::new(format!("- Deleted: {}", diff_res.deleted_count))
-                    .size(10.0)
-                    .color(ACCENT_RED)
-                    .strong()
-            );
-            ui.add_space(12.0);
-
-            ui.label(
-                RichText::new(format!("Similarity: {:.1}%", diff_res.match_percentage))
-                    .size(10.0)
-                    .color(ACCENT_BLUE)
-                    .strong()
-            );
-        });
-
-        ui.add_space(6.0);
-
-        // ── Full-Height Responsive Dual Panel Layout ──────────────────────
-        let avail_h = ui.available_height();
-        let editor_h = (avail_h * 0.40).max(100.0);
-        let diff_h = (avail_h * 0.55).max(140.0);
-
-        ui.columns(2, |cols| {
-            // ── Left Column: Item A (Base / Original) ─────────────────────
-            section_frame().show(&mut cols[0], |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Item A (Base / Original)").size(11.0).color(TEXT_0).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} chars", state.left_text.len())).size(10.0).color(TEXT_2));
-                        });
-                    });
-                    ui.separator();
-
-                    // Directly editable text box
-                    ScrollArea::both()
-                        .id_source("comparer_left_editor_scroll")
-                        .max_height(editor_h)
-                        .show(ui, |ui| {
-                            ui.add_sized(
-                                [ui.available_width(), editor_h - 10.0],
-                                egui::TextEdit::multiline(&mut state.left_text)
-                                    .hint_text("Paste or type Item A text here...")
-                                    .font(TextStyle::Monospace)
-                            );
-                        });
-
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Diff Highlights (Item A):").size(10.0).color(TEXT_2).strong());
-                    ui.separator();
-
-                    // Burp Suite style formatted Diff View
-                    ScrollArea::both()
-                        .id_source("comparer_left_diff_scroll")
-                        .max_height(diff_h)
-                        .show(ui, |ui| {
-                            render_diff_view(ui, &diff_res.left_items, true);
-                        });
-                });
-            });
-
-            // ── Right Column: Item B (Modified / Target) ──────────────────
-            section_frame().show(&mut cols[1], |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Item B (Modified / Target)").size(11.0).color(TEXT_0).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} chars", state.right_text.len())).size(10.0).color(TEXT_2));
-                        });
-                    });
-                    ui.separator();
-
-                    // Directly editable text box
-                    ScrollArea::both()
-                        .id_source("comparer_right_editor_scroll")
-                        .max_height(editor_h)
-                        .show(ui, |ui| {
-                            ui.add_sized(
-                                [ui.available_width(), editor_h - 10.0],
-                                egui::TextEdit::multiline(&mut state.right_text)
-                                    .hint_text("Paste or type Item B text here...")
-                                    .font(TextStyle::Monospace)
-                            );
-                        });
-
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Diff Highlights (Item B):").size(10.0).color(TEXT_2).strong());
-                    ui.separator();
-
-                    // Burp Suite style formatted Diff View
-                    ScrollArea::both()
-                        .id_source("comparer_right_diff_scroll")
-                        .max_height(diff_h)
-                        .show(ui, |ui| {
-                            render_diff_view(ui, &diff_res.right_items, false);
-                        });
-                });
-            });
+            if icon_button(ui, icon::ARROWS_LEFT_RIGHT, "Swap sides").clicked() {
+                std::mem::swap(&mut state.left_text, &mut state.right_text);
+            }
         });
     });
+    ui.add_space(2.0);
+
+    let has_text = !state.left_text.is_empty() || !state.right_text.is_empty();
+    let diff = comparer::compute_diff(state);
+
+    egui::TopBottomPanel::bottom("comparer_diff")
+        .resizable(true)
+        .show_separator_line(false)
+        .default_height(ui.available_height() * 0.5)
+        .height_range(140.0..=(ui.available_height() - 140.0).max(150.0))
+        .frame(egui::Frame::none().inner_margin(Margin {
+            top: 8.0,
+            ..Margin::ZERO
+        }))
+        .show_inside(ui, |ui| {
+            pane(
+                ui,
+                "Differences",
+                |ui| {
+                    if has_text {
+                        ui.label(muted(format!("{:.1}% similar", diff.match_percentage)));
+                        badge(ui, &format!("{} added", diff.added_count), ACCENT_GREEN);
+                        badge(ui, &format!("{} removed", diff.deleted_count), ACCENT_RED);
+                    }
+                },
+                |ui| {
+                    if !has_text {
+                        empty_state(
+                            ui,
+                            icon::GIT_DIFF,
+                            "Nothing to compare",
+                            "Paste two texts above to see what changed.",
+                        );
+                        return;
+                    }
+                    ui.columns(2, |cols| {
+                        diff_view(&mut cols[0], "comparer_diff_left", &diff.left_items);
+                        diff_view(&mut cols[1], "comparer_diff_right", &diff.right_items);
+                    });
+                },
+            );
+        });
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| {
+            split(
+                ui,
+                "comparer_split",
+                |ui| editor(ui, "Original", "comparer_left", &mut state.left_text),
+                |ui| editor(ui, "Changed", "comparer_right", &mut state.right_text),
+            );
+        });
 }
 
-fn render_diff_view(ui: &mut egui::Ui, items: &[DiffItem], is_left: bool) {
-    if items.is_empty() {
-        ui.label(RichText::new("No text to compare").size(10.0).color(TEXT_2));
-        return;
-    }
+fn editor(ui: &mut Ui, title: &str, id: &str, text: &mut String) {
+    let count = text.chars().count();
+    pane(
+        ui,
+        title,
+        |ui| {
+            ui.label(muted(format!("{count} characters")));
+        },
+        |ui| {
+            plain_edit(ui, id, text);
+        },
+    );
+}
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
-
-        for item in items {
-            let (bg_color, text_color) = match item.tag {
-                ChangeTag::Delete if is_left => (Color32::from_rgb(80, 20, 30), ACCENT_RED),
-                ChangeTag::Insert if !is_left => (Color32::from_rgb(20, 70, 35), ACCENT_GREEN),
-                ChangeTag::Equal => (Color32::TRANSPARENT, TEXT_1),
-                _ => (Color32::TRANSPARENT, TEXT_1),
-            };
-
-            if bg_color != Color32::TRANSPARENT {
-                egui::Frame::none()
-                    .fill(bg_color)
-                    .rounding(Rounding::same(2.0))
-                    .inner_margin(egui::Margin::symmetric(3.0, 1.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&item.text)
-                                    .font(TextStyle::Monospace.resolve(ui.style()))
-                                    .size(11.0)
-                                    .color(text_color)
-                            );
-                        });
-                    });
-            } else {
-                ui.label(
-                    RichText::new(&item.text)
-                        .font(TextStyle::Monospace.resolve(ui.style()))
-                        .size(11.0)
-                        .color(text_color)
-                );
-            }
+fn diff_view(ui: &mut Ui, id: &str, items: &[DiffItem]) {
+    let mut job = LayoutJob::default();
+    for item in items {
+        let color = match item.tag {
+            ChangeTag::Delete => Some(ACCENT_RED),
+            ChangeTag::Insert => Some(ACCENT_GREEN),
+            ChangeTag::Equal => None,
+        };
+        let mut format = TextFormat::simple(FontId::monospace(12.5), color.unwrap_or(TEXT_1));
+        if let Some(color) = color {
+            format.background = tint(color);
         }
-    });
+        job.append(&item.text, 0.0, format);
+    }
+    ScrollArea::vertical()
+        .id_source(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::none()
+                .inner_margin(Margin::same(12.0))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(job).wrap(true));
+                });
+        });
 }

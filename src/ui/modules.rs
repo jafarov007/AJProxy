@@ -1,53 +1,44 @@
-use egui::{self, RichText, Rounding, Stroke, ScrollArea};
+use egui::{Margin, RichText, ScrollArea, Ui};
+
+use super::widgets::*;
 use crate::models::*;
 use crate::theme::*;
 
-pub fn render(ui: &mut egui::Ui, modules: &mut [ModuleInfo]) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Extensions").size(11.0).color(TEXT_0).strong());
-        ui.add_space(12.0);
-        let active = modules.iter().filter(|m| m.enabled).count();
-        ui.label(RichText::new(format!("{}/{} active", active, modules.len())).size(10.0).color(TEXT_2));
-    });
-
-    ui.add_space(4.0);
+pub fn render(ui: &mut Ui, modules: &mut [ModuleInfo]) {
+    if modules.is_empty() {
+        surface().show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            empty_state(
+                ui,
+                icon::PUZZLE_PIECE,
+                "No extensions installed",
+                "Installed extensions are listed here.",
+            );
+        });
+        return;
+    }
 
     ScrollArea::vertical()
-        .id_source("modules_list_scroll")
+        .id_source("modules")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            for module in modules.iter_mut() {
-                let border = if module.enabled { ACCENT_BLUE } else { BORDER_DIM };
-
-                section_frame()
-                    .stroke(Stroke::new(1.0_f32, border))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&module.name).size(11.0).color(TEXT_0).strong());
-                            ui.add_space(6.0);
-
-                            let (cat, color) = match module.category {
-                                ModuleCategory::Scanner => ("Scanner", ACCENT_RED),
-                                ModuleCategory::Analyzer => ("Analyzer", ACCENT_AMBER),
-                                ModuleCategory::Custom => ("Custom", ACCENT_VIOLET),
-                            };
-                            ui.label(RichText::new(cat).size(9.0).color(color));
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let (label, color) = if module.enabled { ("ON", ACCENT_GREEN) } else { ("OFF", TEXT_2) };
-                                if ui.add(
-                                    egui::Button::new(RichText::new(label).size(10.0).color(color))
-                                        .rounding(Rounding::same(2.0))
-                                        .stroke(Stroke::new(1.0_f32, color))
-                                ).clicked() {
-                                    module.enabled = !module.enabled;
-                                }
-                            });
+            for module in modules {
+                surface().inner_margin(Margin::same(14.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(strong(&module.name));
+                        let (label, color) = match module.category {
+                            ModuleCategory::Scanner => ("Scanner", ACCENT_RED),
+                            ModuleCategory::Analyzer => ("Analyzer", ACCENT_AMBER),
+                            ModuleCategory::Custom => ("Custom", ACCENT_VIOLET),
+                        };
+                        badge(ui, label, color);
+                        ui.label(muted(format!("{} by {}", module.version, module.author)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            switch(ui, &mut module.enabled, "Enabled", ACCENT_BLUE_FILL);
                         });
-
-                        ui.label(RichText::new(format!("v{} \u{2014} {}", module.version, module.author)).size(10.0).color(TEXT_2));
-                        ui.label(RichText::new(&module.description).size(10.0).color(TEXT_1));
                     });
-                ui.add_space(2.0);
+                    ui.label(RichText::new(&module.description).color(TEXT_1));
+                });
             }
         });
 }

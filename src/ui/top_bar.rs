@@ -1,148 +1,50 @@
-use egui::{self, RichText, Rounding, Stroke, Color32, FontFamily, include_image};
+use egui::{Align, Layout, Ui};
+
+use super::widgets::*;
 use crate::models::*;
 use crate::theme::*;
 
-pub fn render(
-    ui: &mut egui::Ui,
-    active_tab: &mut Tab,
-    _proxy_running: &mut bool,
-    _listen_addr: &str,
-    listen_port: u16,
-) {
+pub fn render(ui: &mut Ui, tab: Tab, intercept: &mut InterceptState, settings: &AppSettings) {
     ui.horizontal_centered(|ui| {
-        ui.add_space(6.0);
+        ui.label(strong(super::sidebar::title(tab)).size(17.0));
 
-        // Logo
-        ui.add(
-            egui::Image::new(include_image!("../../logo.png"))
-                .fit_to_exact_size(egui::Vec2::new(22.0, 22.0))
-                .rounding(Rounding::same(4.0))
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("AJProxy")
-                .size(14.0)
-                .color(TEXT_0)
-                .strong()
-                .family(FontFamily::Monospace),
-        );
-
-        ui.add_space(4.0);
-
-        // Globe button for launching internal WebKitGTK/WebView2 proxied browser
-        let globe_btn = ui.add(
-            egui::Button::new(
-                RichText::new("🌐 Browser")
-                    .size(11.0)
-                    .color(TEXT_0)
-                    .strong()
-            )
-            .fill(BG_RAISED)
-            .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
-            .rounding(Rounding::same(12.0))
-        );
-
-        if globe_btn.clicked() {
-            if let Err(e) = crate::browser::webview::launch_embedded_browser(listen_port, Some("https://jafarov007.github.io/")) {
-                eprintln!("[AJProxy] Internal browser launch error: {}", e);
-            }
-        }
-
-        if globe_btn.hovered() {
-            egui::show_tooltip_text(
-                ui.ctx(),
-                globe_btn.id,
-                format!("Launch embedded native browser (WebKitGTK/WebView2) proxied via 127.0.0.1:{}", listen_port),
-            );
-        }
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // Navigation Tabs
-        let tabs = [
-            (Tab::Dashboard, "Dashboard"),
-            (Tab::Traffic, "HTTP History"),
-            (Tab::WebSockets, "WebSockets"),
-            (Tab::Intercept, "Intercept"),
-            (Tab::Repeater, "Repeater"),
-            (Tab::BruteForce, "Intruder"),
-            (Tab::Decoder, "Decoder"),
-            (Tab::Comparer, "Comparer"),
-            (Tab::SiteMap, "Target Map"),
-            (Tab::Modules, "Extensions"),
-            (Tab::Settings, "Settings"),
-        ];
-
-        for (tab, label) in &tabs {
-            let active = *active_tab == *tab;
-            let text_color = if active { TEXT_0 } else { TEXT_2 };
-            let bg_color = if active { BG_RAISED } else { Color32::TRANSPARENT };
-
-            let r = ui.add(
-                egui::Button::new(
-                    RichText::new(*label).size(12.0).color(text_color).strong(),
-                )
-                .fill(bg_color)
-                .rounding(Rounding::same(3.0))
-                .stroke(if active { Stroke::new(1.0_f32, BORDER) } else { Stroke::NONE })
-            );
-
-            if r.clicked() {
-                *active_tab = *tab;
-            }
-        }
-
-        // Status Indicator & Window Controls
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Window Action Buttons (Explicit sequential order: Close -> Maximize -> Minimize)
-            // Close Button
-            if ui.add(
-                egui::Button::new(
-                    RichText::new("✖")
-                        .size(13.0)
-                        .color(ACCENT_RED)
-                        .strong()
-                )
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-            ).clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let open = ui
+                .add(primary(with_icon(icon::GLOBE, "Open browser")))
+                .on_hover_text(format!(
+                    "Start a browser that sends its traffic through 127.0.0.1:{}",
+                    settings.listen_port
+                ));
+            if open.clicked() {
+                open_browser(ui.ctx(), settings);
             }
 
-            ui.add_space(1.0);
-
-            // Maximize / Restore Button
-            if ui.add(
-                egui::Button::new(
-                    RichText::new("🗖")
-                        .size(13.0)
-                        .color(TEXT_1)
-                        .strong()
-                )
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-            ).clicked() {
-                let is_maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
-            }
-
-            ui.add_space(1.0);
-
-            // Minimize Button
-            if ui.add(
-                egui::Button::new(
-                    RichText::new("🗕")
-                        .size(13.0)
-                        .color(TEXT_1)
-                        .strong()
-                )
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-            ).clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            ui.add_space(8.0);
+            let label = if intercept.enabled {
+                "Intercept on"
+            } else {
+                "Intercept off"
+            };
+            if switch(ui, &mut intercept.enabled, label, ACCENT_ORANGE)
+                .on_hover_text("Hold every request until you forward or drop it")
+                .changed()
+            {
+                crate::proxy::listener::set_intercept_enabled(intercept.enabled);
+                if !intercept.enabled {
+                    super::intercept::forward_all();
+                }
             }
         });
     });
+}
+
+pub fn open_browser(ctx: &egui::Context, settings: &AppSettings) {
+    let result = crate::browser::webview::launch_embedded_browser(
+        settings.listen_port,
+        Some("https://jafarov007.github.io/"),
+    );
+    match result {
+        Ok(()) => toast(ctx, "Browser started"),
+        Err(e) => toast_error(ctx, format!("Could not start a browser: {e}")),
+    }
 }
