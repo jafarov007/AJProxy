@@ -130,7 +130,7 @@ On Debian, Ubuntu, or Kali Linux, install the required build packages:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev
+sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
 ---
