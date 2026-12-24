@@ -1,152 +1,118 @@
-use egui::{self, RichText, Color32, ScrollArea, Stroke, FontFamily};
+use egui::{Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
+
+use super::status_bar::plural;
+use super::widgets::*;
 use crate::models::*;
 use crate::theme::*;
 
-pub fn render(ui: &mut egui::Ui, nodes: &mut Vec<SiteMapNode>, search_query: &mut String) {
-    // ── Top Toolbar: Title, Search Input Bar & Controls ─────────────
+pub fn render(ui: &mut Ui, nodes: &mut [SiteMapNode], query: &mut String) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Target Scope Tree").size(13.0).color(TEXT_0).strong());
-        ui.add_space(12.0);
-
-        // 🔎 Search / Filter Box
-        ui.label(RichText::new("🔍 Search:").size(11.0).color(TEXT_1).strong());
-        ui.add(
-            egui::TextEdit::singleline(search_query)
-                .hint_text("Filter target map (e.g. *site*, admin, api)...")
-                .desired_width(260.0)
-        );
-
-        if !search_query.is_empty() {
-            if ui.add(
-                egui::Button::new(RichText::new("✖ Clear").size(10.0).color(TEXT_2))
-                    .fill(BG_RAISED)
-                    .stroke(Stroke::new(0.5_f32, BORDER))
-            ).clicked() {
-                search_query.clear();
-            }
-        }
-
-        ui.add_space(12.0);
-        let total_count = count_nodes(nodes);
-        ui.label(RichText::new(format!("{} endpoints", total_count)).size(10.0).color(TEXT_2));
-
+        search(ui, query, "Search hosts and paths", 300.0);
+        let endpoints: usize = nodes.iter().map(|n| n.children.len()).sum();
+        ui.label(muted(format!(
+            "{}, {}",
+            plural(nodes.len(), "host"),
+            plural(endpoints, "endpoint")
+        )));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new(RichText::new("Collapse All").size(10.0).color(TEXT_2))).clicked() {
-                set_expanded_all(nodes, false);
+            if ui.add(secondary("Collapse all")).clicked() {
+                nodes.iter_mut().for_each(|n| n.expanded = false);
             }
-            ui.add_space(4.0);
-            if ui.add(egui::Button::new(RichText::new("Expand All").size(10.0).color(ACCENT_BLUE))).clicked() {
-                set_expanded_all(nodes, true);
+            if ui.add(secondary("Expand all")).clicked() {
+                nodes.iter_mut().for_each(|n| n.expanded = true);
             }
         });
     });
+    ui.add_space(2.0);
 
-    ui.add_space(6.0);
-
-    // Prepare clean search keyword
-    let clean_query = search_query.trim().trim_matches('*').to_lowercase();
-
-    // ── Sitemap Tree Rendering ─────────────────────────────────────
-    section_frame().show(ui, |ui| {
+    let needle = query.trim().trim_matches('*').to_lowercase();
+    surface().show(ui, |ui| {
+        ui.set_min_size(ui.available_size());
+        if nodes.is_empty() {
+            empty_state(
+                ui,
+                icon::TREE_STRUCTURE,
+                "No targets yet",
+                "Hosts and paths are collected here as you browse through the proxy.",
+            );
+            return;
+        }
+        if !nodes.iter().any(|n| matches(n, &needle)) {
+            empty_state(
+                ui,
+                icon::FUNNEL,
+                "No target matches",
+                "Try a shorter search text.",
+            );
+            return;
+        }
         ScrollArea::vertical()
-            .id_source("sitemap_tree_scroll")
+            .id_source("sitemap")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                if nodes.is_empty() {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No HTTP traffic captured yet.").size(12.0).color(TEXT_2));
-                        ui.label(RichText::new("Browse websites through AJProxy (127.0.0.1:8080) to automatically build the target sitemap.").size(10.0).color(TEXT_2));
-                    });
-                    ui.add_space(40.0);
-                } else {
-                    let mut matched_any = false;
-                    for node in nodes.iter_mut() {
-                        if matches_filter(node, &clean_query) {
-                            matched_any = true;
-                            render_node(ui, node, 0, &clean_query);
+                egui::Frame::none()
+                    .inner_margin(Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for node in nodes.iter_mut().filter(|n| matches(n, &needle)) {
+                            host(ui, node, &needle);
                         }
-                    }
-
-                    if !clean_query.is_empty() && !matched_any {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(format!("No targets matching '{}'", search_query)).size(12.0).color(ACCENT_AMBER).strong());
-                            ui.label(RichText::new("Try a different search term or clear the filter.").size(10.0).color(TEXT_2));
-                        });
-                        ui.add_space(30.0);
-                    }
-                }
+                    });
             });
     });
 }
 
-fn matches_filter(node: &SiteMapNode, clean_query: &str) -> bool {
-    if clean_query.is_empty() {
-        return true;
-    }
-    if node.name.to_lowercase().contains(clean_query) || node.full_path.to_lowercase().contains(clean_query) {
-        return true;
-    }
-    node.children.iter().any(|c| matches_filter(c, clean_query))
+fn matches(node: &SiteMapNode, needle: &str) -> bool {
+    needle.is_empty()
+        || node.full_path.to_lowercase().contains(needle)
+        || node.children.iter().any(|c| matches(c, needle))
 }
 
-fn render_node(ui: &mut egui::Ui, node: &mut SiteMapNode, depth: usize, clean_query: &str) {
-    let self_matches = clean_query.is_empty()
-        || node.name.to_lowercase().contains(clean_query)
-        || node.full_path.to_lowercase().contains(clean_query);
-
-    // Auto-expand if search query matches children
-    let force_expand = !clean_query.is_empty() && node.children.iter().any(|c| matches_filter(c, clean_query));
-    let is_expanded = node.expanded || force_expand;
-
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 20.0);
-
-        if !node.children.is_empty() {
-            let arrow = if is_expanded { "\u{25BC}" } else { "\u{25B6}" };
-            if ui.add(
-                egui::Button::new(RichText::new(arrow).size(9.0).color(TEXT_2))
-                    .fill(Color32::TRANSPARENT)
-                    .frame(false)
-            ).clicked() {
-                node.expanded = !node.expanded;
-            }
-        } else {
-            ui.add_space(18.0);
+fn host(ui: &mut Ui, node: &mut SiteMapNode, needle: &str) {
+    let open = node.expanded || !needle.is_empty();
+    let caret = if open {
+        icon::CARET_DOWN
+    } else {
+        icon::CARET_RIGHT
+    };
+    let name = strong(&node.name);
+    if row(ui, caret, name, 0.0, node.request_count, &mut node.in_scope).clicked() {
+        node.expanded = !node.expanded;
+    }
+    if open {
+        for child in node.children.iter_mut().filter(|c| matches(c, needle)) {
+            let color = if child.in_scope { TEXT_1 } else { TEXT_2 };
+            let name = mono(&child.name).color(color);
+            row(ui, "", name, 26.0, child.request_count, &mut child.in_scope);
         }
+    }
+}
 
-        let name_color = if !clean_query.is_empty() && self_matches {
-            ACCENT_CYAN
-        } else if node.in_scope {
-            TEXT_0
-        } else {
-            TEXT_2
-        };
-
-        ui.label(RichText::new(&node.name).size(11.0).color(name_color).strong().family(FontFamily::Monospace));
-        ui.checkbox(&mut node.in_scope, "");
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{}", node.request_count)).size(10.0).color(TEXT_2).family(FontFamily::Monospace));
-        });
+fn row(
+    ui: &mut Ui,
+    caret: &str,
+    name: RichText,
+    indent: f32,
+    count: usize,
+    in_scope: &mut bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(RADIUS), BG_RAISED);
+    }
+    let mut line = ui.child_ui(
+        rect.shrink2(Vec2::new(8.0, 0.0)),
+        egui::Layout::right_to_left(egui::Align::Center),
+    );
+    checkbox(&mut line, in_scope, "").on_hover_text("In scope");
+    line.label(mono(count.to_string()).color(TEXT_2))
+        .on_hover_text("Requests");
+    line.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.add_space(indent);
+        ui.label(RichText::new(caret).size(12.0).color(TEXT_2));
+        ui.add(egui::Label::new(name).truncate(true));
     });
-
-    if is_expanded {
-        for child in node.children.iter_mut() {
-            if matches_filter(child, clean_query) {
-                render_node(ui, child, depth + 1, clean_query);
-            }
-        }
-    }
-}
-
-fn count_nodes(nodes: &[SiteMapNode]) -> usize {
-    nodes.iter().fold(nodes.len(), |acc, n| acc + count_nodes(&n.children))
-}
-
-fn set_expanded_all(nodes: &mut [SiteMapNode], expanded: bool) {
-    for node in nodes.iter_mut() {
-        node.expanded = expanded;
-        set_expanded_all(&mut node.children, expanded);
-    }
+    response
 }

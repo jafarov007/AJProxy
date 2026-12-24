@@ -36,11 +36,10 @@ fn main() -> eframe::Result<()> {
 
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("AJProxy — Professional HTTP Intercepting Proxy")
-            .with_inner_size(Vec2::new(1380.0, 880.0))
-            .with_min_inner_size(Vec2::new(1024.0, 680.0))
-            .with_decorations(false)
-            .with_transparent(true),
+            .with_title("AJProxy")
+            .with_icon(app_icon())
+            .with_inner_size(Vec2::new(1440.0, 900.0))
+            .with_min_inner_size(Vec2::new(1180.0, 680.0)),
         ..Default::default()
     };
 
@@ -50,7 +49,12 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             // Enable image loading for egui_extras
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            theme::apply_theme(&cc.egui_ctx);
             Box::new(AJProxyApp::new())
         }),
     )
+}
+
+fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../logo.png")).unwrap_or_default()
 }

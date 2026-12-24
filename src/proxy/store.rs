@@ -286,6 +286,14 @@ pub fn get_pending_intercepts() -> Vec<PendingIntercept> {
     }
 }
 
+pub fn pending_intercept_count() -> usize {
+    PENDING_INTERCEPTS.lock().map_or(0, |lock| lock.len())
+}
+
+pub fn pending_ws_frame_count() -> usize {
+    PENDING_WS_FRAMES.lock().map_or(0, |lock| lock.len())
+}
+
 pub fn resolve_pending_intercept(id: u32, decision: InterceptDecision) {
     let mut sender_opt = None;
     if let Ok(mut lock) = PENDING_INTERCEPTS.lock() {

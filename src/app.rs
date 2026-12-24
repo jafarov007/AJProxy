@@ -1,23 +1,22 @@
 use eframe::App;
-use egui::{self, TopBottomPanel, CentralPanel};
-use std::time::Instant;
+use egui::{self, CentralPanel, Frame, Key, Margin, Modifiers, SidePanel, Stroke, TopBottomPanel};
 use std::collections::HashMap;
 
 use crate::models::*;
 use crate::theme::*;
-use crate::ui::{top_bar, status_bar, dashboard, traffic, websocket, intercept, repeater, bruteforce, decoder, comparer, sitemap, modules, settings};
+use crate::ui::widgets::show_toast;
+use crate::ui::{
+    bruteforce, comparer, dashboard, decoder, intercept, modules, repeater, settings, sidebar,
+    sitemap, status_bar, top_bar, traffic, websocket,
+};
 
 pub struct AJProxyApp {
-    #[allow(dead_code)]
-    pub splash_start: Instant,
     pub active_tab: Tab,
-    pub proxy_running: bool,
+    pub sidebar_collapsed: bool,
     pub http_entries: Vec<HttpEntry>,
-    pub selected_entry: Option<usize>,
+    pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
-    pub detail_tab: usize,
-    pub header_rules: Vec<HeaderInjectionRule>,
-    pub show_header_panel: bool,
+    pub detail_view: traffic::DetailView,
     pub intercept_state: InterceptState,
     pub repeater_tabs: Vec<RepeaterTab>,
     pub active_repeater_tab: usize,
@@ -39,47 +38,21 @@ pub struct AJProxyApp {
 
 impl AJProxyApp {
     pub fn new() -> Self {
-        let app_instance = Self {
-            splash_start: Instant::now(),
+        let app = Self {
             active_tab: Tab::Dashboard,
-            proxy_running: true,
+            sidebar_collapsed: false,
             http_entries: vec![],
             selected_entry: None,
             filter_state: FilterState::default(),
-            detail_tab: 0,
-            header_rules: vec![],
-            show_header_panel: false,
-            intercept_state: InterceptState {
-                enabled: false,
-                current_entry: None,
-                current_request: String::new(),
-                match_rules: vec![],
-                queue_count: 0,
-                show_rules_modal: false,
-                selected_paused_id: None,
-            },
-            repeater_tabs: vec![
-                RepeaterTab {
-                    name: "Tab 1".into(),
-                    target_host: "".into(),
-                    target_port: "80".into(),
-                    protocol: "HTTP/1.1".into(),
-                    is_tls: false,
-                    request: "".into(),
-                    request_text: "".into(),
-                    response: "".into(),
-                    response_text: "".into(),
-                    response_headers: "".into(),
-                    status: RepeaterStatus::Ready,
-                    response_time_ms: 0,
-                }
-            ],
+            detail_view: traffic::DetailView::default(),
+            intercept_state: InterceptState::default(),
+            repeater_tabs: vec![RepeaterTab::blank(1)],
             active_repeater_tab: 0,
             bruteforce_state: BruteForceState::default(),
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             sitemap_nodes: vec![],
-            sitemap_search: "".into(),
+            sitemap_search: String::new(),
             modules_list: vec![],
             settings: AppSettings::default(),
             ws_sub_tab: WsSubTab::default(),
@@ -90,8 +63,8 @@ impl AJProxyApp {
             ws_connections: vec![],
             ws_frames: vec![],
         };
-        crate::proxy::listener::sync_listeners(&app_instance.settings.listeners);
-        app_instance
+        crate::proxy::listener::sync_listeners(&app.settings.listeners);
+        app
     }
 
     pub fn sync_live_traffic(&mut self, ctx: &egui::Context) {
@@ -100,22 +73,23 @@ impl AJProxyApp {
                 filter_scripts_styles_fonts: self.settings.filter_scripts_styles_fonts,
                 filter_images_media: self.settings.filter_images_media,
                 filter_noisy_domains: self.settings.filter_noisy_domains,
-            }
+            },
         );
         crate::proxy::listener::update_passthrough_hosts(&self.settings.passthrough_hosts);
 
         let live_entries = crate::proxy::listener::get_captured_entries();
         if live_entries.len() != self.http_entries.len() {
             self.http_entries = live_entries;
-            if self.active_tab == Tab::SiteMap {
-                self.rebuild_sitemap();
-            }
+            self.rebuild_sitemap();
             ctx.request_repaint();
         }
 
         let live_ws_conns = crate::proxy::store::get_ws_connections();
         if live_ws_conns.len() != self.ws_connections.len()
-            || live_ws_conns.iter().zip(self.ws_connections.iter()).any(|(a, b)| a.status != b.status || a.message_count != b.message_count)
+            || live_ws_conns
+                .iter()
+                .zip(self.ws_connections.iter())
+                .any(|(a, b)| a.status != b.status || a.message_count != b.message_count)
         {
             self.ws_connections = live_ws_conns;
             ctx.request_repaint();
@@ -128,38 +102,119 @@ impl AJProxyApp {
         }
     }
 
+    /// Groups captured paths by origin, keeping what the user expanded or
+    /// scoped out in the previous tree.
     pub fn rebuild_sitemap(&mut self) {
-        let mut host_map: HashMap<String, Vec<String>> = HashMap::new();
-
+        let mut origins: HashMap<String, HashMap<&str, usize>> = HashMap::new();
         for entry in &self.http_entries {
-            host_map.entry(entry.host.clone()).or_default().push(entry.path.clone());
+            let origin = Target::from_url(&entry.url)
+                .map(|t| t.url())
+                .unwrap_or_else(|| entry.host.clone());
+            *origins
+                .entry(origin)
+                .or_default()
+                .entry(&entry.path)
+                .or_default() += 1;
         }
 
-        self.sitemap_nodes = host_map
+        let previous = std::mem::take(&mut self.sitemap_nodes);
+        let mut nodes: Vec<SiteMapNode> = origins
             .into_iter()
-            .map(|(host, paths)| {
-                let unique_paths: Vec<String> = paths.into_iter().collect();
-                SiteMapNode {
-                    name: host.clone(),
-                    full_path: format!("http://{}", host),
-                    request_count: unique_paths.len(),
-                    in_scope: true,
-                    expanded: true,
-                    children: unique_paths
-                        .into_iter()
-                        .take(15)
-                        .map(|p| SiteMapNode {
-                            name: p.clone(),
-                            full_path: format!("http://{}{}", host, p),
-                            request_count: 1,
-                            in_scope: true,
+            .map(|(origin, paths)| {
+                let old = previous.iter().find(|n| n.full_path == origin);
+                let mut children: Vec<SiteMapNode> = paths
+                    .into_iter()
+                    .map(|(path, count)| {
+                        let full_path = format!("{origin}{path}");
+                        let in_scope = old
+                            .and_then(|n| n.children.iter().find(|c| c.full_path == full_path))
+                            .map_or(true, |c| c.in_scope);
+                        SiteMapNode {
+                            name: path.to_string(),
+                            full_path,
+                            request_count: count,
+                            in_scope,
                             expanded: false,
                             children: vec![],
-                        })
-                        .collect(),
+                        }
+                    })
+                    .collect();
+                children.sort_by(|a, b| a.name.cmp(&b.name));
+                SiteMapNode {
+                    name: origin.clone(),
+                    request_count: children.iter().map(|c| c.request_count).sum(),
+                    in_scope: old.map_or(true, |n| n.in_scope),
+                    expanded: old.map_or(true, |n| n.expanded),
+                    full_path: origin,
+                    children,
                 }
             })
             .collect();
+        nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        self.sitemap_nodes = nodes;
+    }
+
+    fn open_in(&mut self, tool: Tool, mut request: OutgoingRequest) {
+        request.raw = origin_form(&request.raw);
+        match tool {
+            Tool::Repeater => {
+                let raw = crate::proxy::filters::apply_header_injection_rules(
+                    &request.target.host,
+                    request.raw,
+                );
+                let mut tab = RepeaterTab::blank(self.repeater_tabs.len() + 1);
+                tab.target_host = request.target.host;
+                tab.target_port = request.target.port;
+                tab.is_tls = request.target.is_tls;
+                tab.request_text = raw;
+                self.repeater_tabs.push(tab);
+                self.active_repeater_tab = self.repeater_tabs.len() - 1;
+                self.active_tab = Tab::Repeater;
+            }
+            Tool::Intruder => {
+                self.bruteforce_state.target_url = request.target.url();
+                self.bruteforce_state.body_template = request.raw;
+                self.active_tab = Tab::BruteForce;
+            }
+        }
+    }
+
+    fn open_entry_in(&mut self, id: u32, tool: Tool) {
+        let request = self
+            .http_entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|entry| {
+                Some(OutgoingRequest {
+                    target: Target::from_url(&entry.url)?,
+                    raw: entry.raw_request(),
+                })
+            });
+        if let Some(request) = request {
+            self.open_in(tool, request);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        const DIGITS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (key, tab) in DIGITS.into_iter().zip(sidebar::shortcut_tabs()) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                self.active_tab = tab;
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+            self.sidebar_collapsed = !self.sidebar_collapsed;
+        }
     }
 }
 
@@ -171,174 +226,116 @@ impl Default for AJProxyApp {
 
 impl App for AJProxyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        apply_theme(ctx);
-        paint_background_gradient(ctx);
-
-        // Schedule continuous smooth UI repaint for live streaming traffic (100ms)
+        // Captured traffic arrives from other threads, so poll for it.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-
-        // Sync live traffic from TCP proxy listener
         self.sync_live_traffic(ctx);
+        self.handle_shortcuts(ctx);
 
-        // Top Navigation Bar
+        let paused = crate::proxy::store::pending_intercept_count();
+        let paused_frames = crate::proxy::store::pending_ws_frame_count();
+
+        SidePanel::left("sidebar")
+            .resizable(false)
+            .exact_width(if self.sidebar_collapsed { 56.0 } else { 204.0 })
+            .frame(
+                Frame::none()
+                    .fill(BG_SURFACE)
+                    .inner_margin(Margin::symmetric(8.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                sidebar::render(
+                    ui,
+                    &mut self.active_tab,
+                    &mut self.sidebar_collapsed,
+                    paused,
+                    paused_frames,
+                );
+            });
+
         TopBottomPanel::top("top_bar")
-            .exact_height(42.0)
+            .exact_height(52.0)
+            .frame(
+                Frame::none()
+                    .fill(BG_BASE)
+                    .inner_margin(Margin::symmetric(16.0, 0.0)),
+            )
             .show(ctx, |ui| {
                 top_bar::render(
                     ui,
-                    &mut self.active_tab,
-                    &mut self.proxy_running,
-                    &self.settings.listen_address,
-                    self.settings.listen_port,
+                    self.active_tab,
+                    &mut self.intercept_state,
+                    &self.settings,
                 );
             });
 
-        // Window drag from top bar — raw pointer check, zero interaction overlay
-        let top_bar_rect = egui::Rect::from_min_max(
-            egui::pos2(0.0, 0.0),
-            egui::pos2(ctx.screen_rect().width(), 42.0),
-        );
-        let should_drag = ctx.input(|i| {
-            if let Some(origin) = i.pointer.press_origin() {
-                top_bar_rect.contains(origin)
-                    && i.pointer.is_decidedly_dragging()
-            } else {
-                false
-            }
-        });
-        if should_drag && !ctx.is_using_pointer() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-
-        // Compute noise-filtered entry list for UI rendering
-        let filtered_entries: Vec<HttpEntry> = self
+        let visible: Vec<HttpEntry> = self
             .http_entries
             .iter()
-            .filter(|e| !self.settings.is_filtered_noise(&e.url, &e.path, &e.content_type))
+            .filter(|e| {
+                !self
+                    .settings
+                    .is_filtered_noise(&e.url, &e.path, &e.content_type)
+            })
             .cloned()
             .collect();
 
-        // Bottom Status Bar
         TopBottomPanel::bottom("status_bar")
             .exact_height(28.0)
+            .frame(
+                Frame::none()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::symmetric(12.0, 0.0)),
+            )
             .show(ctx, |ui| {
+                let open_sockets = self
+                    .ws_connections
+                    .iter()
+                    .filter(|c| c.status.starts_with("Active"))
+                    .count();
                 status_bar::render(
                     ui,
-                    self.proxy_running,
-                    filtered_entries.len(),
-                    0,
+                    &self.settings,
+                    self.http_entries.len(),
+                    visible.len(),
+                    paused,
+                    open_sockets,
                 );
             });
 
-        // Main Tab Content Area
-        CentralPanel::default().show(ctx, |ui| {
-            match self.active_tab {
+        CentralPanel::default()
+            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin::same(12.0)))
+            .show(ctx, |ui| match self.active_tab {
                 Tab::Dashboard => {
-                    dashboard::render(
-                        ui,
-                        &filtered_entries,
-                        self.proxy_running,
-                    );
+                    if let Some(tab) = dashboard::render(ui, &visible, &self.settings) {
+                        self.active_tab = tab;
+                    }
                 }
                 Tab::Traffic => {
+                    let hidden = self.http_entries.len() - visible.len();
                     let action = traffic::render(
                         ui,
-                        &filtered_entries,
+                        &visible,
+                        hidden,
                         &mut self.selected_entry,
                         &mut self.filter_state,
-                        &mut self.detail_tab,
-                        &mut self.header_rules,
-                        &mut self.show_header_panel,
-                        ctx,
+                        &mut self.detail_view,
                     );
                     if action.clear_history {
                         self.http_entries.clear();
+                        self.sitemap_nodes.clear();
                         self.selected_entry = None;
                         crate::proxy::listener::clear_captured_entries();
                     }
-                    if let Some(id) = action.send_to_repeater {
-                        if let Some(entry) = self.http_entries.iter().find(|e| e.id as usize == id) {
-                            let is_tls = entry.url.starts_with("https");
-                            let default_port = if is_tls { "443" } else { "80" };
-
-                            let mut req_full = String::new();
-                            if !entry.request_headers.starts_with(&entry.method) {
-                                req_full.push_str(&format!("{} {} HTTP/1.1\r\n", entry.method, entry.path));
-                            }
-                            req_full.push_str(&entry.request_headers);
-                            if !req_full.ends_with("\r\n\r\n") && !req_full.ends_with("\n\n") {
-                                req_full.push_str("\r\n\r\n");
-                            }
-                            req_full.push_str(&entry.request_body);
-
-                            let req_full = crate::proxy::filters::apply_header_injection_rules(&entry.host, req_full);
-
-                            self.repeater_tabs.push(RepeaterTab {
-                                name: format!("Tab {}", self.repeater_tabs.len() + 1),
-                                target_host: entry.host.clone(),
-                                target_port: default_port.into(),
-                                protocol: if entry.protocol.is_empty() { "HTTP/1.1".into() } else { entry.protocol.clone() },
-                                is_tls,
-                                request: req_full.clone(),
-                                request_text: req_full,
-                                response: entry.response_body.clone(),
-                                response_text: entry.response_body.clone(),
-                                response_headers: entry.response_headers.clone(),
-                                status: RepeaterStatus::Ready,
-                                response_time_ms: entry.duration_ms,
-                            });
-                            self.active_repeater_tab = self.repeater_tabs.len() - 1;
-                            self.active_tab = Tab::Repeater;
-                        }
-                    }
-                    if let Some(id) = action.send_to_bruteforce {
-                        if let Some(entry) = self.http_entries.iter().find(|e| e.id as usize == id) {
-                            let mut req_full = String::new();
-                            if !entry.request_headers.starts_with(&entry.method) {
-                                req_full.push_str(&format!("{} {} HTTP/1.1\r\n", entry.method, entry.path));
-                            }
-                            req_full.push_str(&entry.request_headers);
-                            if !req_full.ends_with("\r\n\r\n") && !req_full.ends_with("\n\n") {
-                                req_full.push_str("\r\n\r\n");
-                            }
-                            req_full.push_str(&entry.request_body);
-
-                            self.bruteforce_state.target_url = entry.url.clone();
-                            self.bruteforce_state.method = entry.method.clone();
-                            self.bruteforce_state.body_template = req_full;
-                            self.active_tab = Tab::BruteForce;
-                        }
+                    if let Some((id, tool)) = action.send_to {
+                        self.open_entry_in(id, tool);
                     }
                 }
                 Tab::Intercept => {
-                    match intercept::render(ui, &mut self.intercept_state, &mut self.settings, ctx) {
-                        intercept::InterceptUIAction::SendToRepeater(host, port, req_raw, is_tls) => {
-                            let req_raw = crate::proxy::filters::apply_header_injection_rules(&host, req_raw);
-                            self.repeater_tabs.push(RepeaterTab {
-                                name: format!("Tab {}", self.repeater_tabs.len() + 1),
-                                target_host: host,
-                                target_port: port,
-                                protocol: "HTTP/1.1".into(),
-                                is_tls,
-                                request: req_raw.clone(),
-                                request_text: req_raw,
-                                response: String::new(),
-                                response_text: String::new(),
-                                response_headers: String::new(),
-                                status: RepeaterStatus::Ready,
-                                response_time_ms: 0,
-                            });
-                            self.active_repeater_tab = self.repeater_tabs.len() - 1;
-                            self.active_tab = Tab::Repeater;
-                        }
-                        intercept::InterceptUIAction::SendToIntruder(host, port, req_raw, is_tls) => {
-                            let proto = if is_tls { "https" } else { "http" };
-                            let target_url = format!("{}://{}:{}", proto, host, port);
-                            self.bruteforce_state.target_url = target_url;
-                            self.bruteforce_state.body_template = req_raw;
-                            self.active_tab = Tab::BruteForce;
-                        }
-                        intercept::InterceptUIAction::None => {}
+                    let action =
+                        intercept::render(ui, &mut self.intercept_state, &mut self.settings);
+                    if let Some((tool, request)) = action {
+                        self.open_in(tool, request);
                     }
                 }
                 Tab::WebSockets => websocket::render(
@@ -352,29 +349,25 @@ impl App for AJProxyApp {
                     &self.ws_frames,
                 ),
                 Tab::Repeater => {
-                    if let repeater::RepeaterAction::SendToIntruder(host, port, req_raw, is_tls) = repeater::render(
+                    let action = repeater::render(
                         ui,
                         &mut self.repeater_tabs,
                         &mut self.active_repeater_tab,
-                    ) {
-                        let proto = if is_tls { "https" } else { "http" };
-                        let target_url = format!("{}://{}:{}", proto, host, port);
-                        self.bruteforce_state.target_url = target_url;
-                        self.bruteforce_state.body_template = req_raw;
-                        self.active_tab = Tab::BruteForce;
+                    );
+                    if let Some(request) = action {
+                        self.open_in(Tool::Intruder, request);
                     }
                 }
-                Tab::BruteForce => bruteforce::render(ctx, ui, &mut self.bruteforce_state),
+                Tab::BruteForce => bruteforce::render(ui, &mut self.bruteforce_state),
                 Tab::Decoder => decoder::render(ui, &mut self.decoder_state),
                 Tab::Comparer => comparer::render(ui, &mut self.comparer_state),
-                Tab::SiteMap => sitemap::render(
-                    ui,
-                    &mut self.sitemap_nodes,
-                    &mut self.sitemap_search,
-                ),
+                Tab::SiteMap => {
+                    sitemap::render(ui, &mut self.sitemap_nodes, &mut self.sitemap_search)
+                }
                 Tab::Modules => modules::render(ui, &mut self.modules_list),
                 Tab::Settings => settings::render(ui, &mut self.settings),
-            }
-        });
+            });
+
+        show_toast(ctx);
     }
 }

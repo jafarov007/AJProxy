@@ -1,172 +1,189 @@
-#![allow(dead_code)]
-use egui::{Color32, Context, Rounding, Stroke, Visuals, FontFamily, RichText, Vec2, LayerId, pos2};
+//! Design tokens and global egui style.
+//!
+//! Blue marks flowing traffic and primary actions, orange marks traffic that is
+//! being held or needs attention. Everything else stays neutral.
 
-// ── Crimson Cyber Dark Palette (#780606 top to #4E0707 bottom) ────
-pub const BG_BASE: Color32       = Color32::from_rgb(18, 18, 20);     // Deep dark base (#121214)
-pub const BG_SURFACE: Color32    = Color32::from_rgb(22, 24, 32);     // Dark panel / card (#161820)
-pub const BG_RAISED: Color32     = Color32::from_rgb(28, 34, 50);     // Input / button fill (#1c2232)
-pub const BG_OVERLAY: Color32    = Color32::from_rgb(6, 52, 100);     // Active hover fill (#063464)
+use egui::{
+    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Margin, Rounding, Stroke,
+    TextStyle, Vec2, Visuals,
+};
 
-// Accent colors
-pub const ACCENT_BLUE: Color32   = Color32::from_rgb(96, 165, 250);   // #60a5fa blue-400
-pub const ACCENT_CYAN: Color32   = Color32::from_rgb(56, 189, 248);   // #38bdf8 cyan-400
-pub const ACCENT_TEAL: Color32   = Color32::from_rgb(45, 212, 191);   // #2dd4bf teal-400
-pub const ACCENT_GREEN: Color32  = Color32::from_rgb(74, 222, 128);   // #4ade80 green-400
-pub const ACCENT_AMBER: Color32  = Color32::from_rgb(251, 191, 36);   // #fbbf24 amber-400
-pub const ACCENT_ORANGE: Color32 = Color32::from_rgb(251, 146, 60);   // #fb923c orange-400
-pub const ACCENT_RED: Color32    = Color32::from_rgb(248, 113, 113);  // #f87171 red-400
-pub const ACCENT_VIOLET: Color32 = Color32::from_rgb(192, 132, 252);  // #c084fc violet-400
+// ── Surfaces, darkest to lightest ─────────────────────────────────
+pub const BG_BASE: Color32 = Color32::from_rgb(14, 16, 20);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 23, 28);
+pub const BG_RAISED: Color32 = Color32::from_rgb(29, 33, 40);
+pub const BG_HOVER: Color32 = Color32::from_rgb(38, 43, 52);
+pub const BG_INPUT: Color32 = Color32::from_rgb(11, 13, 16);
 
-// Text hierarchy - High contrast
-pub const TEXT_0: Color32        = Color32::from_rgb(248, 250, 252);  // #f8fafc slate-50 (Crisp White)
-pub const TEXT_1: Color32        = Color32::from_rgb(226, 232, 240);  // #e2e8f0 slate-200 (Secondary Text)
-pub const TEXT_2: Color32        = Color32::from_rgb(160, 174, 192);  // #a0aec0 slate-400 (Muted Text)
+pub const BORDER: Color32 = Color32::from_rgb(38, 43, 51);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(56, 63, 75);
 
-// Syntax Highlighting Colors
-pub const SYNTAX_KEY: Color32    = Color32::from_rgb(251, 191, 36);   // Amber (#fbbf24) for Header keys
-pub const SYNTAX_VAL: Color32    = Color32::from_rgb(248, 250, 252);  // Crisp white for Header values
-pub const SYNTAX_METHOD: Color32 = Color32::from_rgb(56, 189, 248);   // Cyan for HTTP Methods
-pub const SYNTAX_STRING: Color32 = Color32::from_rgb(74, 222, 128);   // Green for JSON/HTML Strings
-pub const SYNTAX_NUMBER: Color32 = Color32::from_rgb(251, 146, 60);   // Orange for Numbers
+// ── Text ──────────────────────────────────────────────────────────
+pub const TEXT_0: Color32 = Color32::from_rgb(232, 235, 240);
+pub const TEXT_1: Color32 = Color32::from_rgb(178, 185, 197);
+pub const TEXT_2: Color32 = Color32::from_rgb(131, 140, 155);
 
-// Borders
-pub const BORDER: Color32       = Color32::from_rgb(2, 80, 150);      // Ocean blue border (#025096)
-pub const BORDER_DIM: Color32   = Color32::from_rgb(2, 50, 100);      // Dim blue border (#023264)
+// ── Accents ───────────────────────────────────────────────────────
+pub const ACCENT_BLUE: Color32 = Color32::from_rgb(77, 148, 255);
+pub const ACCENT_BLUE_FILL: Color32 = Color32::from_rgb(33, 103, 214);
+pub const ACCENT_CYAN: Color32 = Color32::from_rgb(86, 196, 226);
+pub const ACCENT_GREEN: Color32 = Color32::from_rgb(83, 199, 131);
+pub const ACCENT_AMBER: Color32 = Color32::from_rgb(232, 182, 84);
+pub const ACCENT_ORANGE: Color32 = Color32::from_rgb(255, 145, 61);
+pub const ACCENT_RED: Color32 = Color32::from_rgb(242, 104, 104);
+pub const ACCENT_VIOLET: Color32 = Color32::from_rgb(177, 144, 240);
 
-// Semantic row states
-pub const ROW_SELECTED: Color32 = Color32::from_rgba_premultiplied(96, 165, 250, 40);
-pub const ROW_HOVER: Color32    = Color32::from_rgba_premultiplied(255, 255, 255, 12);
+// ── Syntax highlighting ───────────────────────────────────────────
+pub const SYNTAX_KEY: Color32 = Color32::from_rgb(122, 176, 247);
+pub const SYNTAX_VAL: Color32 = Color32::from_rgb(214, 219, 227);
+pub const SYNTAX_STRING: Color32 = Color32::from_rgb(140, 207, 154);
+pub const SYNTAX_NUMBER: Color32 = Color32::from_rgb(240, 172, 110);
 
-// ── HTTP Method Colors ────────────────────────────────────────────
-pub fn method_color(m: &str) -> Color32 {
-    match m {
-        "GET"     => ACCENT_CYAN,
-        "POST"    => ACCENT_BLUE,
-        "PUT"     => ACCENT_AMBER,
-        "PATCH"   => ACCENT_VIOLET,
-        "DELETE"  => ACCENT_RED,
-        "HEAD"    => TEXT_1,
-        "OPTIONS" => TEXT_2,
-        _         => TEXT_1,
+pub const ROW_SELECTED: Color32 = Color32::from_rgb(26, 51, 88);
+
+pub const RADIUS: f32 = 6.0;
+pub const CONTROL_HEIGHT: f32 = 28.0;
+
+pub fn method_color(method: &str) -> Color32 {
+    match method {
+        "GET" => ACCENT_BLUE,
+        "POST" => ACCENT_GREEN,
+        "PUT" | "PATCH" => ACCENT_AMBER,
+        "DELETE" => ACCENT_RED,
+        "CONNECT" => ACCENT_VIOLET,
+        _ => TEXT_1,
     }
 }
 
-// ── Status Code Colors ────────────────────────────────────────────
-pub fn status_color(c: u16) -> Color32 {
-    match c {
+pub fn status_color(code: u16) -> Color32 {
+    match code {
+        100..=199 => ACCENT_CYAN,
         200..=299 => ACCENT_GREEN,
         300..=399 => ACCENT_BLUE,
-        400..=499 => ACCENT_ORANGE,
+        400..=499 => ACCENT_AMBER,
         500..=599 => ACCENT_RED,
-        _         => TEXT_2,
+        _ => TEXT_2,
     }
 }
 
-// ── Smooth Strip-Based Background Gradient (#0172B0 Top -> #023C85 Mid -> #121214 Bottom) ──
-pub fn paint_background_gradient(ctx: &Context) {
-    let rect = ctx.screen_rect();
-    let painter = ctx.layer_painter(LayerId::background());
-
-    let steps = 60;
-    let h = rect.height() / (steps as f32);
-
-    // 3-stop gradient: Top #0172B0 → Mid #023C85 → Bottom #121214
-    let top_r = 1.0_f32;   let top_g = 114.0_f32; let top_b = 176.0_f32;  // #0172B0
-    let mid_r = 2.0_f32;   let mid_g = 60.0_f32;  let mid_b = 133.0_f32;  // #023C85
-    let bot_r = 18.0_f32;  let bot_g = 18.0_f32;  let bot_b = 20.0_f32;   // #121214
-
-    for i in 0..steps {
-        let t = (i as f32) / (steps as f32);
-
-        // Two-phase interpolation: top→mid (0..0.4), mid→bottom (0.4..1.0)
-        let (r, g, b) = if t < 0.4 {
-            let p = t / 0.4;
-            (
-                (top_r + (mid_r - top_r) * p) as u8,
-                (top_g + (mid_g - top_g) * p) as u8,
-                (top_b + (mid_b - top_b) * p) as u8,
-            )
-        } else {
-            let p = (t - 0.4) / 0.6;
-            (
-                (mid_r + (bot_r - mid_r) * p) as u8,
-                (mid_g + (bot_g - mid_g) * p) as u8,
-                (mid_b + (bot_b - mid_b) * p) as u8,
-            )
-        };
-
-        let y0 = rect.top() + (i as f32) * h;
-        let y1 = if i == steps - 1 { rect.bottom() } else { y0 + h + 0.5 };
-
-        let strip_rect = egui::Rect::from_min_max(
-            pos2(rect.left(), y0),
-            pos2(rect.right(), y1),
-        );
-
-        painter.rect_filled(strip_rect, Rounding::ZERO, Color32::from_rgb(r, g, b));
-    }
+/// The accent blended into the panel surface, used behind badges and notices.
+pub fn tint(color: Color32) -> Color32 {
+    let mix = |c: u8, base: u8| (c as f32 * 0.16 + base as f32 * 0.84) as u8;
+    Color32::from_rgb(
+        mix(color.r(), BG_SURFACE.r()),
+        mix(color.g(), BG_SURFACE.g()),
+        mix(color.b(), BG_SURFACE.b()),
+    )
 }
 
-// ── Apply Theme ───────────────────────────────────────────────────
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+fn install_fonts(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".into(),
+        FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.otf")),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".into(),
+        FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.otf")),
+    );
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+
+    let regular = fonts.families.entry(FontFamily::Proportional).or_default();
+    regular.retain(|name| name != "phosphor");
+    regular.insert(0, "inter".into());
+    regular.insert(1, "phosphor".into());
+    let mut strong = regular.clone();
+    strong[0] = "inter-semibold".into();
+    fonts.families.insert(semibold(), strong);
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .push("phosphor".into());
+
+    ctx.set_fonts(fonts);
+}
+
+/// Installs fonts, colours and spacing. Called once at startup.
 pub fn apply_theme(ctx: &Context) {
+    install_fonts(ctx);
+
     let mut v = Visuals::dark();
-
-    v.panel_fill = Color32::from_rgba_premultiplied(18, 18, 22, 180);
+    v.panel_fill = BG_BASE;
     v.window_fill = BG_SURFACE;
-    v.extreme_bg_color = Color32::from_rgb(12, 12, 16);
-    v.faint_bg_color = BG_RAISED;
-
-    v.selection.bg_fill = Color32::from_rgba_premultiplied(96, 165, 250, 60);
+    v.extreme_bg_color = BG_INPUT;
+    v.faint_bg_color = Color32::from_rgb(23, 26, 32);
+    v.override_text_color = None;
+    v.selection.bg_fill = ROW_SELECTED;
     v.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    v.hyperlink_color = ACCENT_BLUE;
+    v.window_rounding = Rounding::same(10.0);
+    v.menu_rounding = Rounding::same(8.0);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
-    v.widgets.noninteractive.bg_fill = BG_SURFACE;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_1);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(0.5_f32, BORDER_DIM);
-    v.widgets.noninteractive.rounding = Rounding::same(3.0);
+    let radius = Rounding::same(RADIUS);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = BG_SURFACE;
+    w.noninteractive.weak_bg_fill = BG_SURFACE;
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_1);
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    w.noninteractive.rounding = radius;
 
-    v.widgets.inactive.bg_fill = BG_RAISED;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
-    v.widgets.inactive.bg_stroke = Stroke::new(0.5_f32, BORDER);
-    v.widgets.inactive.rounding = Rounding::same(3.0);
+    w.inactive.bg_fill = BG_RAISED;
+    w.inactive.weak_bg_fill = BG_RAISED;
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_1);
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    w.inactive.rounding = radius;
 
-    v.widgets.hovered.bg_fill = BG_OVERLAY;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    v.widgets.hovered.rounding = Rounding::same(3.0);
-
-    v.widgets.active.bg_fill = BG_OVERLAY;
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    v.widgets.active.rounding = Rounding::same(3.0);
-
-    v.widgets.open.bg_fill = BG_OVERLAY;
-    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
-
-    v.window_rounding = Rounding::same(4.0);
-    v.window_stroke = Stroke::new(1.0_f32, BORDER);
-    v.override_text_color = Some(TEXT_0);
-
-    ctx.set_visuals(v);
+    for state in [&mut w.hovered, &mut w.open] {
+        state.bg_fill = BG_HOVER;
+        state.weak_bg_fill = BG_HOVER;
+        state.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
+        state.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+        state.rounding = radius;
+        state.expansion = 0.0;
+    }
+    w.active.bg_fill = BG_HOVER;
+    w.active.weak_bg_fill = BG_HOVER;
+    w.active.fg_stroke = Stroke::new(1.0_f32, TEXT_0);
+    w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    w.active.rounding = radius;
+    w.active.expansion = 0.0;
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 5.0);
+    style.visuals = v;
+    style.text_styles = [
+        (TextStyle::Heading, FontId::new(17.0, semibold())),
+        (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
+        (
+            TextStyle::Button,
+            FontId::new(13.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        ),
+    ]
+    .into();
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.interact_size.y = CONTROL_HEIGHT;
+    style.spacing.menu_margin = Margin::same(6.0);
+    style.spacing.window_margin = Margin::same(16.0);
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
+    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.bar_inner_margin = 2.0;
+    style.spacing.scroll.bar_outer_margin = 0.0;
+    // Labels sit inside clickable rows, so they must not swallow the click.
+    style.interaction.selectable_labels = false;
     ctx.set_style(style);
-}
-
-// ── Helpers ───────────────────────────────────────────────────────
-pub fn color_alpha(c: Color32, a: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), a)
-}
-
-pub fn section_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(BG_SURFACE)
-        .rounding(Rounding::same(4.0))
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .inner_margin(10.0)
-}
-
-pub fn mono(text: &str) -> RichText {
-    RichText::new(text).family(FontFamily::Monospace).size(12.0).color(TEXT_0)
 }

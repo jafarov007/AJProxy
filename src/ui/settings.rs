@@ -1,429 +1,307 @@
-use egui::{self, RichText, Rounding, Stroke, ScrollArea, FontFamily};
+use egui::{Margin, RichText, ScrollArea, Ui};
+
+use super::status_bar::is_listening;
+use super::widgets::*;
 use crate::models::*;
+use crate::proxy::{cert, listener};
 use crate::theme::*;
-use crate::proxy::cert;
 
-pub fn render(ui: &mut egui::Ui, settings: &mut AppSettings) {
+pub fn render(ui: &mut Ui, settings: &mut AppSettings) {
     ScrollArea::vertical()
-        .id_source("settings_scroll_area")
+        .id_source("settings")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            // ── Section 1: Proxy Listener & Binding Settings ─────────────────
-            section_frame().show(ui, |ui| {
-                let mut listener_changed = false;
-
-                // Ensure exactly 1 listener configuration exists
-                if settings.listeners.is_empty() {
-                    settings.listeners.push(ProxyListenerConfig {
-                        enabled: true,
-                        bind_address: "127.0.0.1".into(),
-                        bind_port: 8080,
-                        protocol: "Auto".into(),
-                        tls_mitm: true,
-                    });
-                    listener_changed = true;
-                } else if settings.listeners.len() > 1 {
-                    settings.listeners.truncate(1);
-                    listener_changed = true;
-                }
-
-                ui.label(RichText::new("Proxy Listener & Binding Interface").size(13.0).color(TEXT_0).strong());
-                let local_ip = crate::proxy::listener::get_local_ip();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Configure binding address and port (Use 0.0.0.0 for mobile device proxying).").size(11.0).color(TEXT_2));
-                    ui.label(RichText::new(format!("(Detected LAN IP: {})", local_ip)).size(11.0).color(ACCENT_BLUE).strong());
-                });
-                ui.separator();
-                ui.add_space(4.0);
-
-                let listener = &mut settings.listeners[0];
-
-                ui.horizontal(|ui| {
-                    // Running Enable/Disable Checkbox
-                    if ui.checkbox(&mut listener.enabled, "").changed() {
-                        listener_changed = true;
-                    }
-
-                    ui.label(RichText::new("Address:").size(11.0).color(TEXT_1).strong());
-                    if ui.add(egui::TextEdit::singleline(&mut listener.bind_address).desired_width(130.0)).changed() {
-                        listener_changed = true;
-                    }
-
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Port:").size(11.0).color(TEXT_1).strong());
-                    let mut p_str = listener.bind_port.to_string();
-                    if ui.add(egui::TextEdit::singleline(&mut p_str).desired_width(55.0)).changed() {
-                        if let Ok(p) = p_str.parse::<u16>() {
-                            listener.bind_port = p;
-                            listener_changed = true;
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    // Status Badge
-                    let is_running = crate::proxy::listener::is_listener_running(&listener.bind_address, listener.bind_port);
-                    let (status_text, status_color) = if is_running && listener.enabled {
-                        ("● Running", ACCENT_GREEN)
-                    } else {
-                        ("○ Stopped", TEXT_2)
-                    };
-                    ui.label(RichText::new(status_text).size(11.0).color(status_color).strong());
-
-                    ui.add_space(15.0);
-                    // Protocol Selector
-                    ui.label(RichText::new("Protocol:").size(11.0).color(TEXT_1).strong());
-                    egui::ComboBox::from_id_source("proto_combo_0")
-                        .selected_text(&listener.protocol)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut listener.protocol, "Auto".into(), "Auto");
-                            ui.selectable_value(&mut listener.protocol, "HTTP/1.1".into(), "HTTP/1.1");
-                            ui.selectable_value(&mut listener.protocol, "HTTP/2".into(), "HTTP/2");
-                        });
-
-                    ui.add_space(15.0);
-                    // TLS Checkbox
-                    ui.checkbox(&mut listener.tls_mitm, "Enable TLS");
-                });
-
-                // Keep main listen_address and listen_port in sync & trigger socket binding on change
-                settings.sync_active_listener();
-                if listener_changed {
-                    crate::proxy::listener::sync_listeners(&settings.listeners);
-                }
-            });
-
-            ui.add_space(8.0);
-
-            // ── Section 2: CA Certificate Management (3 Action Buttons + File Dialogs) ─────
-            section_frame().show(ui, |ui| {
-                ui.label(RichText::new("CA Certificate Management").size(13.0).color(TEXT_0).strong());
-                ui.label(RichText::new("Manage Root CA Certificate for HTTPS MITM inspection.").size(11.0).color(TEXT_2));
-                ui.separator();
-                ui.add_space(4.0);
-
-                // Current Active CA Location
-                let ca_path = cert::get_cert_path();
-                let ca_exists = ca_path.exists();
-                let status_icon = if ca_exists { "● Active" } else { "○ Missing" };
-                let status_color = if ca_exists { ACCENT_GREEN } else { ACCENT_RED };
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CA Store Path:").size(11.0).color(TEXT_1).strong());
-                    ui.label(
-                        RichText::new(ca_path.to_string_lossy())
-                            .size(11.0)
-                            .color(TEXT_0)
-                            .family(FontFamily::Monospace)
-                    );
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(status_icon)
-                            .size(11.0)
-                            .color(status_color)
-                            .strong()
-                    );
-                });
-
-                ui.add_space(8.0);
-
-                ui.horizontal(|ui| {
-                    // Button 1: Export CA Certificate (.crt)
-                    if ui.add(
-                        egui::Button::new(RichText::new("📥 Export CA Certificate (.crt)").size(12.0).color(TEXT_0).strong())
-                            .fill(ACCENT_BLUE)
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        if let Some(dest_path) = rfd::FileDialog::new()
-                            .set_file_name("ajproxy_ca.crt")
-                            .add_filter("Certificate", &["crt", "pem"])
-                            .save_file()
-                        {
-                            match cert::export_ca_cert(&dest_path) {
-                                Ok(_) => {
-                                    settings.cert_status_msg = format!("✅ CA Certificate exported successfully to {}", dest_path.display());
-                                }
-                                Err(e) => {
-                                    settings.cert_status_msg = format!("❌ Export error: {}", e);
-                                }
-                            }
-                        }
-                    }
-
-                    ui.add_space(8.0);
-
-                    // Button 2: Regenerate CA Certificate
-                    if ui.add(
-                        egui::Button::new(RichText::new("🔄 Regenerate CA Certificate").size(12.0).color(TEXT_0).strong())
-                            .fill(BG_RAISED)
-                            .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        match cert::generate_and_save_ca() {
-                            Ok(_) => {
-                                settings.cert_status_msg = format!("✅ New Root CA generated & saved to {}", cert::get_cert_dir().display());
-                            }
-                            Err(e) => {
-                                settings.cert_status_msg = format!("❌ Regeneration error: {}", e);
-                            }
-                        }
-                    }
-
-                    ui.add_space(8.0);
-
-                    // Button 3: Auto-Trust CA System-Wide
-                    if ui.add(
-                        egui::Button::new(RichText::new("⚡ Auto-Trust CA System-Wide (Ubuntu)").size(12.0).color(TEXT_0).strong())
-                            .fill(ACCENT_GREEN)
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        match cert::install_ca_system_wide() {
-                            Ok(msg) => {
-                                settings.cert_status_msg = msg;
-                            }
-                            Err(e) => {
-                                settings.cert_status_msg = format!("❌ Auto-trust error: {}", e);
-                            }
-                        }
-                    }
-
-                    ui.add_space(8.0);
-
-                    // Button 3: Upload / Import CA Certificate
-                    if ui.add(
-                        egui::Button::new(RichText::new("📤 Upload / Import CA Certificate").size(12.0).color(TEXT_0).strong())
-                            .fill(BG_RAISED)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .rounding(Rounding::same(4.0))
-                    ).clicked() {
-                        if let Some(src_path) = rfd::FileDialog::new()
-                            .add_filter("Certificate File", &["crt", "pem", "cer", "key"])
-                            .pick_file()
-                        {
-                            match cert::import_ca_cert(&src_path) {
-                                Ok(_) => {
-                                    settings.cert_status_msg = format!("✅ Custom CA Certificate imported & activated from {}", src_path.display());
-                                }
-                                Err(e) => {
-                                    settings.cert_status_msg = format!("❌ Import error: {}", e);
-                                }
-                            }
-                        }
-                    }
-                });
-
-                if !settings.cert_status_msg.is_empty() {
-                    ui.add_space(8.0);
-                    let is_err = settings.cert_status_msg.contains("❌");
-                    let msg_color = if is_err { ACCENT_RED } else { ACCENT_GREEN };
-
-                    ui.label(
-                        RichText::new(&settings.cert_status_msg)
-                            .size(11.0)
-                            .color(msg_color)
-                            .strong()
-                            .family(FontFamily::Monospace)
-                    );
-                }
-            });
-
-            ui.add_space(8.0);
-
-            // ── Section 3: Traffic Noise & Asset Filtering ────────────────────
-            section_frame().show(ui, |ui| {
-                ui.label(RichText::new("Traffic Noise & Asset Filtering").size(13.0).color(TEXT_0).strong());
-                ui.label(RichText::new("Hide non-essential background assets, static scripts, images, and telemetry from Dashboard, HTTP History, and Intercept.").size(11.0).color(TEXT_2));
-                ui.separator();
-                ui.add_space(4.0);
-
-                ui.checkbox(
-                    &mut settings.filter_scripts_styles_fonts,
-                    "Filter CSS, JS & Fonts (.css, .js, .woff, .woff2, .ttf | text/css, font/*, javascript)",
-                );
-                ui.add_space(3.0);
-
-                ui.checkbox(
-                    &mut settings.filter_images_media,
-                    "Filter Images & Media (.png, .jpg, .jpeg, .gif, .svg, .ico | image/*)",
-                );
-                ui.add_space(3.0);
-
-                ui.checkbox(
-                    &mut settings.filter_noisy_domains,
-                    "Filter Cloudflare & Google Noisy Domains (challenges.cloudflare.com, *.google.com)",
-                );
-            });
-
-            ui.add_space(8.0);
-
-            // ── Section 4: Global Match & Replace Engine ────────────────────────
-            section_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Global Match & Replace Engine").size(13.0).color(TEXT_0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(
-                            egui::Button::new(RichText::new("➕ Add Match & Replace Rule").size(11.0).color(TEXT_0).strong())
-                                .fill(ACCENT_BLUE)
-                                .rounding(Rounding::same(4.0))
-                        ).clicked() {
-                            settings.match_rules.push(InterceptRule {
-                                enabled: true,
-                                match_type: "Header".into(),
-                                pattern: "".into(),
-                                action: "".into(),
-                            });
-                        }
-                    });
-                });
-                ui.label(RichText::new("Automatically rewrite matching request/response headers, paths, or body content on the fly across all proxy traffic.").size(11.0).color(TEXT_2));
-                ui.separator();
-                ui.add_space(4.0);
-
-                if settings.match_rules.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("No Match & Replace rules configured. Click '+ Add Match & Replace Rule' above to create one.").size(11.0).color(TEXT_2));
-                    ui.add_space(8.0);
-                } else {
-                    let mut to_delete = None;
-                    let mut changed = false;
-
-                    for (idx, rule) in settings.match_rules.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut rule.enabled, "").changed() {
-                                changed = true;
-                            }
-
-                            // Match Scope Combo
-                            egui::ComboBox::from_id_source(format!("match_type_combo_{}", idx))
-                                .selected_text(&rule.match_type)
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_value(&mut rule.match_type, "Header".into(), "Header").changed() { changed = true; }
-                                    if ui.selectable_value(&mut rule.match_type, "Request Body".into(), "Request Body").changed() { changed = true; }
-                                    if ui.selectable_value(&mut rule.match_type, "URL / Path".into(), "URL / Path").changed() { changed = true; }
-                                    if ui.selectable_value(&mut rule.match_type, "Anywhere".into(), "Anywhere").changed() { changed = true; }
-                                });
-
-                            ui.label(RichText::new("Match:").size(11.0).color(TEXT_1).strong());
-                            if ui.add(egui::TextEdit::singleline(&mut rule.pattern).hint_text("Pattern to find...").desired_width(170.0)).changed() {
-                                changed = true;
-                            }
-
-                            ui.label(RichText::new("Replace:").size(11.0).color(TEXT_1).strong());
-                            if ui.add(egui::TextEdit::singleline(&mut rule.action).hint_text("Replacement text...").desired_width(170.0)).changed() {
-                                changed = true;
-                            }
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(
-                                    egui::Button::new(RichText::new("✖").size(11.0).color(ACCENT_RED))
-                                        .fill(BG_RAISED)
-                                        .stroke(Stroke::new(0.5_f32, BORDER))
-                                ).clicked() {
-                                    to_delete = Some(idx);
-                                }
-                            });
-                        });
-                        ui.add_space(3.0);
-                    }
-
-                    if let Some(idx) = to_delete {
-                        settings.match_rules.remove(idx);
-                        changed = true;
-                    }
-
-                    if changed {
-                        crate::proxy::listener::update_match_rules(settings.match_rules.clone());
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-
-            // ── Section 5: Automated Header Injection Engine ───────────────────
-            section_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Automated Header Injection Engine").size(13.0).color(TEXT_0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(
-                            egui::Button::new(RichText::new("➕ Add Header Rule").size(11.0).color(TEXT_0).strong())
-                                .fill(ACCENT_BLUE)
-                                .rounding(Rounding::same(4.0))
-                        ).clicked() {
-                            settings.header_injection_rules.push(HeaderInjectionRule {
-                                enabled: true,
-                                scope: "*".into(),
-                                header_name: "".into(),
-                                header_value: "".into(),
-                            });
-                        }
-                    });
-                });
-                ui.label(RichText::new("Automatically inject custom headers (e.g. X-Forwarded-For, X-Bounty-Key, Authorization) into outgoing requests.").size(11.0).color(TEXT_2));
-                ui.separator();
-                ui.add_space(4.0);
-
-                // Scope Info Callout
-                egui::Frame::none()
-                    .fill(BG_RAISED)
-                    .rounding(Rounding::same(4.0))
-                    .inner_margin(egui::Margin::same(6.0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("💡 Scope / Target Filter Guide:").size(11.0).color(ACCENT_CYAN).strong());
-                        ui.label(RichText::new("• Type '*' to inject this header into ALL outgoing requests across all domains.").size(10.0).color(TEXT_1));
-                        ui.label(RichText::new("• Type a host keyword (e.g. 'target' or 'api.example.com') to inject only when request host matches.").size(10.0).color(TEXT_1));
-                    });
-
-                ui.add_space(6.0);
-
-                if settings.header_injection_rules.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("No header injection rules configured. Click '+ Add Header Rule' above to create one.").size(11.0).color(TEXT_2));
-                    ui.add_space(6.0);
-                } else {
-                    let mut to_delete = None;
-                    let mut changed = false;
-
-                    for (idx, rule) in settings.header_injection_rules.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut rule.enabled, "").changed() {
-                                changed = true;
-                            }
-
-                            ui.label(RichText::new("Target / Scope:").size(11.0).color(TEXT_1).strong());
-                            if ui.add(egui::TextEdit::singleline(&mut rule.scope).hint_text("* or domain...").desired_width(110.0)).changed() {
-                                changed = true;
-                            }
-
-                            ui.label(RichText::new("Header Name:").size(11.0).color(TEXT_1).strong());
-                            if ui.add(egui::TextEdit::singleline(&mut rule.header_name).hint_text("X-Bounty-Key...").desired_width(140.0)).changed() {
-                                changed = true;
-                            }
-
-                            ui.label(RichText::new("Value:").size(11.0).color(TEXT_1).strong());
-                            if ui.add(egui::TextEdit::singleline(&mut rule.header_value).hint_text("Header value...").desired_width(170.0)).changed() {
-                                changed = true;
-                            }
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(
-                                    egui::Button::new(RichText::new("✖").size(11.0).color(ACCENT_RED))
-                                        .fill(BG_RAISED)
-                                        .stroke(Stroke::new(0.5_f32, BORDER))
-                                ).clicked() {
-                                    to_delete = Some(idx);
-                                }
-                            });
-                        });
-                        ui.add_space(3.0);
-                    }
-
-                    if let Some(idx) = to_delete {
-                        settings.header_injection_rules.remove(idx);
-                        changed = true;
-                    }
-
-                    if changed {
-                        crate::proxy::listener::update_header_injection_rules(settings.header_injection_rules.clone());
-                    }
-                }
-            });
+            ui.set_max_width(920.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            listener_section(ui, settings);
+            certificate_section(ui, settings);
+            noise_section(ui, settings);
+            match_section(ui, &mut settings.match_rules);
+            header_section(ui, &mut settings.header_injection_rules);
         });
+}
+
+fn section(
+    ui: &mut Ui,
+    title: &str,
+    hint: &str,
+    action: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) {
+    surface().inner_margin(Margin::same(16.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.label(strong(title).size(14.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
+        });
+        ui.add(egui::Label::new(muted(hint)).wrap(true));
+        ui.add_space(6.0);
+        body(ui);
+    });
+}
+
+fn listener_section(ui: &mut Ui, settings: &mut AppSettings) {
+    // The engine supports several listeners, the screen edits a single one.
+    let count_before = settings.listeners.len();
+    settings.listeners.truncate(1);
+    if settings.listeners.is_empty() {
+        settings.listeners.push(ProxyListenerConfig::default());
+    }
+    let mut changed = settings.listeners.len() != count_before;
+    let running = is_listening(settings);
+
+    section(
+        ui,
+        "Proxy listener",
+        "Use 0.0.0.0 to accept connections from other devices on your network.",
+        |ui| {
+            if running {
+                badge(ui, "Running", ACCENT_GREEN);
+            } else {
+                badge(ui, "Stopped", ACCENT_RED);
+            }
+        },
+        |ui| {
+            let config = &mut settings.listeners[0];
+            ui.horizontal(|ui| {
+                changed |= switch(ui, &mut config.enabled, "Enabled", ACCENT_BLUE_FILL).changed();
+                ui.add_space(10.0);
+                ui.label("Address");
+                changed |= mono_field(ui, &mut config.bind_address, "127.0.0.1", 130.0).changed();
+                ui.label("Port");
+                let port = egui::DragValue::new(&mut config.bind_port).clamp_range(1..=65535);
+                changed |= ui.add(port).changed();
+                ui.add_space(10.0);
+                ui.label("Protocol");
+                egui::ComboBox::from_id_source("listener_protocol")
+                    .selected_text(&config.protocol)
+                    .show_ui(ui, |ui| {
+                        for name in ["Auto", "HTTP/1.1", "HTTP/2"] {
+                            ui.selectable_value(&mut config.protocol, name.to_string(), name);
+                        }
+                    });
+                checkbox(ui, &mut config.tls_mitm, "Decrypt TLS");
+            });
+            if config.bind_address.trim() == "0.0.0.0" {
+                let address = format!("{}:{}", listener::get_local_ip(), config.bind_port);
+                ui.label(muted(format!("Other devices can use {address}")));
+            }
+        },
+    );
+
+    settings.sync_active_listener();
+    if changed {
+        listener::sync_listeners(&settings.listeners);
+    }
+}
+
+fn certificate_section(ui: &mut Ui, settings: &mut AppSettings) {
+    let path = cert::get_cert_path();
+    let exists = path.exists();
+    section(
+        ui,
+        "CA certificate",
+        "Clients must trust this certificate before AJProxy can show their HTTPS traffic.",
+        |ui| {
+            if exists {
+                badge(ui, "Ready", ACCENT_GREEN);
+            } else {
+                badge(ui, "Missing", ACCENT_RED);
+            }
+        },
+        |ui| {
+            ui.label(mono(path.to_string_lossy()).color(TEXT_2));
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(primary(with_icon(
+                        icon::SHIELD_CHECK,
+                        "Trust on this computer",
+                    )))
+                    .clicked()
+                {
+                    settings.cert_status_msg = match cert::install_ca_system_wide() {
+                        Ok(message) => message,
+                        Err(e) => format!("❌ {e}"),
+                    };
+                }
+                if ui
+                    .add(secondary(with_icon(icon::DOWNLOAD_SIMPLE, "Export")))
+                    .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("ajproxy_ca.crt")
+                        .add_filter("Certificate", &["crt", "pem"])
+                        .save_file()
+                    {
+                        report(
+                            settings,
+                            cert::export_ca_cert(&path),
+                            "Certificate exported",
+                        );
+                    }
+                }
+                if ui.add(secondary("Import")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Certificate", &["crt", "pem", "cer", "key"])
+                        .pick_file()
+                    {
+                        report(
+                            settings,
+                            cert::import_ca_cert(&path),
+                            "Certificate imported",
+                        );
+                    }
+                }
+                ui.menu_button("Create new", |ui| {
+                    ui.label(muted("Clients that trust the current certificate"));
+                    ui.label(muted("will have to trust the new one."));
+                    if ui.add(danger("Replace certificate")).clicked() {
+                        report(
+                            settings,
+                            cert::generate_and_save_ca(),
+                            "New certificate created",
+                        );
+                        ui.close_menu();
+                    }
+                });
+            });
+            if !settings.cert_status_msg.is_empty() {
+                let failed = settings.cert_status_msg.starts_with('❌');
+                let text = settings
+                    .cert_status_msg
+                    .trim_start_matches(['❌', '✅', ' ']);
+                if failed {
+                    notice(ui, icon::WARNING, text, ACCENT_RED);
+                } else {
+                    notice(ui, icon::CHECK, text, ACCENT_GREEN);
+                }
+            }
+        },
+    );
+}
+
+fn report(settings: &mut AppSettings, result: Result<(), Box<dyn std::error::Error>>, done: &str) {
+    settings.cert_status_msg = match result {
+        Ok(()) => done.to_string(),
+        Err(e) => format!("❌ {e}"),
+    };
+}
+
+fn noise_section(ui: &mut Ui, settings: &mut AppSettings) {
+    section(
+        ui,
+        "Noise filters",
+        "Matching requests still pass through the proxy. They are hidden from the lists and never held.",
+        |_| {},
+        |ui| {
+            checkbox(ui, &mut settings.filter_scripts_styles_fonts, "Scripts, styles and fonts");
+            checkbox(ui, &mut settings.filter_images_media, "Images and media");
+            checkbox(ui, &mut settings.filter_noisy_domains,
+                "Google, Yandex and Cloudflare challenge domains",
+            );
+        },
+    );
+}
+
+fn match_section(ui: &mut Ui, rules: &mut Vec<InterceptRule>) {
+    let before = rules.len();
+    let mut add = false;
+    let mut changed = false;
+    section(
+        ui,
+        "Match and replace",
+        "Rewrites requests on their way to the server.",
+        |ui| {
+            add = ui
+                .add(secondary(with_icon(icon::PLUS, "Add rule")))
+                .clicked()
+        },
+        |ui| {
+            if rules.is_empty() {
+                ui.label(RichText::new("No rules yet.").color(TEXT_2));
+            }
+            let mut index = 0;
+            rules.retain_mut(|rule| {
+                index += 1;
+                let mut keep = true;
+                ui.horizontal(|ui| {
+                    changed |= checkbox(ui, &mut rule.enabled, "")
+                        .on_hover_text("Enabled")
+                        .changed();
+                    egui::ComboBox::from_id_source(("match_type", index))
+                        .width(120.0)
+                        .selected_text(&rule.match_type)
+                        .show_ui(ui, |ui| {
+                            for kind in ["Header", "Request Body", "URL / Path", "Anywhere"] {
+                                changed |= ui
+                                    .selectable_value(&mut rule.match_type, kind.to_string(), kind)
+                                    .changed();
+                            }
+                        });
+                    changed |= mono_field(ui, &mut rule.pattern, "Find", 250.0).changed();
+                    ui.label(muted(icon::ARROW_RIGHT));
+                    changed |= mono_field(ui, &mut rule.action, "Replace with", 250.0).changed();
+                    keep = !icon_button(ui, icon::TRASH, "Delete rule").clicked();
+                });
+                keep
+            });
+        },
+    );
+    if add {
+        rules.push(InterceptRule {
+            enabled: true,
+            match_type: "Header".into(),
+            pattern: String::new(),
+            action: String::new(),
+        });
+    }
+    if changed || rules.len() != before {
+        listener::update_match_rules(rules.clone());
+    }
+}
+
+fn header_section(ui: &mut Ui, rules: &mut Vec<HeaderInjectionRule>) {
+    let before = rules.len();
+    let mut add = false;
+    let mut changed = false;
+    section(
+        ui,
+        "Added headers",
+        "Sets a header on every request whose host contains the given text. Use * for all hosts.",
+        |ui| {
+            add = ui
+                .add(secondary(with_icon(icon::PLUS, "Add header")))
+                .clicked()
+        },
+        |ui| {
+            if rules.is_empty() {
+                ui.label(RichText::new("No headers yet.").color(TEXT_2));
+            }
+            rules.retain_mut(|rule| {
+                let mut keep = true;
+                ui.horizontal(|ui| {
+                    changed |= checkbox(ui, &mut rule.enabled, "")
+                        .on_hover_text("Enabled")
+                        .changed();
+                    changed |= mono_field(ui, &mut rule.scope, "* or host", 150.0).changed();
+                    changed |= mono_field(ui, &mut rule.header_name, "Header", 190.0).changed();
+                    ui.label(muted(":"));
+                    changed |= mono_field(ui, &mut rule.header_value, "Value", 270.0).changed();
+                    keep = !icon_button(ui, icon::TRASH, "Delete header").clicked();
+                });
+                keep
+            });
+        },
+    );
+    if add {
+        rules.push(HeaderInjectionRule {
+            enabled: true,
+            scope: "*".into(),
+            ..Default::default()
+        });
+    }
+    if changed || rules.len() != before {
+        listener::update_header_injection_rules(rules.clone());
+    }
 }

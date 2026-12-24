@@ -17,63 +17,38 @@ pub enum Tab {
     Settings,
 }
 
-#[derive(Clone, Debug)]
-pub struct FilterState {
-    pub search_query: String,
-    pub filter_method: String,
-    pub filter_status: String,
-    pub in_scope_only: bool,
-    pub status_min: u16,
-    pub status_max: u16,
-    pub path_filter: String,
-    pub protocol_filter: String,
-    pub show_export_modal: bool,
-    pub export_status_msg: String,
-    pub export_path: String,
-    pub hide_zero_size: bool,
-    pub show_host_filter_modal: bool,
-    pub host_filters: Vec<String>,
-    pub new_host_filter_input: String,
-    pub show_method_filter_modal: bool,
-    pub method_filters: Vec<String>,
-    pub new_method_filter_input: String,
-    pub show_path_filter_modal: bool,
-    pub path_filters: Vec<String>,
-    pub new_path_filter_input: String,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortColumn {
+    #[default]
+    Id,
+    Method,
+    Host,
+    Path,
+    Status,
+    Type,
+    Size,
+    Time,
 }
 
-impl Default for FilterState {
-    fn default() -> Self {
-        Self {
-            search_query: String::new(),
-            filter_method: "ALL".to_string(),
-            filter_status: "ALL".to_string(),
-            in_scope_only: false,
-            status_min: 0,
-            status_max: 999,
-            path_filter: String::new(),
-            protocol_filter: "ALL".to_string(),
-            show_export_modal: false,
-            export_status_msg: String::new(),
-            export_path: String::new(),
-            hide_zero_size: false,
-            show_host_filter_modal: false,
-            host_filters: Vec::new(),
-            new_host_filter_input: String::new(),
-            show_method_filter_modal: false,
-            method_filters: Vec::new(),
-            new_method_filter_input: String::new(),
-            show_path_filter_modal: false,
-            path_filters: Vec::new(),
-            new_path_filter_input: String::new(),
-        }
-    }
+#[derive(Clone, Debug, Default)]
+pub struct FilterState {
+    pub search_query: String,
+    /// Leading digit of the status codes to show, e.g. 4 for 4xx.
+    pub status_classes: Vec<u16>,
+    pub hide_zero_size: bool,
+    pub host_filters: Vec<String>,
+    pub new_host_filter_input: String,
+    pub method_filters: Vec<String>,
+    pub new_method_filter_input: String,
+    pub path_filters: Vec<String>,
+    pub new_path_filter_input: String,
+    pub sort: SortColumn,
+    pub sort_ascending: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TrafficAction {
-    pub send_to_repeater: Option<usize>,
-    pub send_to_bruteforce: Option<usize>,
+    pub send_to: Option<(u32, super::http::Tool)>,
     pub clear_history: bool,
 }
 
@@ -166,13 +141,26 @@ pub struct RepeaterTab {
     pub target_port: String,
     pub protocol: String,
     pub is_tls: bool,
-    pub request: String,
     pub request_text: String,
-    pub response: String,
     pub response_text: String,
-    pub response_headers: String,
     pub status: RepeaterStatus,
     pub response_time_ms: u64,
+}
+
+impl RepeaterTab {
+    pub fn blank(number: usize) -> Self {
+        Self {
+            name: format!("Request {number}"),
+            target_host: String::new(),
+            target_port: "443".into(),
+            protocol: "HTTP/1.1".into(),
+            is_tls: true,
+            request_text: "GET / HTTP/1.1\r\nAccept: */*\r\n\r\n".into(),
+            response_text: String::new(),
+            status: RepeaterStatus::Ready,
+            response_time_ms: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
