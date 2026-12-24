@@ -11,7 +11,7 @@ Featuring a dark-themed graphical user interface built with `egui`, AJProxy prov
 ## Screenshot
 
 <p align="center">
-  <img src="image.png" alt="AJProxy Intruder UI" width="100%">
+  <img src="image.png" alt="AJProxy HTTP history with a request and its response" width="100%">
 </p>
 
 ---
