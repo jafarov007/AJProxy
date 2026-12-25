@@ -13,7 +13,7 @@ pub fn render(ui: &mut Ui, tab: Tab, intercept: &mut InterceptState, settings: &
                 .add(primary(with_icon(icon::GLOBE, "Open browser")))
                 .on_hover_text(format!(
                     "Start a browser that sends its traffic through 127.0.0.1:{}",
-                    settings.listen_port
+                    settings.main_listener().map_or(8080, |l| l.bind_port)
                 ));
             if open.clicked() {
                 open_browser(ui.ctx(), settings);
@@ -39,8 +39,12 @@ pub fn render(ui: &mut Ui, tab: Tab, intercept: &mut InterceptState, settings: &
 }
 
 pub fn open_browser(ctx: &egui::Context, settings: &AppSettings) {
+    let Some(listener) = settings.main_listener() else {
+        toast_error(ctx, "Enable a proxy listener in Settings first");
+        return;
+    };
     let result = crate::browser::webview::launch_embedded_browser(
-        settings.listen_port,
+        listener.bind_port,
         Some("https://jafarov007.github.io/"),
     );
     match result {

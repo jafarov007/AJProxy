@@ -38,10 +38,17 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Target>) {
 
     while let Ok(Some(request)) = read_request(&mut client) {
         let started = Instant::now();
-        if tunnel.is_none() && landing::respond(client.get_mut(), &request.head) {
-            return;
+        let target = target_of(&request.head, tunnel.as_ref());
+        if tunnel.is_none() {
+            let local = client.get_ref().tcp().local_addr();
+            if local.is_ok_and(|local| landing::is_own_address(&request, target.as_ref(), local)) {
+                let path = origin_form(&request.head);
+                let path = path.split_whitespace().nth(1).unwrap_or("/");
+                let _ = landing::respond(client.get_mut(), path);
+                return;
+            }
         }
-        let Some(target) = target_of(&request.head, tunnel.as_ref()) else {
+        let Some(target) = target else {
             let _ = reply(
                 &mut client,
                 "400 Bad Request",

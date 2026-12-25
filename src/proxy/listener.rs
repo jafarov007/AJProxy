@@ -1,9 +1,11 @@
+//! Accepts client connections on the configured addresses.
+
 use std::collections::HashMap;
-use std::io::BufReader;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{self, BufReader};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::models::ProxyListenerConfig;
@@ -12,193 +14,134 @@ pub use crate::proxy::store::*;
 use crate::proxy::{handler, tunnel};
 
 lazy_static::lazy_static! {
-    static ref ACTIVE_LISTENERS: Mutex<HashMap<String, Arc<Listener>>> = Mutex::new(HashMap::new());
+    /// The outcome for every enabled address.
+    static ref LISTENERS: Mutex<HashMap<String, Result<Listener, String>>> = Mutex::default();
 }
 
-/// State shared with the thread of a listener.
 struct Listener {
+    options: Arc<Options>,
+    thread: Option<JoinHandle<()>>,
+    address: SocketAddr,
+}
+
+/// Changed while the listener is running.
+struct Options {
     running: AtomicBool,
     decrypt_tls: AtomicBool,
 }
 
-pub fn get_local_ip() -> String {
-    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if socket.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = socket.local_addr() {
-                return addr.ip().to_string();
-            }
-        }
-    }
-    "127.0.0.1".into()
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Off,
+    Running,
+    Failed(String),
 }
 
-pub fn is_listener_running(bind_address: &str, port: u16) -> bool {
-    let addr = format!("{}:{}", bind_address, port);
-    if let Ok(listeners) = ACTIVE_LISTENERS.lock() {
-        if let Some(listener) = listeners.get(&addr) {
-            return listener.running.load(Ordering::Relaxed);
-        }
-    }
-    false
-}
-
-pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
-    let mut listeners = ACTIVE_LISTENERS.lock().unwrap();
-
-    // 1. Identify which addresses should be running, deduplicating ports (prefer 0.0.0.0 over 127.0.0.1 on same port)
-    let mut desired_map: HashMap<String, bool> = HashMap::new();
-    let mut used_ports: HashMap<u16, String> = HashMap::new();
-
-    // First pass: register valid 0.0.0.0 addresses
-    for cfg in configs {
-        let trimmed_ip = cfg.bind_address.trim();
-        if cfg.enabled && trimmed_ip == "0.0.0.0" {
-            let addr = format!("{}:{}", trimmed_ip, cfg.bind_port);
-            desired_map.insert(addr.clone(), cfg.tls_mitm);
-            used_ports.insert(cfg.bind_port, addr);
-        }
-    }
-
-    // Second pass: register other valid IP addresses if port not already taken by 0.0.0.0
-    for cfg in configs {
-        let trimmed_ip = cfg.bind_address.trim();
-        if cfg.enabled && trimmed_ip != "0.0.0.0" && trimmed_ip.parse::<std::net::IpAddr>().is_ok()
-        {
-            let addr = format!("{}:{}", trimmed_ip, cfg.bind_port);
-            if !used_ports.contains_key(&cfg.bind_port) {
-                desired_map.insert(addr.clone(), cfg.tls_mitm);
-                used_ports.insert(cfg.bind_port, addr);
-            }
-        }
-    }
-
-    // 2. Stop listeners that are no longer desired and wake up thread to free socket immediately
-    let current_keys: Vec<String> = listeners.keys().cloned().collect();
-    for addr in current_keys {
-        if !desired_map.contains_key(&addr) {
-            if let Some(listener) = listeners.remove(&addr) {
-                listener.running.store(false, Ordering::Relaxed);
-                println!("[AJProxy Engine] Stopping proxy listener on {}", addr);
-
-                // Send a quick dummy loopback connection to unblock listener.incoming() so OS frees the port immediately
-                let target = if addr.starts_with("0.0.0.0") {
-                    format!("127.0.0.1{}", &addr[7..])
-                } else {
-                    addr.clone()
-                };
-
-                if let Ok(target_sa) = target.parse::<SocketAddr>() {
-                    let _ = TcpStream::connect_timeout(&target_sa, Duration::from_millis(50));
-                }
-            }
-        }
-    }
-
-    // Give OS a tiny 30ms window to release port
-    thread::sleep(Duration::from_millis(30));
-
-    // 3. Start newly desired listeners
-    for (addr, decrypt_tls) in &desired_map {
-        if let Some(listener) = listeners.get(addr) {
-            listener.decrypt_tls.store(*decrypt_tls, Ordering::Relaxed);
-        } else {
-            let state = Arc::new(Listener {
-                running: AtomicBool::new(true),
-                decrypt_tls: AtomicBool::new(*decrypt_tls),
-            });
-            match start_listener_thread(addr.clone(), state.clone()) {
-                Ok(_) => {
-                    listeners.insert(addr.clone(), state);
-                    println!(
-                        "[AJProxy Engine] Dynamically started proxy listener on http://{}",
-                        addr
-                    );
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[AJProxy Engine] Failed to bind proxy listener on {}: {}",
-                        addr, e
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn create_reuse_listener(addr_str: &str) -> std::io::Result<TcpListener> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let addr: SocketAddr = addr_str.parse().map_err(|e| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("Invalid address {}: {}", addr_str, e),
-        )
-    })?;
-
-    let domain = if addr.is_ipv4() {
-        Domain::IPV4
-    } else {
-        Domain::IPV6
+pub fn state(config: &ProxyListenerConfig) -> State {
+    let Ok(listeners) = LISTENERS.lock() else {
+        return State::Off;
     };
-    let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+    match listeners.get(&config.address()) {
+        None => State::Off,
+        Some(Ok(_)) => State::Running,
+        Some(Err(error)) => State::Failed(error.clone()),
+    }
+}
 
-    let _ = socket.set_reuse_address(true);
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::io::AsRawFd;
-        let optval: libc::c_int = 1;
-        unsafe {
-            libc::setsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_REUSEPORT,
-                &optval as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
+/// Starts and stops listeners so that they match the settings. Addresses
+/// that failed are tried again.
+pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
+    let Ok(mut listeners) = LISTENERS.lock() else {
+        return;
+    };
+    let enabled: Vec<_> = configs.iter().filter(|config| config.enabled).collect();
+    // Free ports first, since a new listener may need one of them.
+    listeners.retain(|address, listener| {
+        listener.is_ok() && enabled.iter().any(|config| config.address() == *address)
+    });
+    for config in enabled {
+        match listeners.get(&config.address()) {
+            Some(Ok(listener)) => listener
+                .options
+                .decrypt_tls
+                .store(config.tls_mitm, Ordering::Relaxed),
+            _ => {
+                let listener = Listener::start(config).map_err(|error| match error.kind() {
+                    io::ErrorKind::AddrInUse => "another program uses this port".to_string(),
+                    io::ErrorKind::PermissionDenied => {
+                        "ports below 1024 need administrator rights".to_string()
+                    }
+                    io::ErrorKind::AddrNotAvailable => {
+                        "this computer does not have this address".to_string()
+                    }
+                    _ => error.to_string(),
+                });
+                listeners.insert(config.address(), listener);
+            }
         }
     }
-
-    let _ = socket.set_nonblocking(false);
-
-    socket.bind(&addr.into())?;
-    socket.listen(128)?;
-
-    Ok(socket.into())
 }
 
-fn start_listener_thread(addr: String, state: Arc<Listener>) -> std::io::Result<()> {
-    let listener = create_reuse_listener(&addr)?;
-    println!(
-        "[AJProxy Engine] Listening socket active on http://{}",
-        addr
-    );
+impl Listener {
+    fn start(config: &ProxyListenerConfig) -> io::Result<Self> {
+        let ip: IpAddr = config.bind_address.trim().parse().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "this is not an IP address")
+        })?;
+        let socket = TcpListener::bind((ip, config.bind_port))?;
+        let address = socket.local_addr()?;
+        let options = Arc::new(Options {
+            running: AtomicBool::new(true),
+            decrypt_tls: AtomicBool::new(config.tls_mitm),
+        });
+        let shared = options.clone();
+        let thread = thread::spawn(move || accept(&socket, &shared));
+        Ok(Self {
+            options,
+            thread: Some(thread),
+            address,
+        })
+    }
+}
 
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            if !state.running.load(Ordering::Relaxed) {
-                break;
+impl Drop for Listener {
+    /// Returns when the port is free again.
+    fn drop(&mut self) {
+        self.options.running.store(false, Ordering::Relaxed);
+        // The thread waits for a connection, so give it one.
+        let mut address = self.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(match address {
+                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+            });
+        }
+        let woken = TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok();
+        if let (true, Some(thread)) = (woken, self.thread.take()) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn accept(socket: &TcpListener, options: &Arc<Options>) {
+    for client in socket.incoming() {
+        if !options.running.load(Ordering::Relaxed) {
+            return;
+        }
+        match client {
+            Ok(client) => {
+                let options = options.clone();
+                thread::spawn(move || handle_client(client, &options));
             }
-            match stream {
-                Ok(client_stream) => {
-                    if !state.running.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let state = state.clone();
-                    thread::spawn(move || {
-                        handle_client(client_stream, &state);
-                    });
-                }
-                Err(e) => {
-                    eprintln!("[AJProxy Engine] Accept error on {}: {}", addr, e);
-                }
+            Err(error) => {
+                eprintln!("[AJProxy] Could not accept a connection: {error}");
+                // Happens when no more files can be opened. Do not spin.
+                thread::sleep(Duration::from_millis(100));
             }
         }
-    });
-
-    Ok(())
+    }
 }
 
-fn handle_client(client: TcpStream, state: &Listener) {
+fn handle_client(client: TcpStream, options: &Options) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(120)));
     if !starts_with(&client, b"CONNECT ") {
         handler::serve(BufReader::new(Stream::Plain(client)), None);
@@ -208,7 +151,7 @@ fn handle_client(client: TcpStream, state: &Listener) {
     let mut reader = BufReader::with_capacity(1, client);
     if let Ok(Some(head)) = read_head(&mut reader) {
         let authority = head.split_whitespace().nth(1).unwrap_or_default();
-        let decrypt = state.decrypt_tls.load(Ordering::Relaxed);
+        let decrypt = options.decrypt_tls.load(Ordering::Relaxed);
         tunnel::handle_connect(reader.into_inner(), authority, decrypt);
     }
 }
@@ -227,5 +170,56 @@ fn starts_with(stream: &TcpStream, prefix: &[u8]) -> bool {
             }
             _ => return false,
         }
+    }
+}
+
+/// The address other devices reach this computer at. Nothing is sent, the
+/// system only picks a route.
+pub fn get_local_ip() -> String {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect("8.8.8.8:80")?;
+            socket.local_addr()
+        })
+        .map_or_else(|_| "127.0.0.1".into(), |address| address.ip().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taken_ports_are_reported_and_freed_ones_reusable() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = ProxyListenerConfig {
+            bind_port: other.local_addr().unwrap().port(),
+            ..Default::default()
+        };
+        assert_eq!(state(&config), State::Off);
+        sync_listeners(std::slice::from_ref(&config));
+        assert_eq!(
+            state(&config),
+            State::Failed("another program uses this port".into())
+        );
+
+        drop(other);
+        sync_listeners(std::slice::from_ref(&config));
+        assert_eq!(state(&config), State::Running);
+        // Not even with address reuse may a second program share the port.
+        assert!(TcpListener::bind(config.address()).is_err());
+
+        config.enabled = false;
+        sync_listeners(std::slice::from_ref(&config));
+        assert_eq!(state(&config), State::Off);
+        assert!(TcpListener::bind(config.address()).is_ok());
+
+        config.enabled = true;
+        config.bind_address = "256.1.1.1".into();
+        sync_listeners(std::slice::from_ref(&config));
+        assert_eq!(
+            state(&config),
+            State::Failed("this is not an IP address".into())
+        );
+        sync_listeners(&[]);
     }
 }

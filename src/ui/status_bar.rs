@@ -2,6 +2,7 @@ use egui::{Align, Layout, RichText, Ui};
 
 use super::widgets::*;
 use crate::models::AppSettings;
+use crate::proxy::listener::{state, State};
 use crate::theme::*;
 
 pub fn render(
@@ -14,13 +15,25 @@ pub fn render(
 ) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let address = format!("{}:{}", settings.listen_address, settings.listen_port);
-        if is_listening(settings) {
+        let addresses = |wanted: fn(&State) -> bool| {
+            let mut found = settings.listeners.iter().filter(|l| wanted(&state(l)));
+            let first = found.next()?.address();
+            Some(match found.count() {
+                0 => first,
+                more => format!("{first} and {more} more"),
+            })
+        };
+        if let Some(running) = addresses(|s| *s == State::Running) {
             dot(ui, ACCENT_GREEN);
-            ui.label(muted(format!("Listening on {address}")).color(TEXT_1));
-        } else {
+            ui.label(muted(format!("Listening on {running}")).color(TEXT_1));
+        }
+        if let Some(failed) = addresses(|s| matches!(s, State::Failed(_))) {
             dot(ui, ACCENT_RED);
-            ui.label(muted(format!("Not listening on {address}")).color(ACCENT_RED));
+            ui.label(muted(format!("Not listening on {failed}")).color(ACCENT_RED));
+        }
+        if settings.main_listener().is_none() {
+            dot(ui, ACCENT_RED);
+            ui.label(muted("No proxy listener is enabled").color(ACCENT_RED));
         }
 
         ui.add_space(12.0);
@@ -48,7 +61,10 @@ pub fn render(
 }
 
 pub fn is_listening(settings: &AppSettings) -> bool {
-    crate::proxy::listener::is_listener_running(&settings.listen_address, settings.listen_port)
+    settings
+        .listeners
+        .iter()
+        .any(|listener| state(listener) == State::Running)
 }
 
 pub fn plural(count: usize, noun: &str) -> String {
