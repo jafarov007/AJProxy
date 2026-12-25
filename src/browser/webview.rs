@@ -115,7 +115,13 @@ fn spawn_fallback_browser(proxy_port: u16, target_url: &str) -> Result<(), Strin
 
     let proxy_arg = format!("127.0.0.1:{}", proxy_port);
 
+    // Chrome trusts the CA in this profile only, no trust store is changed.
+    let key_hash = crate::proxy::cert::authority()
+        .and_then(|authority| authority.key_hash())
+        .map_err(|e| e.to_string())?;
+
     let common_args = vec![
+        format!("--ignore-certificate-errors-spki-list={key_hash}"),
         format!("--proxy-server={}", proxy_arg),
         "--proxy-bypass-list=<-loopback>".to_string(),
         format!("--user-data-dir={}", profile_dir_str),

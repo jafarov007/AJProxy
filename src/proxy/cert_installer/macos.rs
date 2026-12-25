@@ -1,26 +1,38 @@
-use std::process::Command;
-use crate::proxy::cert::get_cert_path;
+use std::path::Path;
 
-/// macOS-specific Root CA installation (security add-trusted-cert into System.keychain)
-pub fn install_ca() -> Result<String, String> {
-    let cert_path = get_cert_path();
-    let output = Command::new("sudo")
-        .args(&[
-            "security",
+use super::{run, Outcome};
+use crate::proxy::cert::CA_NAME;
+
+/// Uses the keychain of the user. macOS shows its own password dialog.
+pub fn trust(cert: &Path) -> Outcome {
+    let keychain = keychain()?;
+    let cert = cert.to_string_lossy();
+    run(
+        "security",
+        &[
             "add-trusted-cert",
-            "-d",
             "-r",
             "trustRoot",
             "-k",
-            "/Library/Keychains/System.keychain",
-            &cert_path.to_string_lossy(),
-        ])
-        .output();
+            &keychain,
+            &cert,
+        ],
+    )?;
+    Ok("Trusted by this user account".into())
+}
 
-    match output {
-        Ok(out) if out.status.success() => {
-            Ok("✅ Root CA successfully installed to macOS System Keychain!".to_string())
-        }
-        _ => Err("Failed to import Root CA to macOS System Keychain.".to_string())
-    }
+pub fn distrust() -> Outcome {
+    run(
+        "security",
+        &["delete-certificate", "-c", CA_NAME, "-t", &keychain()?],
+    )?;
+    Ok("No longer trusted by this user account".into())
+}
+
+fn keychain() -> Result<String, String> {
+    let home = home::home_dir().ok_or("the home directory is unknown")?;
+    Ok(home
+        .join("Library/Keychains/login.keychain-db")
+        .to_string_lossy()
+        .to_string())
 }

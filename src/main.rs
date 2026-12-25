@@ -2,8 +2,8 @@ mod app;
 mod browser;
 mod codec;
 mod comparer;
-mod models;
 mod intruder;
+mod models;
 mod net;
 mod proxy;
 mod repeater;
@@ -20,21 +20,18 @@ fn main() -> eframe::Result<()> {
     // Check if invoked in --internal-browser mode (spawns WRY native webview)
     if args.len() >= 3 && args[1] == "--internal-browser" {
         let port: u16 = args[2].parse().unwrap_or(8080);
-        let target_url = if args.len() >= 4 { &args[3] } else { "https://jafarov007.github.io/" };
+        let target_url = if args.len() >= 4 {
+            &args[3]
+        } else {
+            "https://jafarov007.github.io/"
+        };
         browser::webview::run_internal_browser_process(port, target_url);
         return Ok(());
     }
 
-    // Ensure Root CA Certificate exists on startup (~/.config/ajproxy/ on Linux/macOS, %APPDATA%\ajproxy\ on Windows)
-    if let Err(e) = proxy::cert::ensure_ca_cert_exists() {
-        eprintln!("[AJProxy] CA Certificate warning: {}", e);
-    } else {
-        // Automatically and silently import Root CA to Chrome & Firefox local databases on startup (non-interactive)
-        proxy::cert::install_root_ca_to_nss_db();
+    if let Err(error) = proxy::cert::authority() {
+        eprintln!("[AJProxy] The CA certificate is not usable: {error}");
     }
-
-    // Root CA installation handled on startup
-    // Proxy Listeners are dynamically managed by AJProxyApp listener manager
 
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()

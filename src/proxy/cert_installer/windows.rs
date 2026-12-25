@@ -1,17 +1,19 @@
-use std::process::Command;
-use crate::proxy::cert::get_cert_path;
+use std::path::Path;
 
-/// Windows-specific Root CA installation (certutil -addstore ROOT)
-pub fn install_ca() -> Result<String, String> {
-    let cert_path = get_cert_path();
-    let output = Command::new("certutil")
-        .args(&["-addstore", "-f", "ROOT", &cert_path.to_string_lossy()])
-        .output();
+use super::{run, Outcome};
+use crate::proxy::cert::CA_NAME;
 
-    match output {
-        Ok(out) if out.status.success() => {
-            Ok("✅ Root CA successfully installed to Windows Root Certificate Store!".to_string())
-        }
-        _ => Err("Failed to import Root CA to Windows Store. Please run as Administrator or import manually.".to_string())
-    }
+/// Uses the store of the user, which needs no administrator. Windows asks
+/// for confirmation.
+pub fn trust(cert: &Path) -> Outcome {
+    run(
+        "certutil",
+        &["-user", "-addstore", "Root", &cert.to_string_lossy()],
+    )?;
+    Ok("Trusted by this user account".into())
+}
+
+pub fn distrust() -> Outcome {
+    run("certutil", &["-user", "-delstore", "Root", CA_NAME])?;
+    Ok("No longer trusted by this user account".into())
 }

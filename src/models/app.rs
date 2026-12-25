@@ -281,7 +281,8 @@ pub struct AppSettings {
     pub passthrough_hosts: String,
     pub ca_cert_path: String,
     pub listeners: Vec<ProxyListenerConfig>,
-    pub cert_status_msg: String,
+    /// Result of the last certificate action.
+    pub cert_message: Option<Result<String, String>>,
     pub filter_scripts_styles_fonts: bool,
     pub filter_images_media: bool,
     pub filter_noisy_domains: bool,
@@ -311,7 +312,7 @@ impl Default for AppSettings {
                     tls_mitm: true,
                 },
             ],
-            cert_status_msg: String::new(),
+            cert_message: None,
             filter_scripts_styles_fonts: true,
             filter_images_media: true,
             filter_noisy_domains: true,
