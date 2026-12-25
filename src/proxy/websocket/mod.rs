@@ -48,7 +48,7 @@ pub fn relay(
         host: host.to_string(),
         path: path.to_string(),
         client_addr: peer.map(|a| a.to_string()).unwrap_or_default(),
-        connected_at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        connected_at: crate::models::now(),
         status: "Active".to_string(),
         message_count: 0,
     });

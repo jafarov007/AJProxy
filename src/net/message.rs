@@ -169,7 +169,7 @@ pub fn status_of(head: &str) -> u16 {
 
 /// A request as it is edited on screen. Text editors cannot hold arbitrary
 /// bytes, so a binary body stays aside and is sent unchanged.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub text: String,
     pub binary_body: Option<Vec<u8>>,

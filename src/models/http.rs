@@ -2,7 +2,7 @@
 use crate::net::message::message_text;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HttpEntry {
     pub id: u32,
     pub timestamp: String,
@@ -16,11 +16,11 @@ pub struct HttpEntry {
     pub duration_ms: u64,
     pub protocol: String,
     pub request_headers: String,
-    #[serde(serialize_with = "body_as_text")]
+    #[serde(serialize_with = "body_as_text", deserialize_with = "body_as_bytes")]
     pub request_body: Vec<u8>,
     pub response_headers: String,
     /// Content encodings are already undone.
-    #[serde(serialize_with = "body_as_text")]
+    #[serde(serialize_with = "body_as_text", deserialize_with = "body_as_bytes")]
     pub response_body: Vec<u8>,
     /// Why there is no complete response. Empty when all went well.
     pub error: String,
@@ -51,6 +51,9 @@ impl HttpEntry {
 /// Binary bodies are exported as Base64, since JSON holds only text.
 fn body_as_text<S: serde::Serializer>(body: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     use base64::Engine;
+    if !serializer.is_human_readable() {
+        return body.serialize(serializer);
+    }
     match std::str::from_utf8(body) {
         Ok(text) => serializer.serialize_str(text),
         Err(_) => serializer.serialize_str(&format!(
@@ -58,6 +61,11 @@ fn body_as_text<S: serde::Serializer>(body: &[u8], serializer: S) -> Result<S::O
             base64::engine::general_purpose::STANDARD.encode(body)
         )),
     }
+}
+
+/// Only used for the history file, exports are not read back.
+fn body_as_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    Vec::deserialize(deserializer)
 }
 
 /// Clients send proxies the full URL in the request line. Servers expect only
@@ -136,7 +144,8 @@ pub struct HeaderInjectionRule {
     pub header_value: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InterceptRule {
     pub enabled: bool,
     pub match_type: String,
@@ -151,6 +160,23 @@ pub struct InterceptState {
     pub selected_paused_id: Option<u32>,
     /// Edited messages that are still held, by id.
     pub edits: std::collections::HashMap<u32, crate::net::Draft>,
+}
+
+const TIME: &str = "%Y-%m-%d %H:%M:%S%.3f";
+
+/// Local time as stored with captured traffic.
+pub fn now() -> String {
+    chrono::Local::now().format(TIME).to_string()
+}
+
+/// The time for traffic of today, and the date for older traffic.
+pub fn short_time(time: &str) -> &str {
+    let today = now();
+    match time.split_once(' ') {
+        Some((date, clock)) if today.starts_with(date) => clock.get(..8).unwrap_or(clock),
+        Some((date, _)) => date,
+        None => time,
+    }
 }
 
 #[cfg(test)]

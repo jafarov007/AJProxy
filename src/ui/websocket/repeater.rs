@@ -35,7 +35,7 @@ fn log_event(tab: &mut WsRepeaterTab, text: String, opcode: WsOpcode) {
     tab.log_messages.push(WsFrameEntry {
         id: store::next_ws_frame_id(),
         connection_id: 0,
-        timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+        timestamp: crate::models::now(),
         direction: WsDirection::ServerToClient,
         opcode,
         length: 0,

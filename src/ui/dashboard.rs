@@ -168,10 +168,7 @@ fn latest(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
                     for entry in entries.iter().rev().take(60) {
                         ui.horizontal(|ui| {
                             ui.set_height(24.0);
-                            ui.label(
-                                mono(entry.timestamp.get(..8).unwrap_or(&entry.timestamp))
-                                    .color(TEXT_2),
-                            );
+                            ui.label(mono(short_time(&entry.timestamp)).color(TEXT_2));
                             ui.add_sized([56.0, 20.0], method_label(&entry.method));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),

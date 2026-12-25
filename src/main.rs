@@ -8,6 +8,7 @@ mod models;
 mod net;
 mod proxy;
 mod repeater;
+mod storage;
 mod theme;
 mod ui;
 

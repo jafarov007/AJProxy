@@ -2,15 +2,16 @@ use eframe::App;
 use egui::{self, CentralPanel, Frame, Key, Margin, Modifiers, SidePanel, Stroke, TopBottomPanel};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::capture::Snapshot;
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::is_noise;
 use crate::proxy::store::{self, NoiseFilterFlags};
+use crate::storage::{self, JsonFile};
 use crate::theme::*;
-use crate::ui::widgets::show_toast;
+use crate::ui::widgets::{show_toast, toast_error};
 use crate::ui::{
     bruteforce, comparer, dashboard, decoder, intercept, modules, repeater, settings, sidebar,
     sitemap, status_bar, top_bar, traffic, websocket,
@@ -18,7 +19,6 @@ use crate::ui::{
 
 pub struct AJProxyApp {
     pub active_tab: Tab,
-    pub sidebar_collapsed: bool,
     pub history: Snapshot<HttpEntry>,
     /// The history without noise, for the noise settings next to it.
     pub visible: Vec<Arc<HttpEntry>>,
@@ -45,6 +45,12 @@ pub struct AJProxyApp {
     pub active_ws_repeater_tab: usize,
     pub ws_connections: Vec<WsConnection>,
     pub ws_frames: Snapshot<WsFrameEntry>,
+    settings_file: JsonFile,
+    workspace_file: JsonFile,
+    saved_at: Instant,
+    /// The setting that was last put into effect.
+    kept_traffic: Option<bool>,
+    is_saving_traffic: bool,
 }
 
 impl AJProxyApp {
@@ -52,9 +58,28 @@ impl AJProxyApp {
         let waker = ctx.clone();
         // Bursts of traffic are shown together.
         store::set_waker(move || waker.request_repaint_after(Duration::from_millis(50)));
-        let app = Self {
+        let dir = storage::dir();
+        let (settings_file, settings, problem) =
+            JsonFile::open::<AppSettings>(dir.join("settings.json"));
+        if let Some(problem) = problem {
+            toast_error(ctx, format!("The settings could not be read: {problem}"));
+        }
+        let settings = settings.unwrap_or_default();
+        let (workspace_file, workspace, problem) =
+            JsonFile::open::<Workspace>(dir.join("workspace.json"));
+        if let Some(problem) = problem {
+            toast_error(ctx, format!("The open tabs could not be read: {problem}"));
+        }
+        let mut workspace = workspace.unwrap_or_default();
+        if workspace.repeater_tabs.is_empty() {
+            workspace.repeater_tabs.push(RepeaterTab::blank(1));
+        }
+        if workspace.sockets.is_empty() {
+            workspace.sockets.push(WsRepeaterTab::default());
+        }
+
+        let mut app = Self {
             active_tab: Tab::Dashboard,
-            sidebar_collapsed: false,
             history: Snapshot::default(),
             visible: vec![],
             visible_noise: None,
@@ -63,25 +88,71 @@ impl AJProxyApp {
             filter_state: FilterState::default(),
             detail_view: traffic::DetailView::default(),
             intercept_state: InterceptState::default(),
-            repeater_tabs: vec![RepeaterTab::blank(1)],
+            repeater_tabs: workspace.repeater_tabs,
             active_repeater_tab: 0,
-            bruteforce_state: BruteForceState::default(),
+            bruteforce_state: workspace.intruder,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             sitemap_nodes: vec![],
             sitemap_search: String::new(),
             modules_list: vec![],
-            settings: AppSettings::default(),
+            settings,
             ws_sub_tab: WsSubTab::default(),
             ws_history_state: WsHistoryState::default(),
             ws_intercept_state: WsInterceptState::default(),
-            ws_repeater_tabs: vec![WsRepeaterTab::default()],
+            ws_repeater_tabs: workspace.sockets,
             active_ws_repeater_tab: 0,
             ws_connections: vec![],
             ws_frames: Snapshot::default(),
+            settings_file,
+            workspace_file,
+            saved_at: Instant::now(),
+            kept_traffic: None,
+            is_saving_traffic: false,
         };
+        store::update_match_rules(app.settings.match_rules.clone());
+        store::update_header_injection_rules(app.settings.header_injection_rules.clone());
+        if let Ok(mut hosts) = store::WS_SCOPE_HOSTS.lock() {
+            hosts.clone_from(&app.settings.ws_scope_hosts);
+        }
+        app.follow_keep_traffic(ctx);
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
+    }
+
+    fn follow_keep_traffic(&mut self, ctx: &egui::Context) {
+        if self.kept_traffic == Some(self.settings.keep_traffic) {
+            return;
+        }
+        self.kept_traffic = Some(self.settings.keep_traffic);
+        if self.settings.keep_traffic {
+            // Fails in a second window, which then only shows its own traffic.
+            match store::start_archives(&storage::dir()) {
+                Ok(()) => self.is_saving_traffic = true,
+                Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
+            }
+        } else if self.is_saving_traffic {
+            store::stop_archives(true);
+            self.workspace_file.delete();
+            self.is_saving_traffic = false;
+        }
+    }
+
+    /// Saves settings and open tabs if they changed.
+    fn save(&mut self) -> std::io::Result<()> {
+        self.saved_at = Instant::now();
+        if let Ok(hosts) = store::WS_SCOPE_HOSTS.lock() {
+            self.settings.ws_scope_hosts.clone_from(&hosts);
+        }
+        self.settings_file.save(&self.settings)?;
+        if self.is_saving_traffic {
+            self.workspace_file.save(&serde_json::json!({
+                "repeater_tabs": self.repeater_tabs,
+                "sockets": self.ws_repeater_tabs,
+                "intruder": self.bruteforce_state,
+            }))?;
+        }
+        Ok(())
     }
 
     pub fn sync_live_traffic(&mut self) {
@@ -236,25 +307,42 @@ impl AJProxyApp {
             }
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-            self.sidebar_collapsed = !self.sidebar_collapsed;
+            self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         }
     }
 }
 
 impl App for AJProxyApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(error) = self.save() {
+            eprintln!("[AJProxy] Could not save the settings: {error}");
+        }
+        store::stop_archives(false);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Other threads wake the UI. This only catches what has no event, such
         // as a listener that stopped.
         ctx.request_repaint_after(Duration::from_secs(1));
         self.sync_live_traffic();
         self.handle_shortcuts(ctx);
+        self.follow_keep_traffic(ctx);
+        if self.saved_at.elapsed() > Duration::from_secs(2) {
+            if let Err(error) = self.save() {
+                toast_error(ctx, format!("Could not save the settings: {error}"));
+            }
+        }
 
         let paused = store::pending_intercept_count();
         let paused_frames = store::pending_ws_frame_count();
 
         SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(if self.sidebar_collapsed { 56.0 } else { 204.0 })
+            .exact_width(if self.settings.sidebar_collapsed {
+                56.0
+            } else {
+                204.0
+            })
             .frame(
                 Frame::none()
                     .fill(BG_SURFACE)
@@ -264,7 +352,7 @@ impl App for AJProxyApp {
                 sidebar::render(
                     ui,
                     &mut self.active_tab,
-                    &mut self.sidebar_collapsed,
+                    &mut self.settings.sidebar_collapsed,
                     paused,
                     paused_frames,
                 );

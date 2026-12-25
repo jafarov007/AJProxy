@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -157,7 +156,7 @@ impl Authority {
 
     fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
-        write_private(
+        crate::storage::write_private(
             &dir.join("ca_key_v2.pem"),
             &self.key.private_key_to_pem_pkcs8()?,
         )?;
@@ -267,21 +266,6 @@ fn start_certificate(
     cert.set_not_before(Asn1Time::from_unix(now - DAY)?.as_ref())?;
     cert.set_not_after(Asn1Time::from_unix(now + days * DAY)?.as_ref())?;
     Ok(cert)
-}
-
-/// Creates the file with its final permissions, so that nobody else can open
-/// it in between, and replaces an old one in a single step.
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension("new");
-    let _ = fs::remove_file(&temporary);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)
 }
 
 /// Earlier versions left the key readable for everyone on the computer.

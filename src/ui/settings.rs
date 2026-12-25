@@ -15,6 +15,7 @@ pub fn render(ui: &mut Ui, settings: &mut AppSettings) {
             ui.spacing_mut().item_spacing.y = 10.0;
             listener_section(ui, settings);
             certificate_section(ui, settings);
+            storage_section(ui, settings);
             noise_section(ui, settings);
             match_section(ui, &mut settings.match_rules);
             header_section(ui, &mut settings.header_injection_rules);
@@ -243,6 +244,20 @@ fn certificate_files(ui: &mut Ui, settings: &mut AppSettings) {
             ui.close_menu();
         }
     });
+}
+
+fn storage_section(ui: &mut Ui, settings: &mut AppSettings) {
+    section(
+        ui,
+        "Saved data",
+        "Settings are always saved. Traffic can contain passwords, only your user account can read the files.",
+        |_| {},
+        |ui| {
+            checkbox(ui, &mut settings.keep_traffic, "Keep traffic and open tabs between starts")
+                .on_hover_text("Turning this off deletes the saved files");
+            ui.label(mono(crate::storage::dir().to_string_lossy()).color(TEXT_2));
+        },
+    );
 }
 
 fn noise_section(ui: &mut Ui, settings: &mut AppSettings) {

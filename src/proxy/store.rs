@@ -1,6 +1,10 @@
 use crate::capture::{Log, Snapshot};
+use crate::models::WsRecord;
 use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
 use crate::net::Draft;
+use crate::storage::Archive;
+use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -149,6 +153,7 @@ impl Default for NoiseFilterFlags {
 }
 
 lazy_static::lazy_static! {
+    static ref ARCHIVES: Mutex<Archives> = Mutex::default();
     static ref TRAFFIC: Mutex<Log<HttpEntry>> = Mutex::new(Log::new(512 << 20, 50_000));
     pub static ref PENDING_INTERCEPTS: Arc<Mutex<Vec<PendingIntercept>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref MATCH_REPLACE_RULES: Arc<Mutex<Vec<InterceptRule>>> = Arc::new(Mutex::new(Vec::new()));
@@ -163,15 +168,20 @@ lazy_static::lazy_static! {
 
 /// Notes why a connection ended. The first reason stays.
 pub fn set_closed(id: u32, reason: &str) {
+    let mut closed = None;
     if let Ok(mut connections) = WS_CONNECTIONS.lock() {
         let open = connections
             .iter_mut()
             .find(|c| c.id == id && c.status == "Active");
         if let Some(connection) = open {
             connection.status = reason.to_string();
+            closed = Some(connection.clone());
         }
     }
-    wake_ui();
+    if let Some(connection) = closed {
+        save_socket_record(WsRecord::Connection(connection));
+        wake_ui();
+    }
 }
 
 /// Releases the threads that wait for a decision about a closed connection.
@@ -182,6 +192,7 @@ pub fn drop_pending_ws_frames(connection_id: u32) {
 }
 
 pub fn push_ws_connection(conn: WsConnection) {
+    save_socket_record(WsRecord::Connection(conn.clone()));
     if let Ok(mut lock) = WS_CONNECTIONS.lock() {
         lock.push(conn);
     }
@@ -202,14 +213,121 @@ pub fn wake_ui() {
     }
 }
 
+/// The files behind the histories, while traffic is kept.
+#[derive(Default)]
+struct Archives {
+    traffic: Option<Archive<HttpEntry>>,
+    sockets: Option<Archive<WsRecord>>,
+}
+
+/// Loads the traffic of earlier sessions and saves new traffic from now on.
+pub fn start_archives(dir: &Path) -> io::Result<()> {
+    let mut archives = ARCHIVES
+        .lock()
+        .map_err(|_| io::Error::other("not available"))?;
+    let (traffic, entries) = Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
+    let (sockets, records) = Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
+
+    if let Ok(mut log) = TRAFFIC.lock() {
+        let current = log.entries();
+        for entry in entries {
+            NEXT_ID.fetch_max(entry.id + 1, Ordering::SeqCst);
+            let size = entry_size(&entry);
+            log.push(Arc::new(entry), size);
+        }
+        if log.has_dropped() {
+            // The file has more than fits, so write the rest anew.
+            traffic.clear();
+            log.entries()
+                .into_iter()
+                .for_each(|entry| traffic.append(entry));
+        } else {
+            current.into_iter().for_each(|entry| traffic.append(entry));
+        }
+    }
+    if let (Ok(mut connections), Ok(mut log)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) {
+        for connection in connections.iter() {
+            sockets.append(Arc::new(WsRecord::Connection(connection.clone())));
+        }
+        for frame in log.entries() {
+            sockets.append(Arc::new(WsRecord::Message(frame)));
+        }
+        for record in records {
+            match record {
+                WsRecord::Connection(mut connection) => {
+                    NEXT_WS_CONN_ID.fetch_max(connection.id + 1, Ordering::SeqCst);
+                    if connection.status == "Active" {
+                        connection.status = "Closed when AJProxy ended".into();
+                    }
+                    connection.message_count = 0;
+                    connections.retain(|c| c.id != connection.id);
+                    connections.push(connection);
+                }
+                WsRecord::Message(frame) => {
+                    NEXT_WS_FRAME_ID.fetch_max(frame.id as u32 + 1, Ordering::SeqCst);
+                    let size = frame_size(&frame);
+                    log.push(frame, size);
+                }
+            }
+        }
+        let mut counts = std::collections::HashMap::new();
+        for frame in log.entries() {
+            *counts.entry(frame.connection_id).or_insert(0) += 1;
+        }
+        for connection in connections.iter_mut() {
+            connection.message_count = counts.get(&connection.id).copied().unwrap_or(0);
+        }
+        connections.sort_by_key(|c| c.id);
+    }
+    *archives = Archives {
+        traffic: Some(traffic),
+        sockets: Some(sockets),
+    };
+    Ok(())
+}
+
+/// Writes what is left and closes the files.
+pub fn stop_archives(delete: bool) {
+    let Ok(mut lock) = ARCHIVES.lock() else {
+        return;
+    };
+    let archives = std::mem::take(&mut *lock);
+    if delete {
+        archives.traffic.into_iter().for_each(Archive::delete);
+        archives.sockets.into_iter().for_each(Archive::delete);
+    }
+}
+
+fn save_socket_record(record: WsRecord) {
+    if let Ok(archives) = ARCHIVES.lock() {
+        if let Some(sockets) = &archives.sockets {
+            sockets.append(Arc::new(record));
+        }
+    }
+}
+
+fn entry_size(entry: &HttpEntry) -> usize {
+    entry.request_headers.len()
+        + entry.request_body.len()
+        + entry.response_headers.len()
+        + entry.response_body.len()
+        + 512
+}
+
+fn frame_size(frame: &WsFrameEntry) -> usize {
+    frame.payload.len() + frame.payload_bytes.len() + 256
+}
+
 pub fn push_ws_frame(frame: WsFrameEntry) {
     if let Ok(mut connections) = WS_CONNECTIONS.lock() {
         if let Some(connection) = connections.iter_mut().find(|c| c.id == frame.connection_id) {
             connection.message_count += 1;
         }
     }
-    let size = frame.payload.len() + frame.payload_bytes.len() + 256;
+    let frame = Arc::new(frame);
+    save_socket_record(WsRecord::Message(frame.clone()));
     if let Ok(mut frames) = WS_FRAMES.lock() {
+        let size = frame_size(&frame);
         frames.push(frame, size);
     }
     wake_ui();
@@ -228,12 +346,21 @@ pub fn update_ws_frames(copy: &mut Snapshot<WsFrameEntry>) -> bool {
 
 /// Forgets all messages and closed connections. Open ones stay listed.
 pub fn clear_ws_history() {
-    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
-        connections.retain(|c| c.status == "Active");
-        connections.iter_mut().for_each(|c| c.message_count = 0);
-    }
     if let Ok(mut frames) = WS_FRAMES.lock() {
         frames.clear();
+    }
+    let Ok(mut connections) = WS_CONNECTIONS.lock() else {
+        return;
+    };
+    connections.retain(|c| c.status == "Active");
+    connections.iter_mut().for_each(|c| c.message_count = 0);
+    if let Ok(archives) = ARCHIVES.lock() {
+        if let Some(sockets) = &archives.sockets {
+            sockets.clear();
+            for connection in connections.iter() {
+                sockets.append(Arc::new(WsRecord::Connection(connection.clone())));
+            }
+        }
     }
 }
 
@@ -267,12 +394,14 @@ pub fn update_header_injection_rules(rules: Vec<HeaderInjectionRule>) {
 }
 
 pub fn push_captured_entry(entry: HttpEntry) {
-    let size = entry.request_headers.len()
-        + entry.request_body.len()
-        + entry.response_headers.len()
-        + entry.response_body.len()
-        + 512;
+    let entry = Arc::new(entry);
+    if let Ok(archives) = ARCHIVES.lock() {
+        if let Some(traffic) = &archives.traffic {
+            traffic.append(entry.clone());
+        }
+    }
     if let Ok(mut traffic) = TRAFFIC.lock() {
+        let size = entry_size(&entry);
         traffic.push(entry, size);
     }
     wake_ui();
@@ -285,6 +414,11 @@ pub fn update_captured_entries(copy: &mut Snapshot<HttpEntry>) -> bool {
 pub fn clear_captured_entries() {
     if let Ok(mut traffic) = TRAFFIC.lock() {
         traffic.clear();
+    }
+    if let Ok(archives) = ARCHIVES.lock() {
+        if let Some(traffic) = &archives.traffic {
+            traffic.clear();
+        }
     }
 }
 

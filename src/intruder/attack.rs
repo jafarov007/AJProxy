@@ -10,7 +10,7 @@ use crate::net::{Client, Draft, Response};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttackType {
     /// One position at a time, the others keep their value.
     #[default]
