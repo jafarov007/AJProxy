@@ -146,7 +146,7 @@ fn queue(ui: &mut Ui, pending: &[PendingIntercept], state: &mut InterceptState) 
 }
 
 fn held_request(ui: &mut Ui, item: &PendingIntercept) -> Handoff {
-    let raw = raw_request(&item.method, &item.path, &item.headers, &item.body);
+    let raw = message_text(&item.headers, &item.body);
     let mut tool = None;
     pane(
         ui,
@@ -173,7 +173,7 @@ fn held_request(ui: &mut Ui, item: &PendingIntercept) -> Handoff {
         tool?,
         OutgoingRequest {
             target: Target::from_url(&item.url)?,
-            draft: Draft::new(&item.headers, item.body.as_bytes()),
+            draft: Draft::new(&item.headers, &item.body),
         },
     ))
 }

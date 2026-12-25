@@ -218,6 +218,38 @@ pub fn split_text(text: &str) -> (&str, &str) {
     (text.trim_end_matches(['\r', '\n']), "")
 }
 
+/// A message ready to be shown: content encodings undone, binary as hex.
+pub fn message_text(head: &str, body: &[u8]) -> String {
+    let decoded = super::body::decode_content(head, body);
+    let body = decoded.as_deref().unwrap_or(body);
+    match std::str::from_utf8(body) {
+        Ok(text) => format!("{head}\r\n\r\n{text}"),
+        Err(_) => format!(
+            "{head}\r\n\r\n{}",
+            hex_dump(&body[..body.len().min(64 * 1024)])
+        ),
+    }
+}
+
+pub fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row, chunk) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+        let text: String = chunk
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        out += &format!("{:04X}  {:<47}  {}\n", row * 16, hex.join(" "), text);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +315,15 @@ mod tests {
         };
         get.fix_content_length();
         assert_eq!(get.head, "GET / HTTP/1.1");
+    }
+
+    #[test]
+    fn hex_dump_aligns_short_rows() {
+        let dump = hex_dump(b"0123456789abcdef\x00Z");
+        let rows: Vec<&str> = dump.lines().collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].ends_with("0123456789abcdef"));
+        assert!(rows[1].starts_with("0010  00 5A"));
+        assert_eq!(rows[1].find(".Z"), rows[0].find("0123456789abcdef"));
     }
 }

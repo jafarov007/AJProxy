@@ -381,16 +381,12 @@ impl FilterState {
             && (self.status_classes.is_empty()
                 || self.status_classes.contains(&(e.status_code / 100)))
             && (self.search_query.is_empty()
-                || [
-                    &e.url,
-                    &e.method,
-                    &e.request_headers,
-                    &e.response_headers,
-                    &e.request_body,
-                    &e.response_body,
-                ]
-                .into_iter()
-                .any(|text| contains(text, &self.search_query)))
+                || [&e.url, &e.method, &e.request_headers, &e.response_headers]
+                    .into_iter()
+                    .any(|text| contains(text, &self.search_query))
+                || [&e.request_body, &e.response_body]
+                    .into_iter()
+                    .any(|body| contains(&String::from_utf8_lossy(body), &self.search_query)))
     }
 
     /// Newest first unless a column header was clicked.
@@ -430,20 +426,14 @@ mod tests {
     ) -> HttpEntry {
         HttpEntry {
             id,
-            timestamp: String::new(),
             method: method.into(),
             host: host.into(),
             path: path.into(),
             url: format!("https://{host}{path}"),
             status_code: status,
-            content_type: String::new(),
             length,
-            duration_ms: 0,
-            protocol: String::new(),
-            request_headers: String::new(),
-            request_body: String::new(),
-            response_headers: String::new(),
-            response_body: "Token=ABC".into(),
+            response_body: b"Token=ABC".to_vec(),
+            ..Default::default()
         }
     }
 

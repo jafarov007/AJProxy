@@ -32,8 +32,6 @@ pub fn handle_tls_websocket_tunnel(
     full_url: &str,
     method: &str,
     req_headers: &str,
-    req_body: &str,
-    req_body_bytes: &[u8],
     request_start: Instant,
 ) -> bool {
     let mut connector_builder = match openssl::ssl::SslConnector::builder(openssl::ssl::SslMethod::tls()) {
@@ -58,9 +56,6 @@ pub fn handle_tls_websocket_tunnel(
         if let Ok(mut server_tls) = connector.connect(sni_host, server_tcp) {
             let _ = server_tls.write_all(req_headers.as_bytes());
             let _ = server_tls.write_all(b"\r\n\r\n");
-            if !req_body_bytes.is_empty() {
-                let _ = server_tls.write_all(req_body_bytes);
-            }
             let _ = server_tls.flush();
 
             let mut handshake_buf = [0u8; 4096];
@@ -93,13 +88,13 @@ pub fn handle_tls_websocket_tunnel(
                 duration_ms: request_start.elapsed().as_millis() as u64,
                 protocol: "HTTP/1.1".to_string(),
                 request_headers: req_headers.to_string(),
-                request_body: req_body.to_string(),
+                request_body: Vec::new(),
                 response_headers: if resp_headers.is_empty() {
                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n".to_string()
                 } else {
                     resp_headers.clone()
                 },
-                response_body: format!("[WebSocket #{} Active Tunnel: {}]", conn_id, full_url),
+                response_body: Vec::new(),
             });
 
             push_ws_connection(WsConnection {
@@ -129,7 +124,6 @@ pub fn handle_plain_websocket_tunnel(
     full_url: &str,
     method: &str,
     req_headers: &str,
-    req_body: &str,
     start_time: Instant,
 ) -> bool {
     let target_addr = if host.contains(':') { host.to_string() } else { format!("{}:80", host) };
@@ -139,9 +133,6 @@ pub fn handle_plain_websocket_tunnel(
 
         let _ = server_tcp.write_all(req_headers.as_bytes());
         let _ = server_tcp.write_all(b"\r\n\r\n");
-        if !req_body.is_empty() {
-            let _ = server_tcp.write_all(req_body.as_bytes());
-        }
         let _ = server_tcp.flush();
 
         let mut handshake_buf = [0u8; 4096];
@@ -174,13 +165,13 @@ pub fn handle_plain_websocket_tunnel(
             duration_ms: start_time.elapsed().as_millis() as u64,
             protocol: "HTTP/1.1".to_string(),
             request_headers: req_headers.to_string(),
-            request_body: req_body.to_string(),
+            request_body: Vec::new(),
             response_headers: if resp_headers.is_empty() {
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n".to_string()
             } else {
                 resp_headers.clone()
             },
-            response_body: format!("[WebSocket #{} Active Tunnel: {}]", conn_id, full_url),
+            response_body: Vec::new(),
         });
 
         push_ws_connection(WsConnection {

@@ -97,7 +97,7 @@ pub struct PendingIntercept {
     pub path: String,
     pub url: String,
     pub headers: String,
-    pub body: String,
+    pub body: Vec<u8>,
     pub responder: Arc<Mutex<Option<Sender<InterceptDecision>>>>,
 }
 
@@ -143,12 +143,6 @@ lazy_static::lazy_static! {
     pub static ref WS_FRAMES: Arc<Mutex<Vec<WsFrameEntry>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref PENDING_WS_FRAMES: Arc<Mutex<Vec<PendingWsFrame>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref FORCED_CLOSED_WS_CONNS: Arc<Mutex<std::collections::HashSet<u32>>> = Arc::new(Mutex::new(std::collections::HashSet::new()));
-    pub static ref UPSTREAM_AGENT: ureq::Agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(std::time::Duration::from_secs(30))
-        .max_idle_connections(200)
-        .max_idle_connections_per_host(20)
-        .build();
 }
 
 pub fn close_ws_connection(conn_id: u32) {

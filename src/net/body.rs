@@ -75,6 +75,10 @@ impl BodyState {
         }
     }
 
+    pub fn framing(&self) -> Framing {
+        self.framing
+    }
+
     pub fn is_done(&self) -> bool {
         self.done
     }
