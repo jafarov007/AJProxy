@@ -4,9 +4,11 @@ use std::io::{self, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
-use super::{cert, filters::is_passthrough_domain, handler};
-use crate::models::Target;
-use crate::net::connection::Stream;
+use super::handler::{self, Tunnel};
+use super::{cert, filters::is_passthrough_domain, http2};
+use crate::models::{Protocol, Target};
+use crate::net::connection::{Offer, Stream, Wire};
+use crate::net::Client;
 
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
@@ -30,7 +32,7 @@ fn parse_authority(authority: &str) -> Option<Target> {
     })
 }
 
-pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
+pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool, protocol: Protocol) {
     let Some(target) = parse_authority(authority) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         return;
@@ -50,7 +52,24 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
                 is_tls: false,
                 ..target
             };
-            handler::serve(BufReader::new(Stream::Plain(client)), Some(target));
+            let tunnel = Tunnel {
+                target,
+                upstream: Client::new(handler::RESPONSE_TIMEOUT),
+                to_http2: false,
+            };
+            handler::serve(BufReader::new(Stream::Plain(client)), Some(tunnel));
+            return;
+        }
+        Content::Http2 => {
+            let target = Target {
+                is_tls: false,
+                ..target
+            };
+            let upstream = Client::new(handler::RESPONSE_TIMEOUT);
+            log_end(
+                &target,
+                http2::serve(Stream::Plain(client), target.clone(), upstream),
+            );
             return;
         }
         Content::Other => {
@@ -58,27 +77,75 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
             return;
         }
     }
+    let upstream = Client::new(handler::RESPONSE_TIMEOUT);
+    // Offer HTTP/2 only if the server has it, too. Both sides then use the
+    // same version, and nothing has to be converted.
+    let use_http2 = match protocol {
+        Protocol::Http1 => false,
+        Protocol::Auto => offers_http2(&client),
+        Protocol::Http2 => true,
+    } && upstream.prefers_http2(&target).unwrap_or(false);
     let host = target.host.trim_start_matches('[').trim_end_matches(']');
-    let acceptor = match cert::authority().and_then(|authority| authority.acceptor(host)) {
+    let acceptor = match cert::authority().and_then(|authority| authority.acceptor(host, use_http2))
+    {
         Ok(acceptor) => acceptor,
         Err(error) => {
             eprintln!("[AJProxy] No certificate for {host}: {error}");
             return;
         }
     };
-    match acceptor.accept(client) {
+    match acceptor.accept(Wire::new(client)) {
         Ok(stream) => {
-            handler::serve(BufReader::new(Stream::Tls(Box::new(stream))), Some(target));
+            let stream = Stream::Tls(Box::new(stream));
+            if stream.is_http2() {
+                log_end(&target, http2::serve(stream, target.clone(), upstream));
+                return;
+            }
+            let tunnel = Tunnel {
+                target,
+                upstream,
+                to_http2: use_http2,
+            };
+            handler::serve(BufReader::new(stream), Some(tunnel));
         }
         // Common with certificate pinning or before the CA is trusted.
         Err(error) => eprintln!("[AJProxy] {host} refused the TLS connection: {error}"),
     }
 }
 
+fn log_end(target: &Target, result: io::Result<()>) {
+    if let Err(error) = result {
+        eprintln!("[AJProxy] HTTP/2 connection to {}: {error}", target.host);
+    }
+}
+
+/// Whether the client could use HTTP/2, judging by its first TLS message,
+/// which is not encrypted.
+fn offers_http2(client: &TcpStream) -> bool {
+    const NAME: &[u8] = b"\x02h2";
+    let mut hello = vec![0; 5 + 16 * 1024];
+    for _ in 0..200 {
+        let Ok(read) = client.peek(&mut hello) else {
+            return false;
+        };
+        let length = 5 + usize::from(u16::from_be_bytes([hello[3], hello[4]]));
+        if hello[..read].windows(NAME.len()).any(|part| part == NAME) {
+            return true;
+        }
+        if read == 0 || read >= 5 && read >= length {
+            return false;
+        }
+        // The rest is still on its way.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
 #[derive(Debug, PartialEq)]
 enum Content {
     Tls,
     Http,
+    Http2,
     Other,
 }
 
@@ -96,6 +163,9 @@ fn detect(client: &TcpStream) -> Content {
         if buf[0] == 0x16 {
             return Content::Tls;
         }
+        if buf[..read].starts_with(b"PRI ") {
+            return Content::Http2;
+        }
         match http_method(&buf[..read]) {
             Some(true) => return Content::Http,
             Some(false) => return Content::Other,
@@ -107,7 +177,9 @@ fn detect(client: &TcpStream) -> Content {
 
 /// Whether the bytes start an HTTP request. `None` means too short to tell.
 fn http_method(start: &[u8]) -> Option<bool> {
-    const METHODS: [&[u8]; 9] = [
+    const METHODS: [&[u8]; 10] = [
+        // Starts HTTP/2 and is recognized before this matters.
+        b"PRI ",
         b"GET ",
         b"POST ",
         b"PUT ",
@@ -134,15 +206,17 @@ fn pass_through(mut client: TcpStream, target: &Target, announce: bool) {
         is_tls: false,
         ..target.clone()
     };
-    let server = match crate::net::connection::connect(&plain, Duration::from_secs(600)) {
-        Ok(server) => server,
-        Err(_) => {
-            if announce {
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+    let server =
+        match crate::net::connection::connect(&plain, Duration::from_secs(600), Offer::Http1) {
+            Ok(server) => server,
+            Err(_) => {
+                if announce {
+                    let _ =
+                        client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+                }
+                return;
             }
-            return;
-        }
-    };
+        };
     if !announce || client.write_all(ESTABLISHED).is_ok() {
         let _ = copy_both_ways(client, server.get_ref().tcp());
     }

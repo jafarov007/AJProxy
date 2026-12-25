@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::models::ProxyListenerConfig;
+use crate::models::{Protocol, ProxyListenerConfig};
 use crate::net::{connection::Stream, message::read_head};
 pub use crate::proxy::store::*;
 use crate::proxy::{handler, tunnel};
@@ -28,6 +28,7 @@ struct Listener {
 struct Options {
     running: AtomicBool,
     decrypt_tls: AtomicBool,
+    protocol: Mutex<Protocol>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,10 +62,15 @@ pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
     });
     for config in enabled {
         match listeners.get(&config.address()) {
-            Some(Ok(listener)) => listener
-                .options
-                .decrypt_tls
-                .store(config.tls_mitm, Ordering::Relaxed),
+            Some(Ok(listener)) => {
+                let options = &listener.options;
+                options
+                    .decrypt_tls
+                    .store(config.tls_mitm, Ordering::Relaxed);
+                if let Ok(mut protocol) = options.protocol.lock() {
+                    *protocol = config.protocol;
+                }
+            }
             _ => {
                 let listener = Listener::start(config).map_err(|error| match error.kind() {
                     io::ErrorKind::AddrInUse => "another program uses this port".to_string(),
@@ -92,6 +98,7 @@ impl Listener {
         let options = Arc::new(Options {
             running: AtomicBool::new(true),
             decrypt_tls: AtomicBool::new(config.tls_mitm),
+            protocol: Mutex::new(config.protocol),
         });
         let shared = options.clone();
         let thread = thread::spawn(move || accept(&socket, &shared));
@@ -152,7 +159,12 @@ fn handle_client(client: TcpStream, options: &Options) {
     if let Ok(Some(head)) = read_head(&mut reader) {
         let authority = head.split_whitespace().nth(1).unwrap_or_default();
         let decrypt = options.decrypt_tls.load(Ordering::Relaxed);
-        tunnel::handle_connect(reader.into_inner(), authority, decrypt);
+        let protocol = options
+            .protocol
+            .lock()
+            .map(|protocol| *protocol)
+            .unwrap_or_default();
+        tunnel::handle_connect(reader.into_inner(), authority, decrypt, protocol);
     }
 }
 

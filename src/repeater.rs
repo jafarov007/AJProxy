@@ -31,7 +31,6 @@ impl InFlight {
         if fix_content_length {
             request.fix_content_length();
         }
-        use_http1(&mut request.head);
         let (sender, receiver) = channel();
         let started = Instant::now();
         std::thread::spawn(move || {
@@ -59,24 +58,16 @@ impl InFlight {
     }
 }
 
-/// The client speaks HTTP/1.1 only, so a request line written for a newer
-/// version is sent as HTTP/1.1.
-fn use_http1(head: &mut String) {
-    let end = head.find('\r').unwrap_or(head.len());
-    for version in [" HTTP/2", " HTTP/3"] {
-        if let Some(line) = head[..end].strip_suffix(version) {
-            let line = format!("{line} HTTP/1.1");
-            head.replace_range(..end, &line);
-            return;
-        }
-    }
-}
-
 /// The same request as a command for a POSIX shell.
 pub fn as_curl(target: &Target, draft: &Draft) -> String {
     let request = draft.to_request();
     let method = request.method();
     let mut command = String::from("curl -i -s -k --path-as-is");
+    match request.version() {
+        "HTTP/2" => command += " --http2",
+        "HTTP/3" => command += " --http3",
+        _ => {}
+    }
     match method {
         "HEAD" => command += " --head",
         _ => command += &format!(" -X {}", quote(method)),
@@ -131,7 +122,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
         ]]);
         let (woken, wake) = channel();
-        let request = draft("POST /x HTTP/2\nHost: custom\nContent-Length: 1\n\nhello");
+        let request = draft("POST /x HTTP/1.1\nHost: custom\nContent-Length: 1\n\nhello");
         let flight = InFlight::send(target, &request, true, move || woken.send(()).unwrap());
         wake.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(flight.poll().unwrap().result.unwrap().body, b"ok");

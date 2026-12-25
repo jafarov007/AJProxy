@@ -4,7 +4,9 @@
 pub mod body;
 pub mod client;
 pub mod connection;
+pub mod convert;
 pub mod duplex;
+pub mod http2;
 pub mod message;
 
 pub use client::Client;

@@ -1,8 +1,11 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use openssl::ssl::{SslConnector, SslMethod, SslStream, SslVerifyMode};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::models::Target;
 
@@ -10,14 +13,22 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum Stream {
     Plain(TcpStream),
-    Tls(Box<SslStream<TcpStream>>),
+    Tls(Box<SslStream<Wire>>),
 }
 
 impl Stream {
     pub fn tcp(&self) -> &TcpStream {
         match self {
             Self::Plain(stream) => stream,
-            Self::Tls(stream) => stream.get_ref(),
+            Self::Tls(stream) => stream.get_ref().tcp(),
+        }
+    }
+
+    /// Whether both sides agreed on HTTP/2.
+    pub fn is_http2(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Tls(stream) => stream.ssl().selected_alpn_protocol() == Some(b"h2"),
         }
     }
 
@@ -62,9 +73,89 @@ impl Write for Stream {
     }
 }
 
+/// The connection below a TLS session. It starts out blocking. Asynchronous
+/// code can take it over, OpenSSL then sees `WouldBlock` errors.
+#[derive(Debug)]
+pub struct Wire {
+    tcp: TcpStream,
+    asynchronous: Option<(tokio::net::TcpStream, Waker)>,
+}
+
+impl Wire {
+    pub fn new(tcp: TcpStream) -> Self {
+        Self {
+            tcp,
+            asynchronous: None,
+        }
+    }
+
+    pub fn tcp(&self) -> &TcpStream {
+        &self.tcp
+    }
+
+    pub fn make_async(&mut self) -> io::Result<()> {
+        let tcp = self.tcp.try_clone()?;
+        tcp.set_nonblocking(true)?;
+        let tcp = tokio::net::TcpStream::from_std(tcp)?;
+        self.asynchronous = Some((tcp, Waker::noop().clone()));
+        Ok(())
+    }
+
+    /// Sets who is told when the next operation can go on.
+    pub fn set_waker(&mut self, waker: &Waker) {
+        if let Some((_, current)) = &mut self.asynchronous {
+            current.clone_from(waker);
+        }
+    }
+}
+
+fn or_would_block<T>(result: Poll<io::Result<T>>) -> io::Result<T> {
+    match result {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+    }
+}
+
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some((tcp, waker)) = &mut self.asynchronous else {
+            return self.tcp.read(buf);
+        };
+        let mut buf = ReadBuf::new(buf);
+        let mut context = Context::from_waker(waker);
+        or_would_block(Pin::new(tcp).poll_read(&mut context, &mut buf))?;
+        Ok(buf.filled().len())
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some((tcp, waker)) = &mut self.asynchronous else {
+            return self.tcp.write(buf);
+        };
+        or_would_block(Pin::new(tcp).poll_write(&mut Context::from_waker(waker), buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Which versions a TLS server gets to choose from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Offer {
+    Http1,
+    Http2,
+    Both,
+}
+
 /// Opens a connection to the target. Certificates are not verified, because
 /// test systems often use self-signed ones.
-pub fn connect(target: &Target, io_timeout: Duration) -> io::Result<BufReader<Stream>> {
+pub fn connect(
+    target: &Target,
+    io_timeout: Duration,
+    offer: Offer,
+) -> io::Result<BufReader<Stream>> {
     let port: u16 = target
         .port
         .trim()
@@ -93,23 +184,29 @@ pub fn connect(target: &Target, io_timeout: Duration) -> io::Result<BufReader<St
     stream.set_write_timeout(Some(io_timeout))?;
 
     let stream = if target.is_tls {
-        Stream::Tls(Box::new(start_tls(host, stream)?))
+        Stream::Tls(Box::new(start_tls(host, stream, offer)?))
     } else {
         Stream::Plain(stream)
     };
     Ok(BufReader::with_capacity(16 * 1024, stream))
 }
 
-fn start_tls(host: &str, stream: TcpStream) -> io::Result<SslStream<TcpStream>> {
+fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStream<Wire>> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     builder.set_verify(SslVerifyMode::NONE);
+    match offer {
+        // Old servers never see the extension this way.
+        Offer::Http1 => {}
+        Offer::Http2 => builder.set_alpn_protos(b"\x02h2")?,
+        Offer::Both => builder.set_alpn_protos(b"\x02h2\x08http/1.1")?,
+    }
     let is_ip = host.parse::<std::net::IpAddr>().is_ok();
     builder
         .build()
         .configure()?
         .use_server_name_indication(!is_ip)
         .verify_hostname(false)
-        .connect(host, stream)
+        .connect(host, Wire::new(stream))
         .map_err(|error| {
             io::Error::new(
                 io::ErrorKind::Other,

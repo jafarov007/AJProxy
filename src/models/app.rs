@@ -154,7 +154,6 @@ pub struct RepeaterTab {
     pub name: String,
     pub target_host: String,
     pub target_port: String,
-    pub protocol: String,
     pub is_tls: bool,
     pub draft: crate::net::Draft,
     pub fix_content_length: bool,
@@ -179,7 +178,6 @@ impl RepeaterTab {
             name: format!("Request {number}"),
             target_host: String::new(),
             target_port: "443".into(),
-            protocol: "HTTP/1.1".into(),
             is_tls: true,
             draft: crate::net::Draft {
                 text: "GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n".into(),
@@ -210,10 +208,25 @@ pub struct DecoderState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum EncodingType { #[default] Base64, URL, HTML, Hex, JWT, MD5, SHA1, SHA256, SHA512 }
+pub enum EncodingType {
+    #[default]
+    Base64,
+    URL,
+    HTML,
+    Hex,
+    JWT,
+    MD5,
+    SHA1,
+    SHA256,
+    SHA512,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum TransformDirection { #[default] Decode, Encode }
+pub enum TransformDirection {
+    #[default]
+    Decode,
+    Encode,
+}
 
 #[derive(Clone, Debug)]
 pub struct ComparerState {
@@ -273,7 +286,40 @@ pub struct ModuleInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModuleCategory { Scanner, Analyzer, Custom }
+pub enum ModuleCategory {
+    Scanner,
+    Analyzer,
+    Custom,
+}
+
+/// The HTTP version that a listener uses inside TLS tunnels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Protocol {
+    /// What client and server agree on.
+    #[default]
+    Auto,
+    #[serde(rename = "HTTP/1.1")]
+    Http1,
+    /// HTTP/2 to every server that has it, whatever the client uses.
+    #[serde(rename = "HTTP/2")]
+    Http2,
+}
+
+impl Protocol {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [
+        (
+            Self::Auto,
+            "Auto",
+            "The version that client and server agree on",
+        ),
+        (Self::Http1, "HTTP/1.1", "Never offers HTTP/2"),
+        (
+            Self::Http2,
+            "HTTP/2",
+            "Talks HTTP/2 to every server that has it, even for older clients",
+        ),
+    ];
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -281,7 +327,7 @@ pub struct ProxyListenerConfig {
     pub enabled: bool,
     pub bind_address: String,
     pub bind_port: u16,
-    pub protocol: String,
+    pub protocol: Protocol,
     pub tls_mitm: bool,
 }
 
@@ -300,7 +346,7 @@ impl Default for ProxyListenerConfig {
             enabled: true,
             bind_address: "127.0.0.1".into(),
             bind_port: 8080,
-            protocol: "Auto".into(),
+            protocol: Protocol::Auto,
             tls_mitm: true,
         }
     }

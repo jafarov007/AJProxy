@@ -12,11 +12,12 @@ use crate::models::{origin_form, HttpEntry, Target};
 use crate::net::body::{decode_content, write_chunk, BodyState, Framing};
 use crate::net::client::Exchange;
 use crate::net::connection::Stream;
+use crate::net::convert::{as_http1_response, header_lines};
 use crate::net::message::*;
 use crate::net::{Client, Draft};
 
 const CLIENT_IDLE: Duration = Duration::from_secs(120);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Event streams can stay silent for a long time.
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 /// Bytes of a response kept for display. All of it reaches the client.
@@ -25,20 +26,89 @@ const MAX_CAPTURE: usize = 5 * 1024 * 1024;
 const MAX_HELD: usize = 10 * 1024 * 1024;
 const DROPPED: &str = "Dropped in AJProxy Intercept.";
 
-/// Serves a client connection until it ends. `tunnel` is the server of a
-/// decrypted CONNECT tunnel; otherwise each request names its own.
-pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Target>) {
+/// The server of a decrypted CONNECT tunnel.
+pub struct Tunnel {
+    pub target: Target,
+    pub upstream: Client,
+    /// Whether to use HTTP/2 although the client does not.
+    pub to_http2: bool,
+}
+
+/// Where responses go.
+pub trait ClientSide {
+    /// `Chunked` means that the length is not known in advance.
+    fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()>;
+    fn send_data(&mut self, data: &[u8]) -> io::Result<()>;
+    fn finish(&mut self, trailers: Option<http::HeaderMap>) -> io::Result<()>;
+}
+
+struct Http1<'a> {
+    client: &'a mut Stream,
+    /// HTTP/1.0 clients do not know chunked encoding.
+    is_old: bool,
+    is_chunked: bool,
+}
+
+impl ClientSide for Http1<'_> {
+    fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()> {
+        let mut head = as_http1_response(head);
+        self.is_chunked = framing == Framing::Chunked && !self.is_old;
+        if self.is_chunked {
+            if !header_has_token(&head, "transfer-encoding", "chunked") {
+                set_header(&mut head, "Transfer-Encoding", "chunked");
+            }
+        } else if framing == Framing::Chunked {
+            remove_header(&mut head, "Transfer-Encoding");
+            set_header(&mut head, "Connection", "close");
+        }
+        self.client
+            .write_all(format!("{head}\r\n\r\n").as_bytes())?;
+        self.client.flush()
+    }
+
+    fn send_data(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.is_chunked {
+            write_chunk(self.client, data)?;
+        } else {
+            self.client.write_all(data)?;
+        }
+        self.client.flush()
+    }
+
+    fn finish(&mut self, _trailers: Option<http::HeaderMap>) -> io::Result<()> {
+        if self.is_chunked {
+            self.client.write_all(b"0\r\n\r\n")?;
+        }
+        self.client.flush()
+    }
+}
+
+impl<'a> Http1<'a> {
+    fn new(client: &'a mut BufReader<Stream>, request: &Request) -> Self {
+        Self {
+            client: client.get_mut(),
+            is_old: request.version() == "HTTP/1.0",
+            is_chunked: false,
+        }
+    }
+}
+
+/// Serves an HTTP/1.1 connection until it ends. Outside of tunnels every
+/// request names its own server.
+pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
     let _ = client.get_ref().tcp().set_read_timeout(Some(CLIENT_IDLE));
     let _ = client
         .get_ref()
         .tcp()
         .set_write_timeout(Some(Duration::from_secs(60)));
     let _ = client.get_ref().tcp().set_nodelay(true);
-    let mut upstream = Client::new(RESPONSE_TIMEOUT);
+    let upstream = match &tunnel {
+        Some(tunnel) => tunnel.upstream.clone(),
+        None => Client::new(RESPONSE_TIMEOUT),
+    };
 
-    while let Ok(Some(request)) = read_request(&mut client) {
-        let started = Instant::now();
-        let target = target_of(&request.head, tunnel.as_ref());
+    while let Ok(Some(mut request)) = read_request(&mut client) {
+        let target = target_of(&request.head, tunnel.as_ref().map(|tunnel| &tunnel.target));
         if tunnel.is_none() {
             let local = client.get_ref().tcp().local_addr();
             if local.is_ok_and(|local| landing::is_own_address(&request, target.as_ref(), local)) {
@@ -50,15 +120,21 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Target>) {
         }
         let Some(target) = target else {
             let _ = reply(
-                &mut client,
+                &mut Http1::new(&mut client, &request),
                 "400 Bad Request",
                 "The request does not name a host.",
             );
             return;
         };
-        let request = apply_rules(request, &target.host);
+        // Only HTTP/1.1 can switch to another protocol.
+        if tunnel.as_ref().is_some_and(|tunnel| tunnel.to_http2)
+            && header(&request.head, "upgrade").is_none()
+        {
+            request.set_version("HTTP/2");
+        }
 
-        match forward(&mut client, &mut upstream, &target, request, started) {
+        let mut side = Http1::new(&mut client, &request);
+        match forward(&mut side, &upstream, &target, request) {
             Ok(Next::KeepOpen) => {}
             Ok(Next::Upgraded(upgrade)) => {
                 let _ = match upgrade.websocket {
@@ -79,13 +155,13 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Target>) {
 }
 
 /// What happens to the client connection after a request.
-enum Next {
+pub enum Next {
     KeepOpen,
     Close,
     Upgraded(Box<Upgrade>),
 }
 
-struct Upgrade {
+pub struct Upgrade {
     server: BufReader<Stream>,
     /// The request that opened a WebSocket, unless it is not captured.
     websocket: Option<HttpEntry>,
@@ -135,15 +211,15 @@ fn apply_rules(request: Request, host: &str) -> Request {
 }
 
 /// Handles one request.
-fn forward(
-    client: &mut BufReader<Stream>,
-    upstream: &mut Client,
+pub fn forward(
+    client: &mut impl ClientSide,
+    upstream: &Client,
     target: &Target,
     request: Request,
-    started: Instant,
 ) -> io::Result<Next> {
+    let started = Instant::now();
     let mut target = target.clone();
-    let mut request = request;
+    let mut request = apply_rules(request, &target.host);
     let mut entry = new_entry(next_entry_id(), &target, &request);
     let is_noise = is_noise_request(&entry.host, &entry.path, &request.head);
     if holds_requests() && !is_noise {
@@ -195,10 +271,7 @@ fn forward(
         if is_websocket {
             entry.content_type = "websocket".into();
         }
-        client
-            .get_mut()
-            .write_all(format!("{}\r\n\r\n", exchange.head).as_bytes())?;
-        client.get_mut().flush()?;
+        client.send_head(&exchange.head, Framing::Length(0))?;
         let websocket = is_websocket.then(|| entry.clone());
         record(entry, started);
         return Ok(match exchange.into_connection() {
@@ -230,7 +303,7 @@ fn record(mut entry: HttpEntry, started: Instant) {
 /// Streams the response to the client while keeping a copy of its start.
 /// Returns whether the client can tell where the response ended.
 fn deliver(
-    client: &mut BufReader<Stream>,
+    client: &mut impl ClientSide,
     exchange: &mut Exchange,
     request_head: &str,
     entry: &mut HttpEntry,
@@ -244,16 +317,11 @@ fn deliver(
     entry.protocol = head.split(' ').next().unwrap_or_default().to_string();
     entry.response_headers = head.clone();
 
-    // HTTP/1.0 clients do not know chunked encoding.
-    let old_client = request_head
+    let is_old_client = request_head
         .lines()
         .next()
-        .is_some_and(|l| l.ends_with("HTTP/1.0"));
+        .is_some_and(|line| line.ends_with("HTTP/1.0"));
     let mut framing = exchange.framing();
-    if framing == Framing::Chunked && old_client {
-        remove_header(&mut head, "Transfer-Encoding");
-        framing = Framing::UntilClose;
-    }
     // Bytes already read from the server because the response was held.
     let mut buffered = Vec::new();
     let is_stream = entry.content_type.starts_with("text/event-stream");
@@ -292,13 +360,12 @@ fn deliver(
         set_header(&mut head, "Connection", "close");
     }
 
-    let client = client.get_mut();
     let mut captured = Vec::new();
     let mut length = 0;
     let mut buffered = io::Cursor::new(buffered);
+    let mut trailers = String::new();
     let mut transfer = || -> io::Result<()> {
-        client.write_all(format!("{head}\r\n\r\n").as_bytes())?;
-        client.flush()?;
+        client.send_head(&head, framing)?;
         let mut buf = [0; 16 * 1024];
         loop {
             let mut read = buffered.read(&mut buf)?;
@@ -311,24 +378,20 @@ fn deliver(
             length += read;
             let keep = read.min(MAX_CAPTURE - captured.len());
             captured.extend_from_slice(&buf[..keep]);
-            if framing == Framing::Chunked {
-                write_chunk(client, &buf[..read])?;
-            } else {
-                client.write_all(&buf[..read])?;
-            }
-            client.flush()?;
+            client.send_data(&buf[..read])?;
         }
-        if framing == Framing::Chunked {
-            client.write_all(b"0\r\n\r\n")?;
-            client.flush()?;
-        }
-        Ok(())
+        let received = exchange.trailers()?;
+        trailers = received.as_ref().map(header_lines).unwrap_or_default();
+        client.finish(received)
     };
     let result = transfer();
     entry.length = length;
     entry.response_body = decode_content(&entry.response_headers, &captured).unwrap_or(captured);
+    entry.response_headers += &trailers;
     result?;
-    Ok(framing != Framing::UntilClose && !header_has_token(&head, "connection", "close"))
+    let ends_with_connection =
+        framing == Framing::UntilClose || framing == Framing::Chunked && is_old_client;
+    Ok(!ends_with_connection && !header_has_token(&head, "connection", "close"))
 }
 
 pub fn new_entry(id: u32, target: &Target, request: &Request) -> HttpEntry {
@@ -396,14 +459,14 @@ fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> Interc
 }
 
 /// Answers the client directly and closes the connection.
-pub fn reply(client: &mut BufReader<Stream>, status: &str, message: &str) -> io::Result<()> {
-    let client = client.get_mut();
-    write!(
-        client,
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
+fn reply(client: &mut impl ClientSide, status: &str, message: &str) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close",
         message.len()
-    )?;
-    client.flush()
+    );
+    client.send_head(&head, Framing::Length(message.len() as u64))?;
+    client.send_data(message.as_bytes())?;
+    client.finish(None)
 }
 
 #[cfg(test)]
@@ -421,6 +484,11 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (server, _) = listener.accept().unwrap();
+        let tunnel = tunnel.map(|target| Tunnel {
+            target,
+            upstream: Client::new(RESPONSE_TIMEOUT),
+            to_http2: false,
+        });
         std::thread::spawn(move || serve(BufReader::new(Stream::Plain(server)), tunnel));
         client
     }

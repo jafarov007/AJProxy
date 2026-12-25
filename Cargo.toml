@@ -18,7 +18,10 @@ mime_guess2 = "=2.3.0"
 rfd = "0.14"
 wry = "0.38"
 tao = "0.26"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+h2 = "0.4"
+http = "1"
+bytes = "1"
 url = "2.5"
 flate2 = "1"
 brotli-decompressor = "4"

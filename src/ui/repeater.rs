@@ -208,17 +208,19 @@ fn target_bar(ui: &mut Ui, tab: &mut RepeaterTab, to_intruder: &mut bool) {
         ui.label(muted(":"));
         mono_field(ui, &mut tab.target_port, "443", 52.0);
 
-        let before = tab.protocol.clone();
+        // The request line decides, so that both always say the same.
+        let before = protocol(&tab.draft.text).to_string();
+        let mut chosen = before.clone();
         egui::ComboBox::from_id_source("repeater_protocol")
             .width(92.0)
             .selected_text(&before)
             .show_ui(ui, |ui| {
                 for version in ["HTTP/1.1", "HTTP/2", "HTTP/3"] {
-                    ui.selectable_value(&mut tab.protocol, version.to_string(), version);
+                    ui.selectable_value(&mut chosen, version.to_string(), version);
                 }
             });
-        if tab.protocol != before {
-            set_protocol(&mut tab.draft.text, &tab.protocol);
+        if chosen != before {
+            set_protocol(&mut tab.draft.text, &chosen);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -253,6 +255,13 @@ fn target_bar(ui: &mut Ui, tab: &mut RepeaterTab, to_intruder: &mut bool) {
     });
 }
 
+/// The version at the end of the request line.
+fn protocol(request: &str) -> &str {
+    let line = request.lines().next().unwrap_or_default();
+    line.rfind(" HTTP/")
+        .map_or("HTTP/1.1", |start| line[start..].trim())
+}
+
 /// Replaces the version at the end of the request line and nothing else.
 fn set_protocol(request: &mut String, protocol: &str) {
     let end = request.find(['\r', '\n']).unwrap_or(request.len());
@@ -270,5 +279,6 @@ mod tests {
         let mut request = String::from("GET /a HTTP/1.1\r\nX: HTTP/1.1\r\n\r\nbody HTTP/1.1");
         set_protocol(&mut request, "HTTP/2");
         assert_eq!(request, "GET /a HTTP/2\r\nX: HTTP/1.1\r\n\r\nbody HTTP/1.1");
+        assert_eq!(protocol(&request), "HTTP/2");
     }
 }
