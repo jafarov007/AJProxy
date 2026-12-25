@@ -22,9 +22,19 @@ pub struct HttpEntry {
     /// Content encodings are already undone.
     #[serde(serialize_with = "body_as_text")]
     pub response_body: Vec<u8>,
+    /// Why there is no complete response. Empty when all went well.
+    pub error: String,
 }
 
 impl HttpEntry {
+    /// The status code, or a word when no response arrived.
+    pub fn status_label(&self) -> String {
+        match self.status_code {
+            0 => "Failed".into(),
+            code => code.to_string(),
+        }
+    }
+
     pub fn raw_request(&self) -> String {
         message_text(&self.request_headers, &self.request_body)
     }

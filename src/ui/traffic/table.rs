@@ -76,28 +76,40 @@ pub fn render(
             body.rows(ROW_HEIGHT, entries.len(), |mut row| {
                 let entry = entries[row.index()];
                 row.set_selected(selected_before == Some(entry.id));
-                row.col(|ui| cell(ui, mono(entry.id.to_string()).color(TEXT_2), true));
+                row.col(|ui| {
+                    cell(ui, mono(entry.id.to_string()).color(TEXT_2), true);
+                });
                 row.col(|ui| {
                     ui.add(method_label(&entry.method));
                 });
-                row.col(|ui| cell(ui, RichText::new(&entry.host).color(TEXT_0), false));
-                row.col(|ui| cell(ui, mono(&entry.path), false));
                 row.col(|ui| {
-                    let text = match entry.status_code {
-                        0 => "–".to_string(),
-                        code => code.to_string(),
-                    };
-                    cell(ui, mono(text).color(status_color(entry.status_code)), false)
+                    cell(ui, RichText::new(&entry.host).color(TEXT_0), false);
                 });
-                row.col(|ui| cell(ui, muted(short_type(&entry.content_type)), false));
-                row.col(|ui| cell(ui, muted(format_size(entry.length)), false));
-                row.col(|ui| cell(ui, muted(format!("{} ms", entry.duration_ms)), false));
+                row.col(|ui| {
+                    cell(ui, mono(&entry.path), false);
+                });
+                row.col(|ui| {
+                    let color = status_color(entry.status_code);
+                    let label = cell(ui, mono(entry.status_label()).color(color), false);
+                    if !entry.error.is_empty() {
+                        label.on_hover_text(&entry.error);
+                    }
+                });
+                row.col(|ui| {
+                    cell(ui, muted(short_type(&entry.content_type)), false);
+                });
+                row.col(|ui| {
+                    cell(ui, muted(format_size(entry.length)), false);
+                });
+                row.col(|ui| {
+                    cell(ui, muted(format!("{} ms", entry.duration_ms)), false);
+                });
                 row.col(|ui| {
                     cell(
                         ui,
                         muted(entry.timestamp.get(..8).unwrap_or(&entry.timestamp)),
                         false,
-                    )
+                    );
                 });
 
                 let response = row.response();
@@ -109,11 +121,11 @@ pub fn render(
         });
 }
 
-fn cell(ui: &mut Ui, text: RichText, indent: bool) {
+fn cell(ui: &mut Ui, text: RichText, indent: bool) -> egui::Response {
     if indent {
         ui.add_space(10.0);
     }
-    ui.add(Label::new(text).truncate(true));
+    ui.add(Label::new(text).truncate(true))
 }
 
 fn column_header(ui: &mut Ui, filter: &mut FilterState, column: SortColumn, label: &str) {
