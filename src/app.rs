@@ -1,10 +1,14 @@
 use eframe::App;
 use egui::{self, CentralPanel, Frame, Key, Margin, Modifiers, SidePanel, Stroke, TopBottomPanel};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
+use crate::capture::Snapshot;
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::is_noise;
+use crate::proxy::store::{self, NoiseFilterFlags};
 use crate::theme::*;
 use crate::ui::widgets::show_toast;
 use crate::ui::{
@@ -15,7 +19,12 @@ use crate::ui::{
 pub struct AJProxyApp {
     pub active_tab: Tab,
     pub sidebar_collapsed: bool,
-    pub http_entries: Vec<HttpEntry>,
+    pub history: Snapshot<HttpEntry>,
+    /// The history without noise, for the noise settings next to it.
+    pub visible: Vec<Arc<HttpEntry>>,
+    pub visible_noise: Option<NoiseFilterFlags>,
+    /// Version of the history that the target map shows.
+    pub sitemap_version: u64,
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
     pub detail_view: traffic::DetailView,
@@ -35,15 +44,21 @@ pub struct AJProxyApp {
     pub ws_repeater_tabs: Vec<WsRepeaterTab>,
     pub active_ws_repeater_tab: usize,
     pub ws_connections: Vec<WsConnection>,
-    pub ws_frames: Vec<WsFrameEntry>,
+    pub ws_frames: Snapshot<WsFrameEntry>,
 }
 
 impl AJProxyApp {
-    pub fn new() -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let waker = ctx.clone();
+        // Bursts of traffic are shown together.
+        store::set_waker(move || waker.request_repaint_after(Duration::from_millis(50)));
         let app = Self {
             active_tab: Tab::Dashboard,
             sidebar_collapsed: false,
-            http_entries: vec![],
+            history: Snapshot::default(),
+            visible: vec![],
+            visible_noise: None,
+            sitemap_version: 0,
             selected_entry: None,
             filter_state: FilterState::default(),
             detail_view: traffic::DetailView::default(),
@@ -63,50 +78,45 @@ impl AJProxyApp {
             ws_repeater_tabs: vec![WsRepeaterTab::default()],
             active_ws_repeater_tab: 0,
             ws_connections: vec![],
-            ws_frames: vec![],
+            ws_frames: Snapshot::default(),
         };
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
 
-    pub fn sync_live_traffic(&mut self, ctx: &egui::Context) {
-        crate::proxy::store::update_noise_filter_settings(self.settings.noise_flags());
-        crate::proxy::store::set_intercept_scope(
+    pub fn sync_live_traffic(&mut self) {
+        store::update_noise_filter_settings(self.settings.noise_flags());
+        store::set_intercept_scope(
             self.settings.intercept_requests,
             self.settings.intercept_responses,
         );
-        crate::proxy::listener::update_passthrough_hosts(&self.settings.passthrough_hosts);
+        store::update_passthrough_hosts(&self.settings.passthrough_hosts);
 
-        let live_entries = crate::proxy::listener::get_captured_entries();
-        if live_entries.len() != self.http_entries.len() {
-            self.http_entries = live_entries;
-            self.rebuild_sitemap();
-            ctx.request_repaint();
-        }
-
-        let live_ws_conns = crate::proxy::store::get_ws_connections();
-        if live_ws_conns.len() != self.ws_connections.len()
-            || live_ws_conns
+        let noise = self.settings.noise_flags();
+        let has_new = store::update_captured_entries(&mut self.history);
+        if has_new || self.visible_noise.as_ref() != Some(&noise) {
+            let is_visible =
+                |e: &&Arc<HttpEntry>| !is_noise(&noise, &e.host, &e.path, &e.content_type);
+            self.visible = self
+                .history
+                .entries
                 .iter()
-                .zip(self.ws_connections.iter())
-                .any(|(a, b)| a.status != b.status || a.message_count != b.message_count)
-        {
-            self.ws_connections = live_ws_conns;
-            ctx.request_repaint();
+                .filter(is_visible)
+                .cloned()
+                .collect();
+            // Filter results of the previous settings are of no use.
+            self.filter_state.shown = Default::default();
+            self.visible_noise = Some(noise);
         }
-
-        let live_ws_frames = crate::proxy::store::get_ws_frames();
-        if live_ws_frames.len() != self.ws_frames.len() {
-            self.ws_frames = live_ws_frames;
-            ctx.request_repaint();
-        }
+        self.ws_connections = store::get_ws_connections();
+        store::update_ws_frames(&mut self.ws_frames);
     }
 
     /// Groups captured paths by origin, keeping what the user expanded or
     /// scoped out in the previous tree.
     pub fn rebuild_sitemap(&mut self) {
         let mut origins: HashMap<String, HashMap<&str, usize>> = HashMap::new();
-        for entry in &self.http_entries {
+        for entry in &self.history.entries {
             let origin = Target::from_url(&entry.url)
                 .map(|t| t.url())
                 .unwrap_or_else(|| entry.host.clone());
@@ -117,18 +127,25 @@ impl AJProxyApp {
                 .or_default() += 1;
         }
 
-        let previous = std::mem::take(&mut self.sitemap_nodes);
+        let previous: HashMap<String, SiteMapNode> = self
+            .sitemap_nodes
+            .drain(..)
+            .map(|n| (n.full_path.clone(), n))
+            .collect();
         let mut nodes: Vec<SiteMapNode> = origins
             .into_iter()
             .map(|(origin, paths)| {
-                let old = previous.iter().find(|n| n.full_path == origin);
+                let old = previous.get(&origin);
+                let out_of_scope: HashSet<&str> = old
+                    .iter()
+                    .flat_map(|n| n.children.iter().filter(|c| !c.in_scope))
+                    .map(|c| c.full_path.as_str())
+                    .collect();
                 let mut children: Vec<SiteMapNode> = paths
                     .into_iter()
                     .map(|(path, count)| {
                         let full_path = format!("{origin}{path}");
-                        let in_scope = old
-                            .and_then(|n| n.children.iter().find(|c| c.full_path == full_path))
-                            .map_or(true, |c| c.in_scope);
+                        let in_scope = !out_of_scope.contains(full_path.as_str());
                         SiteMapNode {
                             name: path.to_string(),
                             full_path,
@@ -186,7 +203,8 @@ impl AJProxyApp {
 
     fn open_entry_in(&mut self, id: u32, tool: Tool) {
         let request = self
-            .http_entries
+            .history
+            .entries
             .iter()
             .find(|e| e.id == id)
             .and_then(|entry| {
@@ -223,21 +241,16 @@ impl AJProxyApp {
     }
 }
 
-impl Default for AJProxyApp {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl App for AJProxyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Captured traffic arrives from other threads, so poll for it.
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        self.sync_live_traffic(ctx);
+        // Other threads wake the UI. This only catches what has no event, such
+        // as a listener that stopped.
+        ctx.request_repaint_after(Duration::from_secs(1));
+        self.sync_live_traffic();
         self.handle_shortcuts(ctx);
 
-        let paused = crate::proxy::store::pending_intercept_count();
-        let paused_frames = crate::proxy::store::pending_ws_frame_count();
+        let paused = store::pending_intercept_count();
+        let paused_frames = store::pending_ws_frame_count();
 
         SidePanel::left("sidebar")
             .resizable(false)
@@ -273,14 +286,6 @@ impl App for AJProxyApp {
                 );
             });
 
-        let noise = self.settings.noise_flags();
-        let visible: Vec<HttpEntry> = self
-            .http_entries
-            .iter()
-            .filter(|e| !is_noise(&noise, &e.host, &e.path, &e.content_type))
-            .cloned()
-            .collect();
-
         TopBottomPanel::bottom("status_bar")
             .exact_height(28.0)
             .frame(
@@ -298,8 +303,8 @@ impl App for AJProxyApp {
                 status_bar::render(
                     ui,
                     &self.settings,
-                    self.http_entries.len(),
-                    visible.len(),
+                    &self.history,
+                    self.visible.len(),
                     paused,
                     open_sockets,
                 );
@@ -309,25 +314,24 @@ impl App for AJProxyApp {
             .frame(Frame::none().fill(BG_BASE).inner_margin(Margin::same(12.0)))
             .show(ctx, |ui| match self.active_tab {
                 Tab::Dashboard => {
-                    if let Some(tab) = dashboard::render(ui, &visible, &self.settings) {
+                    if let Some(tab) = dashboard::render(ui, &self.visible, &self.settings) {
                         self.active_tab = tab;
                     }
                 }
                 Tab::Traffic => {
-                    let hidden = self.http_entries.len() - visible.len();
+                    let hidden = self.history.entries.len() - self.visible.len();
                     let action = traffic::render(
                         ui,
-                        &visible,
+                        &self.visible,
+                        self.history.version,
                         hidden,
                         &mut self.selected_entry,
                         &mut self.filter_state,
                         &mut self.detail_view,
                     );
                     if action.clear_history {
-                        self.http_entries.clear();
-                        self.sitemap_nodes.clear();
                         self.selected_entry = None;
-                        crate::proxy::listener::clear_captured_entries();
+                        store::clear_captured_entries();
                     }
                     if let Some((id, tool)) = action.send_to {
                         self.open_entry_in(id, tool);
@@ -364,6 +368,10 @@ impl App for AJProxyApp {
                 Tab::Decoder => decoder::render(ui, &mut self.decoder_state),
                 Tab::Comparer => comparer::render(ui, &mut self.comparer_state),
                 Tab::SiteMap => {
+                    if self.sitemap_version != self.history.version {
+                        self.sitemap_version = self.history.version;
+                        self.rebuild_sitemap();
+                    }
                     sitemap::render(ui, &mut self.sitemap_nodes, &mut self.sitemap_search)
                 }
                 Tab::Modules => modules::render(ui, &mut self.modules_list),

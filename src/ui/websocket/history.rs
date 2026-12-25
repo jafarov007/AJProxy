@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use egui::{Label, Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use serde::Serialize;
 
 use super::{direction_label, opcode_color, opcode_name};
+use crate::capture::{contains, Snapshot};
 use crate::models::*;
 use crate::proxy::store;
 use crate::theme::*;
@@ -15,8 +18,9 @@ pub fn render(
     ui: &mut Ui,
     state: &mut WsHistoryState,
     connections: &[WsConnection],
-    frames: &[WsFrameEntry],
+    history: &Snapshot<WsFrameEntry>,
 ) -> Option<WsRepeaterTab> {
+    let frames = &history.entries;
     let mut to_repeater = None;
 
     egui::SidePanel::left("ws_connections")
@@ -50,10 +54,7 @@ pub fn render(
             toolbar(ui, state, connections, frames);
             ui.add_space(2.0);
 
-            let shown: Vec<&WsFrameEntry> = frames
-                .iter()
-                .filter(|f| is_shown(state, connections, f))
-                .collect();
+            let shown = update_shown(state, connections, history);
             let selected = frames
                 .iter()
                 .find(|f| Some(f.id) == state.selected_frame_id);
@@ -100,25 +101,44 @@ pub fn render(
     to_repeater
 }
 
-fn is_shown(state: &WsHistoryState, connections: &[WsConnection], frame: &WsFrameEntry) -> bool {
-    if state
-        .selected_connection_id
-        .is_some_and(|id| id != frame.connection_id)
-    {
-        return false;
-    }
-    let opcode_ok = match &state.filter_opcode {
-        None => true,
-        Some(WsOpcode::Ping) => matches!(frame.opcode, WsOpcode::Ping | WsOpcode::Pong),
-        Some(opcode) => *opcode == frame.opcode,
+fn update_shown(
+    state: &mut WsHistoryState,
+    connections: &[WsConnection],
+    history: &Snapshot<WsFrameEntry>,
+) -> Arc<Vec<Arc<WsFrameEntry>>> {
+    let filter: WsFilter = (
+        state.search_query.clone(),
+        state.selected_connection_id,
+        state.filter_opcode.clone(),
+    );
+    // A search for a host or path shows all messages of its connections.
+    let by_url: Vec<u32> = connections
+        .iter()
+        .filter(|c| contains(c.url.as_bytes(), &filter.0))
+        .map(|c| c.id)
+        .collect();
+    let matches = |frame: &WsFrameEntry| {
+        let (query, connection, opcode) = &filter;
+        connection.map_or(true, |id| id == frame.connection_id)
+            && match opcode {
+                None => true,
+                Some(WsOpcode::Ping) => matches!(frame.opcode, WsOpcode::Ping | WsOpcode::Pong),
+                Some(opcode) => *opcode == frame.opcode,
+            }
+            && (contains(frame.payload.as_bytes(), query) || by_url.contains(&frame.connection_id))
     };
-    let query = state.search_query.to_lowercase();
-    opcode_ok
-        && (query.is_empty()
-            || frame.payload.to_lowercase().contains(&query)
-            || connections
-                .iter()
-                .any(|c| c.id == frame.connection_id && c.url.to_lowercase().contains(&query)))
+    let mut cache = std::mem::take(&mut state.shown);
+    let shown = cache.get(
+        &history.entries,
+        history.version,
+        filter.clone(),
+        (),
+        |frame| frame.id,
+        matches,
+        |_| {},
+    );
+    state.shown = cache;
+    shown
 }
 
 fn connection_list(ui: &mut Ui, state: &mut WsHistoryState, connections: &[WsConnection]) {
@@ -190,7 +210,7 @@ fn toolbar(
     ui: &mut Ui,
     state: &mut WsHistoryState,
     connections: &[WsConnection],
-    frames: &[WsFrameEntry],
+    frames: &[Arc<WsFrameEntry>],
 ) {
     ui.horizontal(|ui| {
         let width = flexible_width(ui, 540.0, 220.0);
@@ -225,7 +245,7 @@ fn toolbar(
     });
 }
 
-fn frame_table(ui: &mut Ui, frames: &[&WsFrameEntry], state: &mut WsHistoryState) {
+fn frame_table(ui: &mut Ui, frames: &[Arc<WsFrameEntry>], state: &mut WsHistoryState) {
     TableBuilder::new(ui)
         .sense(Sense::click())
         .auto_shrink([false, false])
@@ -249,7 +269,7 @@ fn frame_table(ui: &mut Ui, frames: &[&WsFrameEntry], state: &mut WsHistoryState
         })
         .body(|body| {
             body.rows(26.0, frames.len(), |mut row| {
-                let frame = frames[frames.len() - 1 - row.index()];
+                let frame = &frames[frames.len() - 1 - row.index()];
                 row.set_selected(state.selected_frame_id == Some(frame.id));
                 row.col(|ui| {
                     ui.add_space(10.0);
@@ -348,8 +368,8 @@ fn frame_detail(
     to_repeater
 }
 
-fn export_menu(ui: &mut Ui, connections: &[WsConnection], frames: &[WsFrameEntry]) {
-    type Render = fn(&[WsConnection], &[WsFrameEntry]) -> String;
+fn export_menu(ui: &mut Ui, connections: &[WsConnection], frames: &[Arc<WsFrameEntry>]) {
+    type Render = fn(&[WsConnection], &[Arc<WsFrameEntry>]) -> String;
     let formats: [(&str, &str, Render); 3] = [
         ("JSON with connections", "json", to_json),
         ("CSV table", "csv", to_csv),
@@ -365,11 +385,11 @@ fn export_menu(ui: &mut Ui, connections: &[WsConnection], frames: &[WsFrameEntry
     }
 }
 
-fn to_json(connections: &[WsConnection], frames: &[WsFrameEntry]) -> String {
+fn to_json(connections: &[WsConnection], frames: &[Arc<WsFrameEntry>]) -> String {
     #[derive(Serialize)]
     struct Export<'a> {
         connections: &'a [WsConnection],
-        frames: &'a [WsFrameEntry],
+        frames: &'a [Arc<WsFrameEntry>],
     }
     serde_json::to_string_pretty(&Export {
         connections,
@@ -385,7 +405,7 @@ fn arrow(direction: &WsDirection) -> &'static str {
     }
 }
 
-fn to_csv(_: &[WsConnection], frames: &[WsFrameEntry]) -> String {
+fn to_csv(_: &[WsConnection], frames: &[Arc<WsFrameEntry>]) -> String {
     let mut out = String::from("FrameID,Timestamp,ConnID,Direction,Opcode,Length,Payload\n");
     for f in frames {
         out += &csv_row(&[
@@ -401,7 +421,7 @@ fn to_csv(_: &[WsConnection], frames: &[WsFrameEntry]) -> String {
     out
 }
 
-fn to_log(connections: &[WsConnection], frames: &[WsFrameEntry]) -> String {
+fn to_log(connections: &[WsConnection], frames: &[Arc<WsFrameEntry>]) -> String {
     let mut out = String::new();
     for c in connections {
         out += &format!(

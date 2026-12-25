@@ -1,8 +1,9 @@
+use crate::capture::{Log, Snapshot};
 use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
 use crate::net::Draft;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_HOLD_ID: AtomicU32 = AtomicU32::new(1);
@@ -130,7 +131,7 @@ pub struct PendingWsFrame {
     pub responder: Arc<Mutex<Option<Sender<WsDecision>>>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NoiseFilterFlags {
     pub filter_scripts_styles_fonts: bool,
     pub filter_images_media: bool,
@@ -148,15 +149,15 @@ impl Default for NoiseFilterFlags {
 }
 
 lazy_static::lazy_static! {
-    pub static ref TRAFFIC_STORE: Arc<Mutex<Vec<HttpEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    static ref TRAFFIC: Mutex<Log<HttpEntry>> = Mutex::new(Log::new(512 << 20, 50_000));
     pub static ref PENDING_INTERCEPTS: Arc<Mutex<Vec<PendingIntercept>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref MATCH_REPLACE_RULES: Arc<Mutex<Vec<InterceptRule>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref HEADER_INJECTION_RULES: Arc<Mutex<Vec<HeaderInjectionRule>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref NOISE_FILTER_SETTINGS: Arc<Mutex<NoiseFilterFlags>> = Arc::new(Mutex::new(NoiseFilterFlags::default()));
     pub static ref PASSTHROUGH_HOSTS: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref WS_SCOPE_HOSTS: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref WS_CONNECTIONS: Arc<Mutex<Vec<WsConnection>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref WS_FRAMES: Arc<Mutex<Vec<WsFrameEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    static ref WS_CONNECTIONS: Mutex<Vec<WsConnection>> = Mutex::default();
+    static ref WS_FRAMES: Mutex<Log<WsFrameEntry>> = Mutex::new(Log::new(256 << 20, 50_000));
     pub static ref PENDING_WS_FRAMES: Arc<Mutex<Vec<PendingWsFrame>>> = Arc::new(Mutex::new(Vec::new()));
 }
 
@@ -170,6 +171,7 @@ pub fn set_closed(id: u32, reason: &str) {
             connection.status = reason.to_string();
         }
     }
+    wake_ui();
 }
 
 /// Releases the threads that wait for a decision about a closed connection.
@@ -183,38 +185,45 @@ pub fn push_ws_connection(conn: WsConnection) {
     if let Ok(mut lock) = WS_CONNECTIONS.lock() {
         lock.push(conn);
     }
+    wake_ui();
 }
 
-const MAX_STORE_ENTRIES: usize = 5000;
+/// Set once by the UI, to be told about new traffic instead of polling.
+static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+pub fn set_waker(waker: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKER.set(Box::new(waker));
+}
+
+/// Tells the UI that there is something new to show.
+pub fn wake_ui() {
+    if let Some(waker) = WAKER.get() {
+        waker();
+    }
+}
 
 pub fn push_ws_frame(frame: WsFrameEntry) {
-    if let Ok(mut lock) = WS_FRAMES.lock() {
-        if let Ok(mut conns) = WS_CONNECTIONS.lock() {
-            if let Some(conn) = conns.iter_mut().find(|c| c.id == frame.connection_id) {
-                conn.message_count += 1;
-            }
+    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
+        if let Some(connection) = connections.iter_mut().find(|c| c.id == frame.connection_id) {
+            connection.message_count += 1;
         }
-        if lock.len() >= MAX_STORE_ENTRIES {
-            lock.drain(0..1000);
-        }
-        lock.push(frame);
     }
+    let size = frame.payload.len() + frame.payload_bytes.len() + 256;
+    if let Ok(mut frames) = WS_FRAMES.lock() {
+        frames.push(frame, size);
+    }
+    wake_ui();
 }
 
 pub fn get_ws_connections() -> Vec<WsConnection> {
-    if let Ok(lock) = WS_CONNECTIONS.lock() {
-        lock.clone()
-    } else {
-        Vec::new()
-    }
+    WS_CONNECTIONS
+        .lock()
+        .map(|connections| connections.clone())
+        .unwrap_or_default()
 }
 
-pub fn get_ws_frames() -> Vec<WsFrameEntry> {
-    if let Ok(lock) = WS_FRAMES.lock() {
-        lock.clone()
-    } else {
-        Vec::new()
-    }
+pub fn update_ws_frames(copy: &mut Snapshot<WsFrameEntry>) -> bool {
+    WS_FRAMES.lock().is_ok_and(|frames| frames.update(copy))
 }
 
 /// Forgets all messages and closed connections. Open ones stay listed.
@@ -258,25 +267,24 @@ pub fn update_header_injection_rules(rules: Vec<HeaderInjectionRule>) {
 }
 
 pub fn push_captured_entry(entry: HttpEntry) {
-    if let Ok(mut store) = TRAFFIC_STORE.lock() {
-        if store.len() >= MAX_STORE_ENTRIES {
-            store.drain(0..1000);
-        }
-        store.push(entry);
+    let size = entry.request_headers.len()
+        + entry.request_body.len()
+        + entry.response_headers.len()
+        + entry.response_body.len()
+        + 512;
+    if let Ok(mut traffic) = TRAFFIC.lock() {
+        traffic.push(entry, size);
     }
+    wake_ui();
 }
 
-pub fn get_captured_entries() -> Vec<HttpEntry> {
-    if let Ok(store) = TRAFFIC_STORE.lock() {
-        store.clone()
-    } else {
-        Vec::new()
-    }
+pub fn update_captured_entries(copy: &mut Snapshot<HttpEntry>) -> bool {
+    TRAFFIC.lock().is_ok_and(|traffic| traffic.update(copy))
 }
 
 pub fn clear_captured_entries() {
-    if let Ok(mut store) = TRAFFIC_STORE.lock() {
-        store.clear();
+    if let Ok(mut traffic) = TRAFFIC.lock() {
+        traffic.clear();
     }
 }
 

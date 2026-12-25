@@ -19,7 +19,7 @@ pub fn render(
     repeater_tabs: &mut Vec<WsRepeaterTab>,
     active_repeater_tab: &mut usize,
     connections: &[WsConnection],
-    frames: &[WsFrameEntry],
+    frames: &crate::capture::Snapshot<WsFrameEntry>,
 ) {
     ui.horizontal(|ui| {
         segmented(

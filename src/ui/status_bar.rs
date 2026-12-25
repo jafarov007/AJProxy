@@ -1,14 +1,15 @@
 use egui::{Align, Layout, RichText, Ui};
 
 use super::widgets::*;
-use crate::models::AppSettings;
+use crate::capture::Snapshot;
+use crate::models::{AppSettings, HttpEntry};
 use crate::proxy::listener::{state, State};
 use crate::theme::*;
 
 pub fn render(
     ui: &mut Ui,
     settings: &AppSettings,
-    total: usize,
+    history: &Snapshot<HttpEntry>,
     visible: usize,
     paused: usize,
     open_sockets: usize,
@@ -37,7 +38,12 @@ pub fn render(
         }
 
         ui.add_space(12.0);
+        let total = history.entries.len();
         ui.label(muted(plural(total, "request")));
+        if history.dropped > 0 {
+            ui.label(muted(format!("({} older removed)", history.dropped)))
+                .on_hover_text("The oldest requests are removed to limit the memory use.");
+        }
         if visible < total {
             ui.label(muted(format!("({} hidden as noise)", total - visible)));
         }

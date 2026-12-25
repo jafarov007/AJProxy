@@ -136,13 +136,17 @@ pub enum PayloadView {
     Hex,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Search text, connection and type a message has to match.
+pub type WsFilter = (String, Option<u32>, Option<WsOpcode>);
+
+#[derive(Default)]
 pub struct WsHistoryState {
     pub selected_connection_id: Option<u32>,
     pub search_query: String,
     pub filter_opcode: Option<WsOpcode>,
     pub selected_frame_id: Option<u64>,
     pub payload_view: PayloadView,
+    pub shown: crate::capture::Filtered<WsFrameEntry, WsFilter, ()>,
 }
 
 #[derive(Clone, Default)]

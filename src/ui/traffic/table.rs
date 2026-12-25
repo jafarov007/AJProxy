@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use egui::{Label, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 
@@ -23,7 +25,7 @@ fn short_type(content_type: &str) -> &str {
 
 pub fn render(
     ui: &mut Ui,
-    entries: &[&HttpEntry],
+    entries: &[Arc<HttpEntry>],
     selected: &mut Option<u32>,
     filter: &mut FilterState,
     action: &mut TrafficAction,
@@ -74,7 +76,7 @@ pub fn render(
         })
         .body(|body| {
             body.rows(ROW_HEIGHT, entries.len(), |mut row| {
-                let entry = entries[row.index()];
+                let entry = &entries[row.index()];
                 row.set_selected(selected_before == Some(entry.id));
                 row.col(|ui| {
                     cell(ui, mono(entry.id.to_string()).color(TEXT_2), true);
@@ -156,13 +158,15 @@ fn row_menu(ui: &mut Ui, entry: &HttpEntry, action: &mut TrafficAction) {
         ui.close_menu();
     }
     ui.separator();
-    for (label, text) in [
-        ("Copy URL", entry.url.clone()),
-        ("Copy request", entry.raw_request()),
-        ("Copy response", entry.raw_response()),
-    ] {
+    type Text = fn(&HttpEntry) -> String;
+    let items: [(&str, Text); 3] = [
+        ("Copy URL", |entry| entry.url.clone()),
+        ("Copy request", HttpEntry::raw_request),
+        ("Copy response", HttpEntry::raw_response),
+    ];
+    for (label, text) in items {
         if ui.button(with_icon(icon::COPY, label)).clicked() {
-            copy(ui, text, label.trim_start_matches("Copy "));
+            copy(ui, text(entry), label.trim_start_matches("Copy "));
             ui.close_menu();
         }
     }

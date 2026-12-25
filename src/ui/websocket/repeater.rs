@@ -84,6 +84,7 @@ fn connect(tab: &mut WsRepeaterTab) {
         if let Ok(mut queue) = EVENTS.lock() {
             queue.push((id, serial, event));
         }
+        store::wake_ui();
     });
     if let Ok(mut sockets) = SOCKETS.lock() {
         sockets.insert(id, (serial, socket));

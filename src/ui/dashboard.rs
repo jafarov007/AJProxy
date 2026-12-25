@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use egui::{Color32, Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
 use std::collections::HashMap;
 
@@ -8,7 +10,7 @@ use crate::models::*;
 use crate::theme::*;
 
 /// Returns the tab to switch to when the user follows a link.
-pub fn render(ui: &mut Ui, entries: &[HttpEntry], settings: &AppSettings) -> Option<Tab> {
+pub fn render(ui: &mut Ui, entries: &[Arc<HttpEntry>], settings: &AppSettings) -> Option<Tab> {
     let mut go_to = None;
     let mut hosts: HashMap<&str, usize> = HashMap::new();
     for entry in entries {
@@ -155,7 +157,7 @@ fn step(ui: &mut Ui, number: &str, text: &str, action: impl FnOnce(&mut Ui)) {
     ui.add_space(6.0);
 }
 
-fn latest(ui: &mut Ui, entries: &[HttpEntry]) {
+fn latest(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
     ScrollArea::vertical()
         .id_source("dashboard_latest")
         .auto_shrink([false, false])
@@ -196,7 +198,7 @@ fn latest(ui: &mut Ui, entries: &[HttpEntry]) {
         });
 }
 
-fn status_breakdown(ui: &mut Ui, entries: &[HttpEntry]) {
+fn status_breakdown(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
     let rows: [(&str, u16, Color32); 5] = [
         ("2xx success", 2, status_color(200)),
         ("3xx redirect", 3, status_color(300)),
