@@ -40,12 +40,23 @@ pub fn wait<T>(
     timeout: Duration,
     future: impl Future<Output = Result<T, h2::Error>>,
 ) -> io::Result<T> {
-    runtime().block_on(async {
-        match tokio::time::timeout(timeout, future).await {
-            Ok(result) => result.map_err(to_io),
-            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time")),
-        }
-    })
+    wait_for(timeout, future)?.map_err(to_io)
+}
+
+pub fn wait_for<T>(timeout: Duration, future: impl Future<Output = T>) -> io::Result<T> {
+    runtime()
+        .block_on(async { tokio::time::timeout(timeout, future).await })
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))
+}
+
+/// A body that arrives on its own stream, in HTTP/2 or HTTP/3.
+pub trait StreamBody {
+    /// Whether it is known already that nothing will come.
+    fn is_empty(&self) -> bool;
+    /// Returns zero at the end.
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
+    /// Headers after the body, which gRPC uses for its status.
+    fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>>;
 }
 
 pub fn to_io(error: h2::Error) -> io::Error {
@@ -218,13 +229,14 @@ impl Body {
             current: Bytes::new(),
         }
     }
+}
 
-    pub fn is_empty(&self) -> bool {
+impl StreamBody for Body {
+    fn is_empty(&self) -> bool {
         self.current.is_empty() && self.stream.is_end_stream()
     }
 
-    /// Returns zero at the end.
-    pub fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
         while self.current.is_empty() {
             let next = wait(timeout, async { self.stream.data().await.transpose() })?;
             let Some(data) = next else { return Ok(0) };
@@ -240,8 +252,7 @@ impl Body {
         Ok(read)
     }
 
-    /// Headers after the body, which gRPC uses for its status.
-    pub fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>> {
+    fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>> {
         wait(timeout, self.stream.trailers())
     }
 }

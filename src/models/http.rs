@@ -114,6 +114,11 @@ impl Target {
         format!("{scheme}://{}", self.authority())
     }
 
+    /// The host without the brackets of an IPv6 address.
+    pub fn host_name(&self) -> &str {
+        self.host.trim().trim_matches(['[', ']'])
+    }
+
     /// The host, and the port unless it is the usual one.
     pub fn authority(&self) -> String {
         let default_port = if self.is_tls { "443" } else { "80" };

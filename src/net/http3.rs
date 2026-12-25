@@ -1,0 +1,307 @@
+//! HTTP/3 connections to servers, which use QUIC over UDP.
+
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::{Buf, Bytes};
+use h3::client::{RequestStream, SendRequest};
+use h3_quinn::{OpenStreams, RecvStream};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+
+use super::connection::addresses;
+use super::convert;
+use super::http2::{runtime, wait_for, Failure, StreamBody};
+use super::message::Request;
+use crate::models::Target;
+
+/// Servers without HTTP/3 do not answer at all, so do not wait too long.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+pub struct Connection {
+    quic: quinn::Connection,
+    sender: SendRequest<OpenStreams, Bytes>,
+}
+
+fn to_io(error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, error.to_string())
+}
+
+impl Connection {
+    pub fn open(target: &Target) -> io::Result<Self> {
+        if !target.is_tls {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "HTTP/3 is only possible with HTTPS",
+            ));
+        }
+        let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+        for address in addresses(target)? {
+            match wait_for(CONNECT_TIMEOUT, connect(address, target.host_name())) {
+                Ok(Ok(connection)) => return Ok(connection),
+                Ok(Err(error)) => last_error = error,
+                Err(_) => {
+                    last_error = io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "no answer over UDP, the server probably does not support HTTP/3",
+                    )
+                }
+            }
+        }
+        Err(last_error)
+    }
+
+    /// Whether new requests can still use the connection.
+    pub fn is_open(&self) -> bool {
+        self.quic.close_reason().is_none()
+    }
+
+    /// Sends a request and waits for the head of the response.
+    pub fn send(
+        &self,
+        target: &Target,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<(String, Body), Failure> {
+        let message = convert::to_request(target, request).map_err(Failure::Final)?;
+        let data = Bytes::copy_from_slice(&request.body);
+        let mut sender = self.sender.clone();
+        let result = wait_for(timeout, async move {
+            let stream = sender.send_request(message).await;
+            let (mut upload, mut download) = stream.map_err(|e| Failure::Unused(to_io(e)))?.split();
+            // On its own, as a server may answer before it has read everything.
+            tokio::spawn(async move {
+                if !data.is_empty() && upload.send_data(data).await.is_err() {
+                    // A refused upload still has a response that says why.
+                    return;
+                }
+                let _ = upload.finish().await;
+            });
+            let response = download.recv_response().await;
+            let (parts, ()) = response.map_err(|e| Failure::Final(to_io(e)))?.into_parts();
+            let head = convert::response_head("HTTP/3", &parts);
+            Ok((
+                head,
+                Body {
+                    stream: download,
+                    current: Bytes::new(),
+                },
+            ))
+        });
+        result.unwrap_or_else(|error| Err(Failure::Final(error)))
+    }
+}
+
+async fn connect(address: SocketAddr, name: &str) -> io::Result<Connection> {
+    let own = match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let endpoint = quinn::Endpoint::client(own)?;
+    let quic = endpoint
+        .connect_with(tls_config()?, address, name)
+        .map_err(to_io)?
+        .await
+        .map_err(to_io)?;
+    let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
+        .await
+        .map_err(to_io)?;
+    runtime().spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+    Ok(Connection { quic, sender })
+}
+
+fn tls_config() -> io::Result<quinn::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(to_io)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAll(provider)))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h3".to_vec()];
+    let config = quinn::crypto::rustls::QuicClientConfig::try_from(config).map_err(to_io)?;
+    let mut config = quinn::ClientConfig::new(Arc::new(config));
+    let mut transport = quinn::TransportConfig::default();
+    // Event streams can stay silent for a long time.
+    transport.keep_alive_interval(Some(Duration::from_secs(10)));
+    config.transport_config(Arc::new(transport));
+    Ok(config)
+}
+
+/// Accepts all certificates, as for the other versions, because test systems
+/// often use self-signed ones.
+#[derive(Debug)]
+struct AcceptAll(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for AcceptAll {
+    fn verify_server_cert(
+        &self,
+        _certificate: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _certificate: &CertificateDer<'_>,
+        _signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _certificate: &CertificateDer<'_>,
+        _signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The body of a response that is being received.
+pub struct Body {
+    stream: RequestStream<RecvStream, Bytes>,
+    current: Bytes,
+}
+
+impl StreamBody for Body {
+    fn is_empty(&self) -> bool {
+        // Only known after trying to read.
+        false
+    }
+
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        while self.current.is_empty() {
+            let next = wait_for(timeout, self.stream.recv_data())?.map_err(to_io)?;
+            let Some(mut data) = next else { return Ok(0) };
+            self.current = data.copy_to_bytes(data.remaining());
+        }
+        let read = buf.len().min(self.current.len());
+        self.current.copy_to_slice(&mut buf[..read]);
+        Ok(read)
+    }
+
+    fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>> {
+        wait_for(timeout, self.stream.recv_trailers())?.map_err(to_io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Client;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Echoes the body after its request head, and sends trailers.
+    fn origin() -> Target {
+        use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::X509};
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = CertificateDer::from(cert.build().to_der().unwrap());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.private_key_to_pkcs8().unwrap());
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .unwrap();
+        config.alpn_protocols = vec![b"h3".to_vec()];
+        let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
+        let config = quinn::ServerConfig::with_crypto(Arc::new(config));
+        let _context = runtime().enter();
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let port = endpoint.local_addr().unwrap().port().to_string();
+        runtime().spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let quic = h3_quinn::Connection::new(incoming.await.unwrap());
+                let mut connection = h3::server::Connection::<_, Bytes>::new(quic).await.unwrap();
+                while let Ok(Some(request)) = connection.accept().await {
+                    tokio::spawn(async move {
+                        let (request, mut stream) = request.resolve_request().await.unwrap();
+                        let (parts, ()) = request.into_parts();
+                        let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
+                        while let Some(mut part) = stream.recv_data().await.unwrap() {
+                            data.extend_from_slice(&part.copy_to_bytes(part.remaining()));
+                        }
+                        let head = convert::to_response("HTTP/3 207\r\nx-a: 1").unwrap();
+                        stream.send_response(head).await.unwrap();
+                        stream.send_data(data.into()).await.unwrap();
+                        let mut trailers = http::HeaderMap::new();
+                        trailers.insert("x-end", "1".parse().unwrap());
+                        stream.send_trailers(trailers).await.unwrap();
+                        stream.finish().await.unwrap();
+                    });
+                }
+            }
+        });
+        Target {
+            host: "127.0.0.1".into(),
+            port,
+            is_tls: true,
+        }
+    }
+
+    #[test]
+    fn requests_work_and_share_a_connection() {
+        let target = origin();
+        let client = Client::new(TIMEOUT);
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let (client, target) = (client.clone(), target.clone());
+                std::thread::spawn(move || {
+                    let request = Request {
+                        head: format!("POST /{i}?a HTTP/3\r\nHost: a.test\r\nx-b: 1"),
+                        body: vec![i as u8; 700_000 * (i % 3)],
+                    };
+                    let response = client.send(&target, &request).unwrap();
+                    assert_eq!(response.head, "HTTP/3 207\r\nx-a: 1\r\nx-end: 1");
+                    let mut expected = request.head.into_bytes();
+                    expected.extend(request.body);
+                    assert!(response.body == expected);
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .for_each(|thread| thread.join().unwrap());
+    }
+
+    #[test]
+    fn missing_support_is_explained() {
+        let request = Request {
+            head: "GET / HTTP/3\r\nHost: a".into(),
+            body: vec![],
+        };
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port: "9".into(),
+            is_tls: false,
+        };
+        let error = Client::new(TIMEOUT).send(&target, &request).err().unwrap();
+        assert!(error.to_string().contains("HTTPS"));
+    }
+}

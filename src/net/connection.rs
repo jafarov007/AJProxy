@@ -1,5 +1,5 @@
 use std::io::{self, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -149,6 +149,15 @@ pub enum Offer {
     Both,
 }
 
+pub fn addresses(target: &Target) -> io::Result<impl Iterator<Item = SocketAddr>> {
+    let port: u16 = target
+        .port
+        .trim()
+        .parse()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the port is not a number"))?;
+    (target.host_name(), port).to_socket_addrs()
+}
+
 /// Opens a connection to the target. Certificates are not verified, because
 /// test systems often use self-signed ones.
 pub fn connect(
@@ -156,20 +165,9 @@ pub fn connect(
     io_timeout: Duration,
     offer: Offer,
 ) -> io::Result<BufReader<Stream>> {
-    let port: u16 = target
-        .port
-        .trim()
-        .parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the port is not a number"))?;
-    let host = target
-        .host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-
     let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
     let mut stream = None;
-    for address in (host, port).to_socket_addrs()? {
+    for address in addresses(target)? {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
             Ok(connected) => {
                 stream = Some(connected);
@@ -184,7 +182,7 @@ pub fn connect(
     stream.set_write_timeout(Some(io_timeout))?;
 
     let stream = if target.is_tls {
-        Stream::Tls(Box::new(start_tls(host, stream, offer)?))
+        Stream::Tls(Box::new(start_tls(target.host_name(), stream, offer)?))
     } else {
         Stream::Plain(stream)
     };
