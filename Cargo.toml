@@ -39,6 +39,8 @@ h3 = "0.0.9"
 h3-quinn = "0.0.12"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rhai = { version = "1.27.0", features = ["sync"] }
+regex = "1.13.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

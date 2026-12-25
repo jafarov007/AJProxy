@@ -3,7 +3,7 @@ pub mod comparer;
 pub mod dashboard;
 pub mod decoder;
 pub mod intercept;
-pub mod modules;
+pub mod extensions;
 pub mod repeater;
 pub mod settings;
 pub mod sidebar;

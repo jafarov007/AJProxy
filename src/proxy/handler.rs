@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::filters::{apply_header_injection_rules, apply_match_replace_rules, is_noise_request};
 use super::store::*;
 use super::{landing, websocket};
+use crate::extensions;
 use crate::models::{origin_form, HttpEntry, Target};
 use crate::net::body::{decode_content, write_chunk, BodyState, Framing};
 use crate::net::client::Exchange;
@@ -220,6 +221,8 @@ pub fn forward(
     let started = Instant::now();
     let mut target = target.clone();
     let mut request = apply_rules(request, &target.host);
+    let url = new_entry(0, &target, &request).url;
+    request = extensions::change_request(request, &target.host, &url);
     let mut entry = new_entry(next_entry_id(), &target, &request);
     let is_noise = is_noise_request(&entry.host, &entry.path, &request.head);
     if holds_requests() && !is_noise {
@@ -322,37 +325,57 @@ fn deliver(
         .next()
         .is_some_and(|line| line.ends_with("HTTP/1.0"));
     let mut framing = exchange.framing();
-    // Bytes already read from the server because the response was held.
+    // Bytes already read from the server because the response may change.
     let mut buffered = Vec::new();
     let is_stream = entry.content_type.starts_with("text/event-stream");
-    if may_hold && !is_stream && holds_responses() {
+    let may_hold = may_hold && holds_responses();
+    if !is_stream && (may_hold || extensions::change_responses()) {
         let complete = read_up_to(exchange, &mut buffered, MAX_HELD)?;
-        if complete && holds_responses() {
+        if complete {
             let body = decode_content(&head, &buffered).unwrap_or_else(|| buffered.clone());
-            match hold(entry, Some(entry.status_code), Draft::new(&head, &body)) {
-                InterceptDecision::Forward(None) => {}
-                InterceptDecision::Forward(Some(draft)) => {
-                    let edited = apply_edit(Request { head, body }, &draft);
-                    head = edited.head;
-                    buffered = edited.body;
-                    remove_header(&mut head, "Transfer-Encoding");
-                    remove_header(&mut head, "Content-Encoding");
-                    // HEAD, 204 and 304 answers have no body to measure.
-                    if framing != Framing::Length(0) || !buffered.is_empty() {
-                        set_header(&mut head, "Content-Length", &buffered.len().to_string());
+            let mut response = Request {
+                head: head.clone(),
+                body,
+            };
+            let mut has_changed = false;
+            if let Some(changed) = extensions::change_response(entry, &head, &response.body) {
+                response = changed;
+                has_changed = true;
+            }
+            if may_hold && holds_responses() {
+                let status = status_of(&response.head);
+                match hold(
+                    entry,
+                    Some(status),
+                    Draft::new(&response.head, &response.body),
+                ) {
+                    InterceptDecision::Forward(None) => {}
+                    InterceptDecision::Forward(Some(draft)) => {
+                        response = apply_edit(response, &draft);
+                        has_changed = true;
                     }
-                    framing = Framing::Length(buffered.len() as u64);
-                    entry.status_code = status_of(&head);
-                    entry.content_type = header(&head, "content-type")
-                        .unwrap_or_default()
-                        .to_string();
-                    entry.response_headers = head.clone();
+                    InterceptDecision::Drop => {
+                        entry.error = "Response dropped in Intercept".into();
+                        reply(client, "502 Bad Gateway", DROPPED)?;
+                        return Ok(false);
+                    }
                 }
-                InterceptDecision::Drop => {
-                    entry.error = "Response dropped in Intercept".into();
-                    reply(client, "502 Bad Gateway", DROPPED)?;
-                    return Ok(false);
+            }
+            if has_changed {
+                head = response.head;
+                buffered = response.body;
+                remove_header(&mut head, "Transfer-Encoding");
+                remove_header(&mut head, "Content-Encoding");
+                // HEAD, 204 and 304 answers have no body to measure.
+                if framing != Framing::Length(0) || !buffered.is_empty() {
+                    set_header(&mut head, "Content-Length", &buffered.len().to_string());
                 }
+                framing = Framing::Length(buffered.len() as u64);
+                entry.status_code = status_of(&head);
+                entry.content_type = header(&head, "content-type")
+                    .unwrap_or_default()
+                    .to_string();
+                entry.response_headers = head.clone();
             }
         }
     }
