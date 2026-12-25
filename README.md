@@ -4,140 +4,33 @@
   <img src="banner.png" alt="AJProxy Banner" width="100%">
 </p>
 
-AJProxy is a high-performance, lightweight HTTP/HTTPS interception proxy and penetration testing workbench written from the ground up in Rust. Designed for security researchers, ethical hackers, and software engineers, AJProxy delivers low-latency packet processing with a minimal memory footprint.
-
-Featuring a dark-themed graphical user interface built with `egui`, AJProxy provides real-time HTTP/HTTPS traffic analysis, interactive request manipulation, an advanced RFC 6455 WebSocket suite, and a customizable Intruder engine.
-
-## Screenshot
+AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, written in Rust. It captures the traffic of a browser, an app or another device, and lets you search, change, repeat and automate it in one desktop application. It speaks HTTP/1.1, HTTP/2 and WebSocket, and can send requests over HTTP/3.
 
 <p align="center">
   <img src="image.png" alt="AJProxy HTTP history with a request and its response" width="100%">
 </p>
 
----
+## Contents
 
-## Table of Contents
-
-- [Overview](#overview)
-- [Core Architecture & Modules](#core-architecture--modules)
-  - [HTTP/HTTPS Interception & History](#httphttps-interception--history)
-  - [Intruder Engine & Fuzzing Suite](#intruder-engine--fuzzing-suite)
-  - [RFC 6455 WebSocket Suite](#rfc-6455-websocket-suite)
-  - [Certificate Engine & OS Integration](#certificate-engine--os-integration)
-  - [Repeater, Decoder, Comparer & Sitemap](#repeater-decoder-comparer--sitemap)
-- [Remote Device Interception](#remote-device-interception)
-- [Platform Support Status](#platform-support-status)
-- [Installation & Prerequisites](#installation--prerequisites)
-- [Building & Running](#building--running)
-- [Legal Disclaimer](#legal-disclaimer)
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Extensions](#extensions)
+- [Capture another device](#capture-another-device)
+- [Your data](#your-data)
+- [Limits](#limits)
+- [Platforms](#platforms)
+- [Legal](#legal)
 - [License](#license)
 
----
+## Quick start
 
-## Overview
-
-AJProxy operates as a local proxy listener that intercepts HTTP and HTTPS connections between target applications and remote servers. By combining Rust's async networking model with an immediate-mode UI framework, AJProxy handles high-throughput web traffic while maintaining sub-millisecond response latency.
-
-Key highlights include:
-- Pure Rust codebase (~7,500+ LOC) with no heavyweight browser or JVM overhead.
-- Native TLS interception using dynamic 365-day Root CA generation.
-- Real-time parameter extraction and multi-payload fuzzing.
-- Full RFC 6455 WebSocket framing, masking/unmasking, and live frame modification.
-
----
-
-## Core Architecture & Modules
-
-### HTTP/HTTPS Interception & History
-
-- **Traffic Stream**: View captured HTTP/HTTPS requests and responses in real time with status code coloring, latency measurements, and response size details.
-- **Scope & Noise Suppression**: Wildcard domain filtering (`*target*`) to focus on scope targets while hiding background noise (static assets, fonts, CDNs, analytics).
-- **Rule-Based Header Injection**: Dynamically inject custom headers (e.g., `X-Forwarded-For`, auth tokens) into requests and WebSocket upgrade handshakes matching defined target host patterns.
-- **Live Intercept Mode**: Pause live HTTP requests before they leave your machine, modify method, URI, headers, or body, and forward or drop packets.
-
-### Intruder Engine & Fuzzing Suite
-
-The Intruder engine enables automated custom attacks against web endpoints:
-
-- **Position Marking Controls**:
-  - **`Add §`**: Highlights selected text in the request template editor and wraps it in position markers (`§selection§`).
-  - **`Auto §`**: Automatically detects URL query parameters (`?key=val`), Form data (`key=val`), and JSON fields (`"key": "val"`) and places position markers around values.
-  - **`Clear §`**: Removes all position markers with a single click.
-- **Attack Modes**:
-  - **Sniper**: Targets marked positions sequentially using a single payload set.
-  - **Battering Ram**: Replaces all marked positions simultaneously with the same payload item.
-  - **Pitchfork**: Iterates multiple payload sets in parallel (1-to-1 matching across positions).
-  - **Cluster Bomb**: Performs Cartesian product combinations across all assigned payload sets.
-- **Payload & Set Management**:
-  - In-memory payload set creation, editing, and deletion without forced file persistence.
-  - Multi-position assignment dropdowns allowing custom binding of payload sets to specific `§ Pos N` markers.
-- **Pacing & Concurrency Controls**:
-  - **`Delay (s)`**: Configurable time delay between request batches (e.g., `0.5`, `2.0`, or `0` for maximum speed).
-  - **`Concurrency`**: Configurable batch size / concurrent threads per step.
-  - **Real-Time Asynchronous Execution**: Streamed execution engine that yields live results in real-time as batches complete.
-- **Filtering & Search**: Instant result filtering by status code inclusion/exclusion (e.g., `200,302` or `!404`), payload string search, and latency/size details.
-
-### RFC 6455 WebSocket Suite
-
-- **WS Traffic History**: Directional frame table (`⬆ Client` / `⬇ Server`) displaying Opcode types (`TEXT`, `BINARY`, `PING`, `PONG`, `CLOSE`), payload size, and timestamps.
-- **Multi-Format Inspector**: View raw WebSocket payload data as formatted text, pretty JSON, or a hexadecimal dump.
-- **WS Intercept Workbench**: Pause incoming or outgoing WebSocket frames on the fly, edit payload contents or Opcode types, and issue `Forward` or `Drop`.
-- **WS Repeater Workbench**: Multi-tabbed interactive testing tool to construct and transmit custom WebSocket frames over `ws://` and `wss://` connections.
-
-### Certificate Engine & OS Integration
-
-- **Automatic CA Generation**: Generates 365-day Root CA certificates (`ajproxy_ca.crt`) stored in `~/.ajproxy/`.
-- **System Trust Automation**: OS-specific installer module for Linux (`Linux CA Trust`) to install the CA certificate into local system and browser trust stores.
-- **Pass-Through Engine**: Bypass TLS decryption for non-target streaming endpoints (e.g., YouTube video CDNs) to preserve bandwidth and performance.
-
-### Repeater, Decoder, Comparer & Sitemap
-
-- **HTTP Repeater**: Modify and re-send captured HTTP requests in isolated tabbed environments.
-- **Decoder**: Perform URL, Base64, Hex, and HTML entity encoding/decoding operations.
-- **Comparer**: Visual word and byte-level diff utility to compare HTTP responses.
-- **Sitemap**: Auto-generated hierarchical site tree displaying discovered hosts, endpoints, and paths.
-
----
-
-## Remote Device Interception
-
-To intercept HTTP/HTTPS traffic from mobile devices, tablets, or secondary machines on your local network:
-
-1. Open **Settings** in AJProxy.
-2. Set the listener **Bind Address** to `0.0.0.0` and confirm the active port (default `8080`).
-3. Configure the remote device's proxy settings to point to your host IP: `http://<YOUR_IP>:8080`.
-4. Open a browser on the remote device and visit `http://<YOUR_IP>:8080/cert` to download and install the Root CA Certificate.
-
----
-
-## Platform Support Status
-
-| Platform | Support Status | Root CA Automation | Notes |
-| :--- | :--- | :--- | :--- |
-| **Linux** | Supported | Fully Automated | Tested on Debian/Ubuntu/Kali. Recommended for daily security research. |
-| **Windows** | In Progress | Manual / Experimental | Core proxy works. System trust integration undergoing testing. |
-| **macOS** | In Progress | Manual / Experimental | Core proxy works. System trust integration undergoing testing. |
-
----
-
-## Installation & Prerequisites
-
-Ensure Rust and `cargo` are installed on your system.
-
-### Linux System Dependencies
-
-On Debian, Ubuntu, or Kali Linux, install the required build packages:
+You need [Rust](https://rustup.rs). On Debian, Ubuntu and Kali Linux, also install:
 
 ```bash
-sudo apt update
 sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
----
-
-## Building & Running
-
-Clone the repository and compile in release mode for optimal performance:
+Then build and start AJProxy:
 
 ```bash
 git clone https://github.com/jafarov007/AJProxy.git
@@ -145,23 +38,127 @@ cd AJProxy
 cargo run --release
 ```
 
-To run a quick debug check:
+Press **Open browser**. The browser gets its own profile that uses the proxy and trusts its certificate, so HTTPS works at once and your normal profile stays unchanged.
 
-```bash
-cargo check
+To use another program, set its proxy to `127.0.0.1:8080` and trust the certificate under **Settings**.
+
+## Features
+
+### HTTP history
+
+- Search in URLs, headers and bodies, and filter by method, status, host and path
+- Hides scripts, images, fonts and well-known background hosts, if you want
+- Decompresses gzip, deflate, Brotli and Zstandard
+- Shows failed requests together with the reason
+- Exports as JSON or CSV
+
+### Intercept
+
+- Holds requests and responses until you forward, change or drop them
+- Rules replace text in all requests, or add headers for the hosts you choose
+
+### Repeater
+
+- Changes and sends requests again, in as many tabs as you like
+- In HTTP/1.1, sends exactly what you typed, including unusual, duplicate or wrong headers
+- HTTP/1.1, HTTP/2 or HTTP/3, as the request line says
+- Copies a request as a `curl` command
+
+### Intruder
+
+- Marks parameters in URLs, forms and JSON automatically, or where you want
+- Sniper, Battering ram, Pitchfork and Cluster bomb
+- Parallel requests with an adjustable delay
+- Filters results by status, such as `200,3xx`, or by text, and shows the complete response
+
+### WebSocket
+
+- Records the messages of `ws://` and `wss://` connections as text, JSON or hex
+- Holds and changes messages in both directions
+- Opens own connections and sends messages of any type
+
+### More tools
+
+- **Target map**: all hosts and paths seen so far
+- **Decoder**: Base64, URL, HTML, hex and JWT, and hashes
+- **Comparer**: differences by word, line or byte
+
+### Proxy
+
+- Several listeners at once, each with its own HTTP version
+- Passes chosen hosts through without decrypting them
+- Creates its own certificate authority, or imports yours
+
+### Keyboard
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+1 to Ctrl+9 | Switch between tools |
+| Ctrl+B | Show or hide the sidebar labels |
+| Ctrl+F | Search the history |
+| Ctrl+R, Ctrl+I | Send the selected request to Repeater or Intruder |
+| Ctrl+Enter | Send in Repeater |
+
+## Extensions
+
+Extensions are small scripts in [Rhai](https://rhai.rs/book). They change traffic, or watch it and report findings. **New extension** on the Extensions page starts with an example that lists all functions.
+
+```rust
+// name: Mark my requests
+// description: Adds a header to every request to example.com.
+
+fn on_request(request) {
+    if request.host == "example.com" {
+        request.set_header("X-Test", "1");
+    }
+}
+
+fn on_captured(request, response) {
+    if response.status >= 500 {
+        report("info", "Server error", request.method + " " + request.path);
+    }
+}
 ```
 
----
+Scripts cannot reach files, programs or the network. Three are included and turned off at first: missing security headers, secrets in responses, and a way to avoid cached answers.
 
-## Legal Disclaimer
+## Capture another device
+
+1. In **Settings**, set the address of the listener to `0.0.0.0`.
+2. On the device, set the proxy to the IP address of your computer and port `8080`.
+3. On the device, open `http://<your IP>:8080` and install the certificate.
+
+Everyone in the same network can use the proxy then. Change the address back to `127.0.0.1` when you are done.
+
+Many mobile apps do not trust certificates that the user installed. Their traffic cannot be decrypted this way.
+
+## Your data
+
+Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and stays on your computer: settings, open tabs, extensions, captured traffic and the certificate authority.
+
+- Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
+- Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
+
+## Limits
+
+- Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
+- Requests are received completely before they are sent on, so gRPC calls that stream in both directions at once do not work.
+- Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
+- The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
+
+## Platforms
+
+| Platform | State |
+| --- | --- |
+| Linux | Developed and tested here, mainly on Debian, Ubuntu and Kali |
+| Windows | Experimental. Trusting the certificate is automated, but little tested |
+| macOS | Experimental. Trusting the certificate is automated, but little tested. Needs Chrome or Firefox for "Open browser" |
+
+## Legal
 
 > [!IMPORTANT]
-> **Authorized Testing Only**: AJProxy is designed exclusively for authorized penetration testing, security auditing, and educational research. You must obtain explicit written permission from the system owner before analyzing any network, application, or system.
-> 
-> The authors and maintainers of AJProxy assume no responsibility for unauthorized access, misuse, or data loss resulting from the use of this software.
-
----
+> Only test systems that you own or have written permission to test. The authors are not responsible for misuse or damage.
 
 ## License
 
-This project is licensed under the terms defined in the [LICENSE](LICENSE) file.
+AJProxy is free software under the [GNU General Public License v3.0](LICENSE).
