@@ -19,16 +19,16 @@ use egui::Vec2;
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
-    // Check if invoked in --internal-browser mode (spawns WRY native webview)
-    if args.len() >= 3 && args[1] == "--internal-browser" {
-        let port: u16 = args[2].parse().unwrap_or(8080);
-        let target_url = if args.len() >= 4 {
-            &args[3]
-        } else {
-            "https://jafarov007.github.io/"
-        };
-        browser::webview::run_internal_browser_process(port, target_url);
-        return Ok(());
+    // The built-in browser is this program, started again.
+    if let [_, mode, host, port, url] = args.as_slice() {
+        if mode == "--internal-browser" {
+            let proxy = browser::Proxy::new(host, port.parse().unwrap_or(8080));
+            if let Err(error) = browser::window::run(&proxy, url) {
+                eprintln!("[AJProxy] The browser window could not be opened: {error}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
     }
 
     if let Err(error) = proxy::cert::authority() {

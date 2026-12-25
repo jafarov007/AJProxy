@@ -35,6 +35,7 @@ similar = "2.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+webkit2gtk = "2.0"
 
 [profile.dev]
 opt-level = 0
