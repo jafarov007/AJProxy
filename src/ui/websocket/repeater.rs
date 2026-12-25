@@ -1,22 +1,22 @@
 use egui::{Label, Margin, RichText, ScrollArea, Ui};
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::{direction_label, opcode_color, opcode_name};
 use crate::models::*;
 use crate::proxy::store;
 use crate::proxy::websocket::protocol::WsRawFrame;
-use crate::proxy::websocket::repeater_client::spawn_repeater_client;
+use crate::proxy::websocket::repeater_client::{Event, Socket};
 use crate::theme::*;
 use crate::ui::widgets::*;
 
 // Sockets and their events, keyed by tab id. The receiver threads write to
-// the queues and the UI drains them on every frame.
+// the queue and the UI drains it on every frame. Every socket has a serial
+// number, so that late events of an old one do not touch its successor.
 lazy_static::lazy_static! {
-    static ref SOCKETS: Mutex<HashMap<usize, Sender<WsRawFrame>>> = Mutex::new(HashMap::new());
-    static ref INCOMING: Mutex<Vec<(usize, WsFrameEntry)>> = Mutex::new(Vec::new());
-    static ref DISCONNECTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    static ref SOCKETS: Mutex<HashMap<usize, (usize, Socket)>> = Mutex::new(HashMap::new());
+    static ref EVENTS: Mutex<Vec<(usize, usize, Event)>> = Mutex::new(Vec::new());
 }
 
 fn is_connected(tab_id: usize) -> bool {
@@ -46,99 +46,67 @@ fn log_event(tab: &mut WsRepeaterTab, text: String, opcode: WsOpcode) {
 }
 
 fn drain_events(tabs: &mut [WsRepeaterTab]) {
-    let incoming = INCOMING
+    let events = EVENTS
         .lock()
-        .map(|mut q| std::mem::take(&mut *q))
+        .map(|mut queue| std::mem::take(&mut *queue))
         .unwrap_or_default();
-    for (tab_id, frame) in incoming {
-        if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
-            tab.log_messages.push(frame);
+    for (tab_id, serial, event) in events {
+        let is_current = SOCKETS
+            .lock()
+            .is_ok_and(|sockets| sockets.get(&tab_id).is_some_and(|(s, _)| *s == serial));
+        if !is_current {
+            continue;
         }
-    }
-    let closed = DISCONNECTED
-        .lock()
-        .map(|mut q| std::mem::take(&mut *q))
-        .unwrap_or_default();
-    for tab_id in closed {
-        if forget_socket(tab_id) {
-            if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
-                log_event(
-                    tab,
-                    "The server closed the connection.".into(),
-                    WsOpcode::Close,
-                );
+        let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) else {
+            continue;
+        };
+        match event {
+            Event::Connected => log_event(tab, "Connected.".into(), WsOpcode::Text),
+            Event::Frame(frame) => tab.log_messages.push(frame),
+            Event::Closed(reason) => {
+                forget_socket(tab_id);
+                log_event(tab, reason, WsOpcode::Close);
             }
         }
     }
 }
 
-fn connect(tab: &mut WsRepeaterTab) -> bool {
+fn connect(tab: &mut WsRepeaterTab) {
+    static NEXT_SERIAL: AtomicUsize = AtomicUsize::new(1);
+    let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
     let id = tab.id;
-    let result = spawn_repeater_client(
-        tab.target_url.clone(),
-        move |frame| {
-            if let Ok(mut queue) = INCOMING.lock() {
-                queue.push((id, frame));
-            }
-        },
-        move || {
-            if let Ok(mut queue) = DISCONNECTED.lock() {
-                queue.push(id);
-            }
-        },
+    log_event(
+        tab,
+        format!("Connecting to {}", tab.target_url),
+        WsOpcode::Text,
     );
-    match result {
-        Ok(handle) => {
-            if let Ok(mut sockets) = SOCKETS.lock() {
-                sockets.insert(id, handle.tx);
-            }
-            log_event(
-                tab,
-                format!("Connected to {}", tab.target_url),
-                WsOpcode::Text,
-            );
-            true
+    let socket = Socket::open(tab.target_url.clone(), move |event| {
+        if let Ok(mut queue) = EVENTS.lock() {
+            queue.push((id, serial, event));
         }
-        Err(e) => {
-            log_event(tab, format!("Could not connect: {e}"), WsOpcode::Close);
-            false
-        }
+    });
+    if let Ok(mut sockets) = SOCKETS.lock() {
+        sockets.insert(id, (serial, socket));
     }
-}
-
-/// Binary payloads are typed as hex. Anything that is not hex is sent as is.
-fn payload_bytes(opcode: &WsOpcode, text: &str) -> Vec<u8> {
-    if *opcode == WsOpcode::Binary {
-        let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        if let Ok(bytes) = hex::decode(&digits) {
-            return bytes;
-        }
-    }
-    text.as_bytes().to_vec()
 }
 
 fn send(tab: &mut WsRepeaterTab, connections: &[WsConnection]) {
-    if !is_connected(tab.id) && !connect(tab) {
-        return;
+    if !is_connected(tab.id) {
+        connect(tab);
     }
-    let bytes = payload_bytes(&tab.send_opcode, &tab.payload_input);
+    let opcode = tab.send_opcode.clone();
+    let bytes = opcode.payload_bytes(&tab.payload_input);
     let frame = WsRawFrame {
         fin: true,
-        opcode_u8: match tab.send_opcode {
-            WsOpcode::Binary => 0x2,
-            WsOpcode::Close => 0x8,
-            WsOpcode::Ping => 0x9,
-            WsOpcode::Pong => 0xA,
-            _ => 0x1,
-        },
-        masked: true,
-        mask_key: Some([0x12, 0x34, 0x56, 0x78]),
+        reserved: 0,
+        opcode_u8: opcode.code(),
+        mask_key: None,
         payload: bytes.clone(),
     };
     let sent = SOCKETS.lock().is_ok_and(|sockets| {
         sockets
             .get(&tab.id)
-            .is_some_and(|tx| tx.send(frame).is_ok())
+            .is_some_and(|(_, s)| s.send(opcode, bytes))
     });
     if !sent {
         forget_socket(tab.id);
@@ -149,20 +117,11 @@ fn send(tab: &mut WsRepeaterTab, connections: &[WsConnection]) {
         );
         return;
     }
-    let entry = WsFrameEntry {
-        id: store::next_ws_frame_id(),
-        connection_id: connections
-            .iter()
-            .find(|c| c.url == tab.target_url)
-            .map_or(0, |c| c.id),
-        timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
-        direction: WsDirection::ClientToServer,
-        opcode: tab.send_opcode.clone(),
-        length: bytes.len(),
-        payload: tab.payload_input.clone(),
-        payload_bytes: bytes,
-        is_final: true,
-    };
+    let connection = connections
+        .iter()
+        .find(|c| websocket_url(&c.url) == tab.target_url);
+    let id = connection.map_or(0, |c| c.id);
+    let entry = WsFrameEntry::new(id, WsDirection::ClientToServer, &frame);
     store::push_ws_frame(entry.clone());
     tab.log_messages.push(entry);
 }
@@ -330,19 +289,4 @@ fn conversation(ui: &mut Ui, messages: &[WsFrameEntry]) {
                     }
                 });
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn binary_payload_is_read_as_hex_only_when_valid() {
-        assert_eq!(
-            payload_bytes(&WsOpcode::Binary, "de ad BE ef"),
-            [0xDE, 0xAD, 0xBE, 0xEF]
-        );
-        assert_eq!(payload_bytes(&WsOpcode::Binary, "hello"), b"hello");
-        assert_eq!(payload_bytes(&WsOpcode::Text, "dead"), b"dead");
-    }
 }

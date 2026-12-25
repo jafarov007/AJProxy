@@ -27,6 +27,38 @@ impl Default for WsOpcode {
 }
 
 impl WsOpcode {
+    pub fn code(&self) -> u8 {
+        match self {
+            WsOpcode::Continuation => 0x0,
+            WsOpcode::Text => 0x1,
+            WsOpcode::Binary => 0x2,
+            WsOpcode::Close => 0x8,
+            WsOpcode::Ping => 0x9,
+            WsOpcode::Pong => 0xA,
+            WsOpcode::Unknown(code) => *code,
+        }
+    }
+
+    /// Payload as shown and edited on screen: binary data as hex.
+    pub fn payload_text(&self, payload: &[u8]) -> String {
+        if *self == WsOpcode::Binary {
+            let hex: Vec<String> = payload.iter().map(|b| format!("{b:02X}")).collect();
+            return hex.join(" ");
+        }
+        String::from_utf8_lossy(payload).to_string()
+    }
+
+    /// Undoes `payload_text`. Anything that is not hex is taken as text.
+    pub fn payload_bytes(&self, text: &str) -> Vec<u8> {
+        if *self == WsOpcode::Binary {
+            let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Ok(bytes) = hex::decode(&digits) {
+                return bytes;
+            }
+        }
+        text.as_bytes().to_vec()
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             WsOpcode::Text => "TEXT",
@@ -57,6 +89,31 @@ pub struct WsFrameEntry {
     pub payload: String,
     pub payload_bytes: Vec<u8>,
     pub is_final: bool,
+}
+
+impl WsFrameEntry {
+    pub fn new(
+        connection_id: u32,
+        direction: WsDirection,
+        frame: &crate::proxy::websocket::protocol::WsRawFrame,
+    ) -> Self {
+        let opcode = frame.to_opcode();
+        let payload = match &opcode {
+            WsOpcode::Close => crate::proxy::websocket::protocol::parse_close_code(&frame.payload),
+            opcode => opcode.payload_text(&frame.payload),
+        };
+        Self {
+            id: crate::proxy::store::next_ws_frame_id(),
+            connection_id,
+            timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+            direction,
+            opcode,
+            length: frame.payload.len(),
+            payload,
+            payload_bytes: frame.payload.clone(),
+            is_final: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,7 +199,22 @@ impl Default for WsRepeaterTab {
 
 #[cfg(test)]
 mod tests {
-    use super::websocket_url;
+    use super::*;
+
+    #[test]
+    fn binary_payload_is_read_as_hex_only_when_valid() {
+        let binary = WsOpcode::Binary;
+        assert_eq!(
+            binary.payload_bytes("de ad BE ef"),
+            [0xDE, 0xAD, 0xBE, 0xEF]
+        );
+        assert_eq!(
+            binary.payload_bytes(&binary.payload_text(&[0, 255])),
+            [0, 255]
+        );
+        assert_eq!(binary.payload_bytes("hello"), b"hello");
+        assert_eq!(WsOpcode::Text.payload_bytes("dead"), b"dead");
+    }
 
     #[test]
     fn upgrade_urls_become_websocket_urls() {

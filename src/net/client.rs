@@ -95,6 +95,11 @@ impl Exchange<'_> {
         self.body.framing()
     }
 
+    /// Takes over the connection after the server switched protocols.
+    pub fn into_connection(mut self) -> Option<BufReader<Stream>> {
+        self.connection.take()
+    }
+
     pub fn set_read_timeout(&self, timeout: Duration) {
         if let Some(connection) = &self.connection {
             let _ = connection.get_ref().tcp().set_read_timeout(Some(timeout));

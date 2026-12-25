@@ -20,6 +20,21 @@ impl Stream {
             Self::Tls(stream) => stream.get_ref(),
         }
     }
+
+    /// Whether decrypted bytes wait inside the TLS session.
+    pub fn has_pending(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Tls(stream) => stream.ssl().pending() > 0,
+        }
+    }
+
+    /// Tells the peer that the TLS session ends here.
+    pub fn close_tls(&mut self) {
+        if let Self::Tls(stream) = self {
+            let _ = stream.shutdown();
+        }
+    }
 }
 
 impl Read for Stream {

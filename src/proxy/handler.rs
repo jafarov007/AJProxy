@@ -51,17 +51,37 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Target>) {
         };
         let request = apply_rules(request, &target.host);
 
-        if websocket::is_websocket_upgrade(&request.head) {
-            websocket::handle_upgrade(client, &target, &request, started);
-            return;
-        }
-        if !matches!(
-            forward(&mut client, &mut upstream, &target, request, started),
-            Ok(true)
-        ) {
-            return;
+        match forward(&mut client, &mut upstream, &target, request, started) {
+            Ok(Next::KeepOpen) => {}
+            Ok(Next::Upgraded(upgrade)) => {
+                let _ = match upgrade.websocket {
+                    Some(entry) => websocket::relay(
+                        client,
+                        upgrade.server,
+                        &entry.url,
+                        &entry.host,
+                        &entry.path,
+                    ),
+                    None => websocket::relay_raw(client, upgrade.server),
+                };
+                return;
+            }
+            Ok(Next::Close) | Err(_) => return,
         }
     }
+}
+
+/// What happens to the client connection after a request.
+enum Next {
+    KeepOpen,
+    Close,
+    Upgraded(Box<Upgrade>),
+}
+
+struct Upgrade {
+    server: BufReader<Stream>,
+    /// The request that opened a WebSocket, unless it is not captured.
+    websocket: Option<HttpEntry>,
 }
 
 /// Reads one request. Chunked bodies are decoded and sent on with a length.
@@ -107,14 +127,14 @@ fn apply_rules(request: Request, host: &str) -> Request {
     request
 }
 
-/// Handles one request. Returns whether the client connection stays open.
+/// Handles one request.
 fn forward(
     client: &mut BufReader<Stream>,
     upstream: &mut Client,
     target: &Target,
     request: Request,
     started: Instant,
-) -> io::Result<bool> {
+) -> io::Result<Next> {
     let mut target = target.clone();
     let mut request = request;
     let mut entry = new_entry(next_entry_id(), &target, &request);
@@ -133,7 +153,7 @@ fn forward(
                 entry.error = "Dropped in Intercept".into();
                 record(entry, started);
                 reply(client, "502 Bad Gateway", DROPPED)?;
-                return Ok(false);
+                return Ok(Next::Close);
             }
         }
     }
@@ -142,6 +162,11 @@ fn forward(
     outgoing.head = origin_form(&outgoing.head);
     remove_header(&mut outgoing.head, "Proxy-Connection");
     remove_header(&mut outgoing.head, "Proxy-Authorization");
+
+    let is_websocket = is_ws_proxy_enabled() && websocket::is_websocket_upgrade(&outgoing.head);
+    if is_websocket {
+        outgoing.head = websocket::without_extensions(outgoing.head);
+    }
 
     let mut exchange = match upstream.start(&target, &outgoing) {
         Ok(exchange) => exchange,
@@ -153,9 +178,27 @@ fn forward(
                 "502 Bad Gateway",
                 &format!("AJProxy Upstream Error: {error}"),
             )?;
-            return Ok(false);
+            return Ok(Next::Close);
         }
     };
+    if status_of(&exchange.head) == 101 {
+        entry.status_code = 101;
+        entry.response_headers = exchange.head.clone();
+        entry.protocol = "HTTP/1.1".into();
+        if is_websocket {
+            entry.content_type = "websocket".into();
+        }
+        client
+            .get_mut()
+            .write_all(format!("{}\r\n\r\n", exchange.head).as_bytes())?;
+        client.get_mut().flush()?;
+        let websocket = is_websocket.then(|| entry.clone());
+        record(entry, started);
+        return Ok(match exchange.into_connection() {
+            Some(server) => Next::Upgraded(Box::new(Upgrade { server, websocket })),
+            None => Next::Close,
+        });
+    }
     exchange.set_read_timeout(BODY_TIMEOUT);
 
     let keep_open = !header_has_token(&outgoing.head, "connection", "close");
@@ -165,7 +208,11 @@ fn forward(
         entry.error = format!("The transfer stopped early: {error}");
     }
     record(entry, started);
-    Ok(delivered? && keep_open)
+    Ok(if delivered? && keep_open {
+        Next::KeepOpen
+    } else {
+        Next::Close
+    })
 }
 
 fn record(mut entry: HttpEntry, started: Instant) {
