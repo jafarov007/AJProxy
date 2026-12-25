@@ -2,6 +2,7 @@ use egui::{Key, Modifiers, Ui};
 
 use super::widgets::*;
 use crate::models::*;
+use crate::repeater::{as_curl, InFlight};
 use crate::theme::*;
 
 /// Returns a request when the user sends it to Intruder.
@@ -18,15 +19,20 @@ pub fn render(
     strip(ui, tabs, active);
     ui.add_space(4.0);
 
+    for tab in tabs.iter_mut() {
+        receive(tab);
+    }
+
     let tab = &mut tabs[*active];
     let mut to_intruder = false;
     target_bar(ui, tab, &mut to_intruder);
     ui.add_space(2.0);
 
     let RepeaterTab {
-        request_text,
-        response_text,
-        response_time_ms,
+        draft,
+        fix_content_length,
+        in_flight,
+        answer,
         ..
     } = &mut *tab;
     split(
@@ -36,62 +42,86 @@ pub fn render(
             pane_with(
                 ui,
                 "Request",
-                request_text,
-                |ui, request_text| {
+                draft,
+                |ui, draft| {
                     if icon_button(ui, icon::COPY, "Copy request").clicked() {
-                        copy(ui, request_text.clone(), "Request");
+                        copy(ui, draft.text.clone(), "Request");
                     }
+                    checkbox(ui, fix_content_length, "Update Content-Length");
                 },
-                |ui, request_text| {
-                    code_edit(ui, "repeater_request", request_text);
-                },
+                |ui, draft| draft_edit(ui, "repeater_request", draft),
             );
         },
-        |ui| {
-            pane(
-                ui,
-                "Response",
-                |ui| {
-                    if response_text.is_empty() {
-                        return;
-                    }
-                    if icon_button(ui, icon::COPY, "Copy response").clicked() {
-                        copy(ui, response_text.clone(), "Response");
-                    }
-                    ui.label(muted(format!("{response_time_ms} ms")));
-                    ui.label(muted(format_size(response_text.len())));
-                    if let Some(code) = status_of(response_text) {
-                        badge(ui, &code.to_string(), status_color(code));
-                    }
-                },
-                |ui| {
-                    if response_text.is_empty() {
-                        empty_state(
-                            ui,
-                            icon::PAPER_PLANE_TILT,
-                            "No response yet",
-                            "Set the target and press Send, or Ctrl+Enter.",
-                        );
-                    } else {
-                        code_view(ui, "repeater_response", response_text);
-                    }
-                },
-            );
-        },
+        |ui| response_pane(ui, in_flight, answer),
     );
 
     to_intruder.then(|| OutgoingRequest {
-        target: Target {
-            host: tab.target_host.clone(),
-            port: tab.target_port.clone(),
-            is_tls: tab.is_tls,
-        },
-        raw: tab.request_text.clone(),
+        target: tab.target(),
+        draft: tab.draft.clone(),
     })
 }
 
-fn status_of(response: &str) -> Option<u16> {
-    response.split_whitespace().nth(1)?.parse().ok()
+fn receive(tab: &mut RepeaterTab) {
+    let Some(reply) = tab.in_flight.as_ref().and_then(|f| f.poll()) else {
+        return;
+    };
+    tab.in_flight = None;
+    let duration_ms = reply.duration.as_millis() as u64;
+    tab.answer = Some(match reply.result {
+        Ok(response) => RepeaterAnswer {
+            text: message_text(&response.head, &response.body),
+            status: response.status(),
+            size: response.body.len(),
+            duration_ms,
+            is_error: false,
+        },
+        Err(error) => RepeaterAnswer {
+            text: error,
+            status: 0,
+            size: 0,
+            duration_ms,
+            is_error: true,
+        },
+    });
+}
+
+fn response_pane(ui: &mut Ui, in_flight: &mut Option<InFlight>, answer: &Option<RepeaterAnswer>) {
+    pane(
+        ui,
+        "Response",
+        |ui| {
+            let Some(answer) = answer
+                .as_ref()
+                .filter(|a| !a.is_error && in_flight.is_none())
+            else {
+                return;
+            };
+            if icon_button(ui, icon::COPY, "Copy response").clicked() {
+                copy(ui, answer.text.clone(), "Response");
+            }
+            ui.label(muted(format!("{} ms", answer.duration_ms)));
+            ui.label(muted(format_size(answer.size)));
+            badge(ui, &answer.status.to_string(), status_color(answer.status));
+        },
+        |ui| match (&in_flight, answer) {
+            (Some(flight), _) => {
+                let waited = format!("{} s", flight.started.elapsed().as_secs());
+                empty_state(ui, icon::HOURGLASS, "Waiting for the response", &waited);
+            }
+            (None, Some(answer)) if answer.is_error => {
+                empty_state(ui, icon::WARNING, "The request failed", &answer.text);
+            }
+            (None, Some(answer)) => {
+                code_view(ui, "repeater_response", &answer.text);
+            }
+            (None, None) => empty_state(
+                ui,
+                icon::PAPER_PLANE_TILT,
+                "No response yet",
+                "Set the target and press Send, or Ctrl+Enter.",
+            ),
+        },
+    );
 }
 
 fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
@@ -107,14 +137,18 @@ fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
         });
         ui.separator();
         if ui.button(with_icon(icon::COPY, "Copy request")).clicked() {
-            copy(ui, tabs[i].request_text.clone(), "Request");
+            copy(ui, tabs[i].draft.text.clone(), "Request");
             ui.close_menu();
         }
         if ui
             .button(with_icon(icon::TERMINAL_WINDOW, "Copy as cURL"))
             .clicked()
         {
-            copy(ui, as_curl(&tabs[i]), "cURL command");
+            copy(
+                ui,
+                as_curl(&tabs[i].target(), &tabs[i].draft),
+                "cURL command",
+            );
             ui.close_menu();
         }
         ui.separator();
@@ -165,14 +199,6 @@ fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
     }
 }
 
-fn as_curl(tab: &RepeaterTab) -> String {
-    let scheme = if tab.is_tls { "https" } else { "http" };
-    format!(
-        "curl -i -s -k -X GET '{scheme}://{}:{}/' -H 'Host: {}'",
-        tab.target_host, tab.target_port, tab.target_host
-    )
-}
-
 fn target_bar(ui: &mut Ui, tab: &mut RepeaterTab, to_intruder: &mut bool) {
     ui.horizontal(|ui| {
         if segmented(ui, &mut tab.is_tls, &[(true, "HTTPS"), (false, "HTTP")]) {
@@ -192,18 +218,30 @@ fn target_bar(ui: &mut Ui, tab: &mut RepeaterTab, to_intruder: &mut bool) {
                 }
             });
         if tab.protocol != before {
-            set_protocol(&mut tab.request_text, &tab.protocol);
+            set_protocol(&mut tab.draft.text, &tab.protocol);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let ready = !tab.target_host.trim().is_empty();
-            let send = ui
-                .add_enabled(ready, primary(with_icon(icon::PAPER_PLANE_RIGHT, "Send")))
-                .on_hover_text("Ctrl+Enter")
-                .on_disabled_hover_text("Enter a host first");
-            let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-            if send.clicked() || (shortcut && ready) {
-                crate::proxy::repeater_engine::execute_repeater_request(tab);
+            if tab.in_flight.is_some() {
+                if ui.add(danger(with_icon(icon::X, "Cancel"))).clicked() {
+                    tab.in_flight = None;
+                }
+            } else {
+                let ready = !tab.target_host.trim().is_empty();
+                let send = ui
+                    .add_enabled(ready, primary(with_icon(icon::PAPER_PLANE_RIGHT, "Send")))
+                    .on_hover_text("Ctrl+Enter")
+                    .on_disabled_hover_text("Enter a host first");
+                let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+                if send.clicked() || (shortcut && ready) {
+                    let ctx = ui.ctx().clone();
+                    tab.in_flight = Some(InFlight::send(
+                        tab.target(),
+                        &tab.draft,
+                        tab.fix_content_length,
+                        move || ctx.request_repaint(),
+                    ));
+                }
             }
             if ui
                 .add(secondary(with_icon(icon::CROSSHAIR, "Intruder")))
@@ -232,11 +270,5 @@ mod tests {
         let mut request = String::from("GET /a HTTP/1.1\r\nX: HTTP/1.1\r\n\r\nbody HTTP/1.1");
         set_protocol(&mut request, "HTTP/2");
         assert_eq!(request, "GET /a HTTP/2\r\nX: HTTP/1.1\r\n\r\nbody HTTP/1.1");
-    }
-
-    #[test]
-    fn status_is_read_from_the_status_line() {
-        assert_eq!(status_of("HTTP/1.1 404 Not Found\r\n"), Some(404));
-        assert_eq!(status_of(""), None);
     }
 }

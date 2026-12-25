@@ -6,6 +6,7 @@ use egui::{
 };
 use std::time::{Duration, Instant};
 
+use crate::net::{body::decode_content, Draft};
 use crate::theme::*;
 use crate::ui::syntax;
 
@@ -602,6 +603,54 @@ pub fn plain_edit(ui: &mut Ui, id: &str, text: &mut dyn egui::TextBuffer) -> Res
         .inner
 }
 
+/// Editor for a request. A binary body is announced instead of shown.
+pub fn draft_edit(ui: &mut Ui, id: &str, draft: &mut Draft) {
+    if let Some(body) = &draft.binary_body {
+        let text = format!(
+            "Binary body, {}. It is sent unchanged.",
+            format_size(body.len())
+        );
+        Frame::none()
+            .inner_margin(Margin::same(8.0))
+            .show(ui, |ui| {
+                notice(ui, icon::FILE, &text, ACCENT_VIOLET);
+            });
+    }
+    code_edit(ui, id, &mut draft.text);
+}
+
+/// A message ready to be shown: content encodings undone, binary as hex.
+pub fn message_text(head: &str, body: &[u8]) -> String {
+    let decoded = decode_content(head, body);
+    let body = decoded.as_deref().unwrap_or(body);
+    match std::str::from_utf8(body) {
+        Ok(text) => format!("{head}\r\n\r\n{text}"),
+        Err(_) => format!(
+            "{head}\r\n\r\n{}",
+            hex_dump(&body[..body.len().min(64 * 1024)])
+        ),
+    }
+}
+
+pub fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row, chunk) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+        let text: String = chunk
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        out += &format!("{:04X}  {:<47}  {}\n", row * 16, hex.join(" "), text);
+    }
+    out
+}
+
 // ── Toasts ────────────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -677,7 +726,7 @@ pub fn format_size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_size;
+    use super::*;
 
     #[test]
     fn sizes_use_the_largest_fitting_unit() {
@@ -685,5 +734,15 @@ mod tests {
         assert_eq!(format_size(1023), "1023 B");
         assert_eq!(format_size(1536), "1.5 KB");
         assert_eq!(format_size(3 * 1_048_576), "3.0 MB");
+    }
+
+    #[test]
+    fn hex_dump_aligns_short_rows() {
+        let dump = hex_dump(b"0123456789abcdef\x00Z");
+        let rows: Vec<&str> = dump.lines().collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].ends_with("0123456789abcdef"));
+        assert!(rows[1].starts_with("0010  00 5A"));
+        assert_eq!(rows[1].find(".Z"), rows[0].find("0123456789abcdef"));
     }
 }

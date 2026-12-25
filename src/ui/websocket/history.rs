@@ -431,37 +431,3 @@ fn to_log(connections: &[WsConnection], frames: &[WsFrameEntry]) -> String {
     }
     out
 }
-
-fn hex_dump(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for (row, chunk) in bytes.chunks(16).enumerate() {
-        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
-        let text: String = chunk
-            .iter()
-            .map(|&b| {
-                if b.is_ascii_graphic() || b == b' ' {
-                    b as char
-                } else {
-                    '.'
-                }
-            })
-            .collect();
-        out += &format!("{:04X}  {:<47}  {}\n", row * 16, hex.join(" "), text);
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::hex_dump;
-
-    #[test]
-    fn hex_dump_aligns_short_rows() {
-        let dump = hex_dump(b"0123456789abcdef\x00Z");
-        let rows: Vec<&str> = dump.lines().collect();
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].ends_with("0123456789abcdef"));
-        assert!(rows[1].starts_with("0010  00 5A"));
-        assert_eq!(rows[1].find(".Z"), rows[0].find("0123456789abcdef"));
-    }
-}

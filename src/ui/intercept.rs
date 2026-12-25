@@ -2,6 +2,7 @@ use egui::{Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
 
 use super::widgets::*;
 use crate::models::*;
+use crate::net::Draft;
 use crate::proxy::listener::{self, InterceptDecision, PendingIntercept};
 use crate::theme::*;
 
@@ -172,7 +173,7 @@ fn held_request(ui: &mut Ui, item: &PendingIntercept) -> Handoff {
         tool?,
         OutgoingRequest {
             target: Target::from_url(&item.url)?,
-            raw,
+            draft: Draft::new(&item.headers, item.body.as_bytes()),
         },
     ))
 }

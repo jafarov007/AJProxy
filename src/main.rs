@@ -4,7 +4,9 @@ mod codec;
 mod comparer;
 mod models;
 mod intruder;
+mod net;
 mod proxy;
+mod repeater;
 mod theme;
 mod ui;
 
