@@ -66,7 +66,7 @@ pub fn render(
                 (SortColumn::Size, "Size"),
                 (SortColumn::Time, "Time"),
             ] {
-                header.col(|ui| sort_header(ui, filter, column, label));
+                header.col(|ui| column_header(ui, filter, column, label));
             }
             header.col(|ui| {
                 ui.label(muted("Captured"));
@@ -116,23 +116,13 @@ fn cell(ui: &mut Ui, text: RichText, indent: bool) {
     ui.add(Label::new(text).truncate(true));
 }
 
-fn sort_header(ui: &mut Ui, filter: &mut FilterState, column: SortColumn, label: &str) {
+fn column_header(ui: &mut Ui, filter: &mut FilterState, column: SortColumn, label: &str) {
     if column == SortColumn::Id {
         ui.add_space(10.0);
     }
-    let active = filter.sort == column;
-    let text = match (active, filter.sort_ascending) {
-        (true, true) => format!("{label} {}", icon::CARET_UP),
-        (true, false) => format!("{label} {}", icon::CARET_DOWN),
-        _ => label.to_string(),
-    };
-    let color = if active { TEXT_0 } else { TEXT_2 };
-    let response = ui.add(Label::new(muted(text).color(color)).sense(Sense::click()));
-    if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
-        filter.sort_ascending = if active { !filter.sort_ascending } else { true };
+    let direction = (filter.sort == column).then_some(filter.sort_ascending);
+    if sort_header(ui, label, direction) {
+        filter.sort_ascending = !direction.unwrap_or(false);
         filter.sort = column;
     }
 }

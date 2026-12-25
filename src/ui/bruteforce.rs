@@ -1,14 +1,15 @@
-use egui::{Margin, RichText, Ui};
+use egui::{Margin, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use std::time::Duration;
 
+use super::status_bar::plural;
 use super::widgets::*;
-use crate::intruder::IntruderEngine;
+use crate::intruder::{self, Attack, AttackType, Outcome, Plan};
 use crate::models::*;
 use crate::theme::*;
 
 pub fn render(ui: &mut Ui, state: &mut BruteForceState) {
-    let positions = IntruderEngine::count_positions(&state.body_template);
+    let positions = intruder::count_positions(&state.template.text);
     let sets = state.payload_sets.len().max(1);
     state.position_set_indices.truncate(positions);
     while state.position_set_indices.len() < positions {
@@ -17,20 +18,14 @@ pub fn render(ui: &mut Ui, state: &mut BruteForceState) {
             .push(state.position_set_indices.len() % sets);
     }
 
-    run_step(ui.ctx(), state);
-    config_bar(ui, state, positions);
-    notice(
-        ui,
-        icon::WARNING,
-        "Attacks are simulated for now. No request is sent and the results are placeholders.",
-        ACCENT_AMBER,
-    );
+    collect(state);
+    config_bar(ui, state);
     ui.add_space(2.0);
 
     egui::TopBottomPanel::bottom("intruder_results")
         .resizable(true)
         .show_separator_line(false)
-        .default_height(ui.available_height() * 0.45)
+        .default_height(ui.available_height() * 0.5)
         .height_range(160.0..=(ui.available_height() - 200.0).max(170.0))
         .frame(egui::Frame::none().inner_margin(Margin {
             top: 8.0,
@@ -42,101 +37,103 @@ pub fn render(ui: &mut Ui, state: &mut BruteForceState) {
         .frame(egui::Frame::none())
         .show_inside(ui, |ui| {
             let BruteForceState {
-                body_template,
+                template,
                 payload_sets,
                 active_set_index,
                 position_set_indices,
+                url_encode,
                 ..
             } = state;
             split(
                 ui,
                 "intruder_split",
-                |ui| template(ui, body_template, positions),
-                |ui| payloads(ui, payload_sets, active_set_index, position_set_indices),
+                |ui| template_pane(ui, template, positions),
+                |ui| {
+                    payloads(
+                        ui,
+                        payload_sets,
+                        active_set_index,
+                        position_set_indices,
+                        url_encode,
+                    )
+                },
             );
         });
 }
 
-fn run_step(ctx: &egui::Context, state: &mut BruteForceState) {
-    // ── Real-time Asynchronous Batch Step Execution Engine ─────────────────
-    if state.running {
-        if state.pending_queue.is_empty() {
-            state.running = false;
-            state.is_running = false;
+/// Moves finished requests into the result list.
+fn collect(state: &mut BruteForceState) {
+    let Some((finished, more)) = state.attack.as_ref().map(Attack::poll) else {
+        return;
+    };
+    for outcome in finished {
+        let result = store(outcome, &mut state.stored_bytes);
+        state.results.push(result);
+    }
+    if !more {
+        state.attack = None;
+    }
+}
+
+fn store(outcome: Outcome, stored_bytes: &mut usize) -> BruteResult {
+    /// Responses beyond this total keep their size but not their body.
+    const MAX_STORED: usize = 256 * 1024 * 1024;
+
+    let mut response = outcome.result;
+    let (mut status_code, mut length) = (0, 0);
+    if let Ok(response) = &mut response {
+        status_code = response.status();
+        length = response.body.len();
+        if *stored_bytes + length > MAX_STORED {
+            response.body.clear();
         } else {
-            let delay_sec: f64 = state
-                .delay_sec_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(0.5)
-                .max(0.0);
-            let concurrency: usize = state
-                .concurrency_input
-                .trim()
-                .parse::<usize>()
-                .unwrap_or(1)
-                .max(1);
-
-            let should_process = match state.last_batch_time {
-                None => true,
-                Some(last) => last.elapsed().as_secs_f64() >= delay_sec,
-            };
-
-            if should_process {
-                let count = concurrency.min(state.pending_queue.len());
-                for _ in 0..count {
-                    if let Some((label_str, actual_payload)) = state.pending_queue.pop() {
-                        let (code, len) = if actual_payload == "admin"
-                            || actual_payload == "user.a@example.com"
-                            || actual_payload.contains("' OR")
-                        {
-                            (200, 3412)
-                        } else if actual_payload.contains("password123") {
-                            (302, 1420)
-                        } else {
-                            (401, 182 + (actual_payload.len() * 4))
-                        };
-
-                        let res_id = state.results.len() + 1;
-                        state.results.push(BruteResult {
-                            id: res_id,
-                            payload: label_str,
-                            status_code: code,
-                            length: len,
-                            duration_ms: (delay_sec * 1000.0) as u64 + 14,
-                        });
-                    }
-                }
-                state.last_batch_time = Some(std::time::Instant::now());
-            }
-
-            // Keep repainting egui frame while attack is running to tick timer asynchronously
-            if delay_sec > 0.0 {
-                ctx.request_repaint_after(Duration::from_millis(50));
-            } else {
-                ctx.request_repaint();
-            }
+            *stored_bytes += length;
         }
     }
-}
-
-fn blocked_reason(state: &BruteForceState, positions: usize) -> Option<&'static str> {
-    if positions == 0 {
-        Some("Mark at least one position in the request first")
-    } else if state
-        .payload_sets
-        .iter()
-        .all(|s| s.payloads_text.trim().is_empty())
-    {
-        Some("Add some payloads first")
-    } else {
-        None
+    BruteResult {
+        id: outcome.index + 1,
+        payload: outcome.label,
+        status_code,
+        length,
+        duration_ms: outcome.duration.as_millis() as u64,
+        request: outcome.request,
+        response,
     }
 }
 
-fn config_bar(ui: &mut Ui, state: &mut BruteForceState, positions: usize) {
+fn plan(state: &BruteForceState) -> Result<Plan, &'static str> {
+    if state.position_set_indices.is_empty() {
+        return Err("Mark at least one position in the request first");
+    }
+    let target = Target::from_url(state.target_url.trim())
+        .ok_or("Enter a target such as https://example.com")?;
+    let payloads = state
+        .position_set_indices
+        .iter()
+        .map(|i| {
+            state
+                .payload_sets
+                .get(*i)
+                .map_or("", |s| s.payloads_text.as_str())
+        })
+        .map(Plan::payloads_from_text)
+        .collect();
+    let plan = Plan {
+        kind: state.attack_type,
+        target,
+        template: state.template.clone(),
+        payloads,
+        url_encode: state.url_encode,
+    };
+    if plan.len() == 0 {
+        return Err("Add payloads for the marked positions first");
+    }
+    Ok(plan)
+}
+
+fn config_bar(ui: &mut Ui, state: &mut BruteForceState) {
     ui.horizontal(|ui| {
-        let width = flexible_width(ui, 780.0, 240.0);
+        let width = flexible_width(ui, 830.0, 240.0);
         mono_field(ui, &mut state.target_url, "https://example.com", width);
         segmented(
             ui,
@@ -148,49 +145,57 @@ fn config_bar(ui: &mut Ui, state: &mut BruteForceState, positions: usize) {
                 (AttackType::ClusterBomb, "Cluster bomb"),
             ],
         );
-        ui.label("Delay (s)");
-        mono_field(ui, &mut state.delay_sec_input, "0.5", 40.0);
+        ui.label("Delay");
+        ui.add(
+            egui::DragValue::new(&mut state.delay_seconds)
+                .clamp_range(0.0..=60.0)
+                .speed(0.05)
+                .max_decimals(2)
+                .suffix(" s"),
+        )
+        .on_hover_text("Pause of each worker between two requests");
         ui.label("Parallel");
-        mono_field(ui, &mut state.concurrency_input, "1", 32.0);
+        ui.add(
+            egui::DragValue::new(&mut state.parallel)
+                .clamp_range(1..=64)
+                .speed(0.1),
+        )
+        .on_hover_text("Requests sent at the same time");
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if state.running {
+            if state.attack.is_some() {
                 if ui.add(danger(with_icon(icon::STOP, "Stop"))).clicked() {
-                    state.running = false;
-                    state.is_running = false;
-                    state.pending_queue.clear();
+                    state.attack = None;
                 }
                 return;
             }
-            let blocked = blocked_reason(state, positions);
-            let start = ui
-                .add_enabled(
-                    blocked.is_none(),
-                    primary(with_icon(icon::PLAY, "Start attack")),
-                )
-                .on_disabled_hover_text(blocked.unwrap_or_default());
-            if start.clicked() {
-                let mut combinations = IntruderEngine::build_combinations(
-                    &state.attack_type,
-                    &state.body_template,
-                    &state.payload_sets,
-                    &state.position_set_indices,
-                );
-                // The queue is consumed from the end.
-                combinations.reverse();
-                state.results.clear();
-                state.pending_queue = combinations;
-                state.last_batch_time = None;
-                state.running = true;
-                state.is_running = true;
+            // Building the plan copies the payloads, so only do it when needed.
+            let button = primary(with_icon(icon::PLAY, "Start attack"));
+            if !ui.add(button).clicked() {
+                return;
+            }
+            match plan(state) {
+                Ok(plan) => {
+                    let ctx = ui.ctx().clone();
+                    let delay = Duration::from_secs_f32(state.delay_seconds);
+                    state.results.clear();
+                    state.stored_bytes = 0;
+                    state.selected = None;
+                    let attack =
+                        Attack::start(plan, state.parallel, delay, move || ctx.request_repaint());
+                    state.total = attack.total;
+                    state.attack = Some(attack);
+                }
+                Err(reason) => toast_error(ui.ctx(), reason),
             }
         });
     });
 }
 
-fn template(ui: &mut Ui, request: &mut String, positions: usize) {
+fn template_pane(ui: &mut Ui, draft: &mut crate::net::Draft, positions: usize) {
+    let request = &mut draft.text;
     let mut add_marker = false;
-    let mut selection = 0..0;
+    let mut selection = None;
     let mut change: Option<fn(&mut String)> = None;
     pane(
         ui,
@@ -201,31 +206,34 @@ fn template(ui: &mut Ui, request: &mut String, positions: usize) {
                 .on_hover_text("Remove all markers")
                 .clicked()
             {
-                change = Some(IntruderEngine::clear_markers);
+                change = Some(intruder::clear_markers);
             }
             if ui
                 .add(secondary("Auto §"))
                 .on_hover_text("Mark every parameter value")
                 .clicked()
             {
-                change = Some(IntruderEngine::auto_mark_params);
+                change = Some(intruder::auto_mark);
             }
             add_marker = ui
                 .add(secondary("Add §"))
                 .on_hover_text("Mark the selected text")
                 .clicked();
-            ui.label(muted(super::status_bar::plural(positions, "position")));
+            ui.label(muted(plural(positions, "position")));
         },
         |ui| {
             let output = code_edit(ui, "intruder_template", request);
             if let Some(range) = output.state.cursor.char_range() {
                 let [start, end] = range.sorted();
-                selection = byte_at(request, start.index)..byte_at(request, end.index);
+                selection = Some(byte_at(request, start.index)..byte_at(request, end.index));
             }
         },
     );
     if add_marker {
-        IntruderEngine::add_marker(request, selection.start, selection.end);
+        match selection {
+            Some(range) => intruder::add_marker(request, range.start, range.end),
+            None => toast(ui.ctx(), "Click into the request or select a value first"),
+        }
     }
     if let Some(change) = change {
         change(request);
@@ -239,7 +247,13 @@ fn byte_at(text: &str, char_index: usize) -> usize {
         .map_or(text.len(), |(at, _)| at)
 }
 
-fn payloads(ui: &mut Ui, sets: &mut Vec<PayloadSet>, active: &mut usize, assigned: &mut [usize]) {
+fn payloads(
+    ui: &mut Ui,
+    sets: &mut Vec<PayloadSet>,
+    active: &mut usize,
+    assigned: &mut [usize],
+    url_encode: &mut bool,
+) {
     pane_with(
         ui,
         "Payloads",
@@ -294,9 +308,10 @@ fn payloads(ui: &mut Ui, sets: &mut Vec<PayloadSet>, active: &mut usize, assigne
                         let count = sets[*active]
                             .payloads_text
                             .lines()
-                            .filter(|l| !l.trim().is_empty())
+                            .filter(|l| !l.is_empty())
                             .count();
-                        ui.label(muted(super::status_bar::plural(count, "payload")));
+                        ui.label(muted(plural(count, "payload")));
+                        checkbox(ui, url_encode, "URL-encode in URLs and forms");
                     });
                     if sets.len() > 1 {
                         ui.horizontal_wrapped(|ui| {
@@ -322,30 +337,46 @@ fn payloads(ui: &mut Ui, sets: &mut Vec<PayloadSet>, active: &mut usize, assigne
 
 fn results(ui: &mut Ui, state: &mut BruteForceState) {
     let done = state.results.len();
-    let total = done + state.pending_queue.len();
-    let title = if state.running {
-        format!("Results ({done} of {total})")
-    } else {
-        format!("Results ({done})")
+    let title = match (&state.attack, state.total) {
+        (Some(_), total) => format!("Results ({done} of {total})"),
+        (None, total) if done < total => format!("Results ({done} of {total}, stopped)"),
+        _ => format!("Results ({done})"),
     };
+    let selected = state
+        .selected
+        .filter(|id| state.results.iter().any(|r| r.id == *id));
+    match selected {
+        Some(id) => {
+            let shared = std::cell::RefCell::new(&mut *state);
+            split(
+                ui,
+                "intruder_results_split",
+                |ui| results_pane(ui, &title, &mut shared.borrow_mut()),
+                |ui| result_detail(ui, id, &mut shared.borrow_mut()),
+            );
+        }
+        None => results_pane(ui, &title, state),
+    }
+}
+
+fn results_pane(ui: &mut Ui, title: &str, state: &mut BruteForceState) {
     pane_with(
         ui,
-        &title,
+        title,
         state,
         |ui, state| {
-            search(
-                ui,
-                &mut state.search_filter,
-                "Payload, status or size",
-                180.0,
-            );
-            mono_field(ui, &mut state.ignore_status_code, "404,500", 80.0);
-            ui.label(muted("Hide status"));
-            mono_field(ui, &mut state.filter_status_code, "200,302", 80.0);
-            ui.label(muted("Show status"));
+            // Leave out what does not fit next to the title.
+            search(ui, &mut state.search_filter, "Payload or size", 130.0);
+            mono_field(ui, &mut state.ignore_status_code, "404,5xx", 64.0);
+            ui.label(muted("Hide"));
+            mono_field(ui, &mut state.filter_status_code, "200,3xx", 64.0);
+            ui.label(muted("Status"));
         },
         |ui, state| {
-            let rows = IntruderEngine::filter_results(state);
+            let mut shown: Vec<usize> = (0..state.results.len())
+                .filter(|i| is_shown(state, &state.results[*i]))
+                .collect();
+            sort(state, &mut shown);
             if state.results.is_empty() {
                 empty_state(
                     ui,
@@ -353,7 +384,7 @@ fn results(ui: &mut Ui, state: &mut BruteForceState) {
                     "No results yet",
                     "Mark positions in the request, add payloads and start the attack.",
                 );
-            } else if rows.is_empty() {
+            } else if shown.is_empty() {
                 empty_state(
                     ui,
                     icon::FUNNEL,
@@ -361,35 +392,81 @@ fn results(ui: &mut Ui, state: &mut BruteForceState) {
                     "Change the filters above.",
                 );
             } else {
-                table_frame(ui, |ui| results_table(ui, &rows));
+                table_frame(ui, |ui| results_table(ui, state, &shown));
             }
         },
     );
 }
 
-fn results_table(ui: &mut Ui, rows: &[&BruteResult]) {
+fn is_shown(state: &BruteForceState, result: &BruteResult) -> bool {
+    let query = state.search_filter.to_lowercase();
+    (state.filter_status_code.trim().is_empty()
+        || matches_status(&state.filter_status_code, result.status_code))
+        && !matches_status(&state.ignore_status_code, result.status_code)
+        && (query.is_empty()
+            || result.payload.to_lowercase().contains(&query)
+            || result.length.to_string().contains(&query))
+}
+
+/// Matches lists such as `200,302` and classes such as `4xx`.
+fn matches_status(list: &str, status: u16) -> bool {
+    let status = status.to_string();
+    list.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|pattern| {
+            pattern.len() == status.len()
+                && pattern
+                    .chars()
+                    .zip(status.chars())
+                    .all(|(p, s)| p == s || p.eq_ignore_ascii_case(&'x'))
+        })
+}
+
+fn sort(state: &BruteForceState, shown: &mut [usize]) {
+    let results = &state.results;
+    shown.sort_by_key(|i| {
+        let r = &results[*i];
+        let key = match state.sort {
+            SortColumn::Status => r.status_code as u64,
+            SortColumn::Size => r.length as u64,
+            SortColumn::Time => r.duration_ms,
+            _ => r.id as u64,
+        };
+        (key, r.id)
+    });
+    if !state.sort_ascending {
+        shown.reverse();
+    }
+}
+
+fn results_table(ui: &mut Ui, state: &mut BruteForceState, shown: &[usize]) {
     TableBuilder::new(ui)
+        .sense(Sense::click())
         .auto_shrink([false, false])
         .min_scrolled_height(0.0)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(66.0))
+        .column(Column::exact(60.0))
         .column(Column::remainder().clip(true))
+        .column(Column::exact(64.0))
         .column(Column::exact(80.0))
-        .column(Column::exact(100.0))
-        .column(Column::exact(90.0))
+        .column(Column::exact(80.0))
         .header(30.0, |mut header| {
-            for label in ["#", "Payload", "Status", "Size", "Time"] {
-                header.col(|ui| {
-                    if label == "#" {
-                        ui.add_space(10.0);
-                    }
-                    ui.label(muted(label));
-                });
-            }
+            header.col(|ui| {
+                ui.add_space(10.0);
+                sort_label(ui, state, SortColumn::Id, "#");
+            });
+            header.col(|ui| {
+                ui.label(muted("Payload"));
+            });
+            header.col(|ui| sort_label(ui, state, SortColumn::Status, "Status"));
+            header.col(|ui| sort_label(ui, state, SortColumn::Size, "Size"));
+            header.col(|ui| sort_label(ui, state, SortColumn::Time, "Time"));
         })
         .body(|body| {
-            body.rows(25.0, rows.len(), |mut row| {
-                let r = rows[row.index()];
+            body.rows(25.0, shown.len(), |mut row| {
+                let r = &state.results[shown[row.index()]];
+                row.set_selected(state.selected == Some(r.id));
                 row.col(|ui| {
                     ui.add_space(10.0);
                     ui.label(mono(r.id.to_string()).color(TEXT_2));
@@ -398,11 +475,13 @@ fn results_table(ui: &mut Ui, rows: &[&BruteResult]) {
                     ui.add(egui::Label::new(mono(&r.payload).color(TEXT_0)).truncate(true));
                 });
                 row.col(|ui| {
-                    ui.label(
-                        RichText::new(r.status_code.to_string())
-                            .monospace()
-                            .color(status_color(r.status_code)),
-                    );
+                    if r.response.is_ok() {
+                        ui.label(
+                            mono(r.status_code.to_string()).color(status_color(r.status_code)),
+                        );
+                    } else {
+                        ui.label(RichText::new("Error").size(12.0).color(ACCENT_RED));
+                    }
                 });
                 row.col(|ui| {
                     ui.label(muted(format_size(r.length)));
@@ -410,8 +489,56 @@ fn results_table(ui: &mut Ui, rows: &[&BruteResult]) {
                 row.col(|ui| {
                     ui.label(muted(format!("{} ms", r.duration_ms)));
                 });
+                let id = r.id;
+                if row.response().clicked() {
+                    state.selected = Some(id);
+                }
             });
         });
+}
+
+fn sort_label(ui: &mut Ui, state: &mut BruteForceState, column: SortColumn, label: &str) {
+    if sort_header(
+        ui,
+        label,
+        (state.sort == column).then_some(state.sort_ascending),
+    ) {
+        state.sort_ascending = state.sort != column || !state.sort_ascending;
+        state.sort = column;
+    }
+}
+
+fn result_detail(ui: &mut Ui, id: usize, state: &mut BruteForceState) {
+    let Some(result) = state.results.iter().find(|r| r.id == id) else {
+        return;
+    };
+    let text = match (&result.response, state.show_request) {
+        (_, true) => result.request.text.clone(),
+        (Ok(response), false) => message_text(&response.head, &response.body),
+        (Err(error), false) => error.clone(),
+    };
+    let mut close = false;
+    pane(
+        ui,
+        &format!("Request {id}"),
+        |ui| {
+            close = icon_button(ui, icon::X, "Close details").clicked();
+            if icon_button(ui, icon::COPY, "Copy").clicked() {
+                copy(ui, text.clone(), "Message");
+            }
+            segmented(
+                ui,
+                &mut state.show_request,
+                &[(true, "Request"), (false, "Response")],
+            );
+        },
+        |ui| {
+            code_view(ui, "intruder_detail", &text);
+        },
+    );
+    if close {
+        state.selected = None;
+    }
 }
 
 #[cfg(test)]
@@ -422,7 +549,15 @@ mod tests {
     fn markers_can_be_added_after_non_ascii_text() {
         let mut request = String::from("§ü§ value");
         let (start, end) = (byte_at(&request, 4), byte_at(&request, 9));
-        IntruderEngine::add_marker(&mut request, start, end);
+        intruder::add_marker(&mut request, start, end);
         assert_eq!(request, "§ü§ §value§");
+    }
+
+    #[test]
+    fn status_patterns() {
+        assert!(matches_status("200, 4xx", 404));
+        assert!(matches_status("200", 200));
+        assert!(!matches_status("200,4xx", 500));
+        assert!(!matches_status("", 200));
     }
 }

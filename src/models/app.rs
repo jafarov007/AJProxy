@@ -52,86 +52,76 @@ pub struct TrafficAction {
     pub clear_history: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum AttackType {
-    #[default] Sniper, BatteringRam, Pitchfork, ClusterBomb,
-}
-
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PayloadSet {
     pub name: String,
     pub payloads_text: String,
 }
 
-#[derive(Clone, Debug)]
 pub struct BruteForceState {
     pub target_url: String,
-    pub method: String,
-    pub headers: String,
-    pub request_headers: String,
-    pub body_template: String,
-    pub payloads: String,
+    pub template: crate::net::Draft,
     pub payload_sets: Vec<PayloadSet>,
     pub active_set_index: usize,
-    pub show_payload_modal: bool,
-    pub new_set_name: String,
-    pub new_set_payloads: String,
-    pub attack_type: AttackType,
-    pub delay_sec_input: String,
-    pub concurrency_input: String,
-    pub running: bool,
-    pub is_running: bool,
+    /// The payload set used by each position.
+    pub position_set_indices: Vec<usize>,
+    pub attack_type: crate::intruder::AttackType,
+    pub url_encode: bool,
+    pub delay_seconds: f32,
+    pub parallel: usize,
+    pub attack: Option<crate::intruder::Attack>,
+    pub total: usize,
     pub results: Vec<BruteResult>,
-    pub progress: f32,
-    // Status Code & Search Filters
+    /// Bytes held by stored responses.
+    pub stored_bytes: usize,
+    pub selected: Option<usize>,
+    pub show_request: bool,
+    pub sort: SortColumn,
+    pub sort_ascending: bool,
     pub filter_status_code: String,
     pub ignore_status_code: String,
     pub search_filter: String,
-    // Position to Payload Set mapping
-    pub position_set_indices: Vec<usize>,
-    // Real-time async / batch queue state
-    pub pending_queue: Vec<(String, String)>,
-    pub last_batch_time: Option<std::time::Instant>,
 }
 
 impl Default for BruteForceState {
     fn default() -> Self {
         Self {
             target_url: String::new(),
-            method: "POST".to_string(),
-            headers: String::new(),
-            request_headers: String::new(),
-            body_template: "POST /scenario/1/api/v1/login HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/json\r\n\r\n{\n  \"email\": \"§user.a@example.com§\",\n  \"password\": \"§password123§\"\n}".to_string(),
-            payloads: String::new(),
+            template: crate::net::Draft {
+                text: "POST /login HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json\r\n\r\n{\n  \"email\": \"§user@example.com§\",\n  \"password\": \"§password§\"\n}".into(),
+                binary_body: None,
+            },
             payload_sets: Vec::new(),
             active_set_index: 0,
-            show_payload_modal: false,
-            new_set_name: String::new(),
-            new_set_payloads: String::new(),
-            attack_type: AttackType::Sniper,
-            delay_sec_input: "0.5".to_string(),
-            concurrency_input: "1".to_string(),
-            running: false,
-            is_running: false,
+            position_set_indices: Vec::new(),
+            attack_type: Default::default(),
+            url_encode: true,
+            delay_seconds: 0.0,
+            parallel: 5,
+            attack: None,
+            total: 0,
             results: Vec::new(),
-            progress: 0.0,
+            stored_bytes: 0,
+            selected: None,
+            show_request: false,
+            sort: SortColumn::Id,
+            sort_ascending: true,
             filter_status_code: String::new(),
             ignore_status_code: String::new(),
             search_filter: String::new(),
-            position_set_indices: Vec::new(),
-            pending_queue: Vec::new(),
-            last_batch_time: None,
         }
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct BruteResult {
     pub id: usize,
     pub payload: String,
+    /// Zero when no response arrived.
     pub status_code: u16,
     pub length: usize,
     pub duration_ms: u64,
+    pub request: crate::net::Draft,
+    pub response: Result<crate::net::Response, String>,
 }
 
 pub struct RepeaterTab {
