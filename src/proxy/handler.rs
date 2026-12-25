@@ -1,13 +1,11 @@
 //! Reads requests from a client, forwards them and records both sides.
 
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::filters::{
-    apply_header_injection_rules, apply_match_replace_rules, is_filtered_noise_request,
-};
+use super::filters::{apply_header_injection_rules, apply_match_replace_rules, is_noise_request};
 use super::store::*;
 use super::{landing, websocket};
 use crate::models::{origin_form, HttpEntry, Target};
@@ -15,7 +13,7 @@ use crate::net::body::{decode_content, write_chunk, BodyState, Framing};
 use crate::net::client::Exchange;
 use crate::net::connection::Stream;
 use crate::net::message::*;
-use crate::net::Client;
+use crate::net::{Client, Draft};
 
 const CLIENT_IDLE: Duration = Duration::from_secs(120);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -23,6 +21,9 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 /// Bytes of a response kept for display. All of it reaches the client.
 const MAX_CAPTURE: usize = 5 * 1024 * 1024;
+/// Larger responses are not held, since holding needs the whole body.
+const MAX_HELD: usize = 10 * 1024 * 1024;
+const DROPPED: &str = "Dropped in AJProxy Intercept.";
 
 /// Serves a client connection until it ends. `tunnel` is the server of a
 /// decrypted CONNECT tunnel; otherwise each request names its own.
@@ -114,19 +115,27 @@ fn forward(
     request: Request,
     started: Instant,
 ) -> io::Result<bool> {
-    let mut entry = new_entry(target, &request);
-    if is_intercept_enabled()
-        && !is_filtered_noise_request(&entry.url, &entry.path, &request.head)
-        && !hold(&entry, &request)
-    {
-        entry.error = "Dropped in Intercept".into();
-        record(entry, started);
-        reply(
-            client,
-            "502 Bad Gateway",
-            "Request dropped by AJProxy Interceptor.",
-        )?;
-        return Ok(false);
+    let mut target = target.clone();
+    let mut request = request;
+    let mut entry = new_entry(next_entry_id(), &target, &request);
+    let is_noise = is_noise_request(&entry.host, &entry.path, &request.head);
+    if holds_requests() && !is_noise {
+        match hold(&entry, None, Draft::new(&request.head, &request.body)) {
+            InterceptDecision::Forward(None) => {}
+            InterceptDecision::Forward(Some(draft)) => {
+                request = apply_edit(request, &draft);
+                if !request.target().starts_with('/') {
+                    target = Target::from_url(request.target()).unwrap_or(target);
+                }
+                entry = new_entry(entry.id, &target, &request);
+            }
+            InterceptDecision::Drop => {
+                entry.error = "Dropped in Intercept".into();
+                record(entry, started);
+                reply(client, "502 Bad Gateway", DROPPED)?;
+                return Ok(false);
+            }
+        }
     }
 
     let mut outgoing = request;
@@ -134,7 +143,7 @@ fn forward(
     remove_header(&mut outgoing.head, "Proxy-Connection");
     remove_header(&mut outgoing.head, "Proxy-Authorization");
 
-    let mut exchange = match upstream.start(target, &outgoing) {
+    let mut exchange = match upstream.start(&target, &outgoing) {
         Ok(exchange) => exchange,
         Err(error) => {
             entry.error = error.to_string();
@@ -150,7 +159,8 @@ fn forward(
     exchange.set_read_timeout(BODY_TIMEOUT);
 
     let keep_open = !header_has_token(&outgoing.head, "connection", "close");
-    let delivered = deliver(client.get_mut(), &mut exchange, &outgoing.head, &mut entry);
+    let may_hold = !is_noise;
+    let delivered = deliver(client, &mut exchange, &outgoing.head, &mut entry, may_hold);
     if let Err(error) = &delivered {
         entry.error = format!("The transfer stopped early: {error}");
     }
@@ -166,10 +176,11 @@ fn record(mut entry: HttpEntry, started: Instant) {
 /// Streams the response to the client while keeping a copy of its start.
 /// Returns whether the client can tell where the response ended.
 fn deliver(
-    client: &mut Stream,
+    client: &mut BufReader<Stream>,
     exchange: &mut Exchange,
     request_head: &str,
     entry: &mut HttpEntry,
+    may_hold: bool,
 ) -> io::Result<bool> {
     let mut head = exchange.head.clone();
     entry.status_code = status_of(&head);
@@ -189,18 +200,57 @@ fn deliver(
         remove_header(&mut head, "Transfer-Encoding");
         framing = Framing::UntilClose;
     }
+    // Bytes already read from the server because the response was held.
+    let mut buffered = Vec::new();
+    let is_stream = entry.content_type.starts_with("text/event-stream");
+    if may_hold && !is_stream && holds_responses() {
+        let complete = read_up_to(exchange, &mut buffered, MAX_HELD)?;
+        if complete && holds_responses() {
+            let body = decode_content(&head, &buffered).unwrap_or_else(|| buffered.clone());
+            match hold(entry, Some(entry.status_code), Draft::new(&head, &body)) {
+                InterceptDecision::Forward(None) => {}
+                InterceptDecision::Forward(Some(draft)) => {
+                    let edited = apply_edit(Request { head, body }, &draft);
+                    head = edited.head;
+                    buffered = edited.body;
+                    remove_header(&mut head, "Transfer-Encoding");
+                    remove_header(&mut head, "Content-Encoding");
+                    // HEAD, 204 and 304 answers have no body to measure.
+                    if framing != Framing::Length(0) || !buffered.is_empty() {
+                        set_header(&mut head, "Content-Length", &buffered.len().to_string());
+                    }
+                    framing = Framing::Length(buffered.len() as u64);
+                    entry.status_code = status_of(&head);
+                    entry.content_type = header(&head, "content-type")
+                        .unwrap_or_default()
+                        .to_string();
+                    entry.response_headers = head.clone();
+                }
+                InterceptDecision::Drop => {
+                    entry.error = "Response dropped in Intercept".into();
+                    reply(client, "502 Bad Gateway", DROPPED)?;
+                    return Ok(false);
+                }
+            }
+        }
+    }
     if framing == Framing::UntilClose {
         set_header(&mut head, "Connection", "close");
     }
 
+    let client = client.get_mut();
     let mut captured = Vec::new();
     let mut length = 0;
+    let mut buffered = io::Cursor::new(buffered);
     let mut transfer = || -> io::Result<()> {
         client.write_all(format!("{head}\r\n\r\n").as_bytes())?;
         client.flush()?;
         let mut buf = [0; 16 * 1024];
         loop {
-            let read = exchange.read(&mut buf)?;
+            let mut read = buffered.read(&mut buf)?;
+            if read == 0 {
+                read = exchange.read(&mut buf)?;
+            }
             if read == 0 {
                 break;
             }
@@ -227,11 +277,11 @@ fn deliver(
     Ok(framing != Framing::UntilClose && !header_has_token(&head, "connection", "close"))
 }
 
-pub fn new_entry(target: &Target, request: &Request) -> HttpEntry {
+pub fn new_entry(id: u32, target: &Target, request: &Request) -> HttpEntry {
     let sent = origin_form(&request.head);
     let path = sent.split_whitespace().nth(1).unwrap_or("/").to_string();
     HttpEntry {
-        id: next_entry_id(),
+        id,
         timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
         method: request.method().to_string(),
         host: target.host.clone(),
@@ -243,23 +293,51 @@ pub fn new_entry(target: &Target, request: &Request) -> HttpEntry {
     }
 }
 
-/// Waits for the user's decision. Returns false when the request is dropped.
-fn hold(entry: &HttpEntry, request: &Request) -> bool {
+/// Reads until the body ends or `limit` is reached. Returns whether it ended.
+fn read_up_to(exchange: &mut Exchange, out: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
+    let mut buf = [0; 16 * 1024];
+    while out.len() < limit {
+        match exchange.read(&mut buf)? {
+            0 => return Ok(true),
+            read => out.extend_from_slice(&buf[..read]),
+        }
+    }
+    Ok(false)
+}
+
+/// Takes over an edited message. The length follows a changed body, unless
+/// the user also set the length by hand.
+fn apply_edit(original: Request, draft: &Draft) -> Request {
+    let mut edited = draft.to_request();
+    let length = |head: &str| header(head, "content-length").map(str::to_string);
+    if edited.body != original.body && length(&edited.head) == length(&original.head) {
+        edited.fix_content_length();
+    }
+    edited
+}
+
+/// Queues a message in Intercept and waits for the user's decision.
+fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> InterceptDecision {
     let (sender, decision) = channel();
+    let id = next_hold_id();
     let pending = PendingIntercept {
-        id: entry.id,
+        id,
         method: entry.method.clone(),
         host: entry.host.clone(),
         path: entry.path.clone(),
         url: entry.url.clone(),
-        headers: request.head.clone(),
-        body: request.body.clone(),
+        response_status,
+        draft,
         responder: Arc::new(Mutex::new(Some(sender))),
     };
     if let Ok(mut queue) = PENDING_INTERCEPTS.lock() {
         queue.push(pending);
     }
-    matches!(decision.recv(), Ok(InterceptDecision::Forward))
+    // Intercept may have been turned off, and the queue emptied, meanwhile.
+    if !is_intercept_enabled() {
+        resolve_pending_intercept(id, InterceptDecision::Forward(None));
+    }
+    decision.recv().unwrap_or(InterceptDecision::Forward(None))
 }
 
 /// Answers the client directly and closes the connection.
@@ -358,6 +436,67 @@ mod tests {
             (0, "Failed".into())
         );
         assert!(!entry.error.is_empty());
+    }
+
+    #[test]
+    fn edited_messages_keep_a_matching_length() {
+        let original = || Request {
+            head: "POST / HTTP/1.1\r\nContent-Length: 2".into(),
+            body: b"ab".to_vec(),
+        };
+        let edit = |text: &str| {
+            let draft = Draft {
+                text: text.into(),
+                binary_body: None,
+            };
+            String::from_utf8(apply_edit(original(), &draft).to_bytes()).unwrap()
+        };
+        assert_eq!(
+            edit("POST /x HTTP/1.1\nContent-Length: 2\n\nabc"),
+            "POST /x HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"
+        );
+        let by_hand = "POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nabc";
+        assert_eq!(edit(by_hand), by_hand);
+    }
+
+    #[test]
+    fn requests_and_responses_can_be_held_and_edited() {
+        let (target, received) = serve_origin(vec![vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        ]]);
+        let mut client = client_pair(Some(target));
+        // Other tests share the switch, so only touch this test's messages.
+        let decide = |path: &str, change: fn(&mut String)| loop {
+            for item in get_pending_intercepts() {
+                if item.path == path {
+                    let mut draft = item.draft.clone();
+                    change(&mut draft.text);
+                    resolve_pending_intercept(item.id, InterceptDecision::Forward(Some(draft)));
+                    return;
+                }
+                if !item.path.starts_with("/held") {
+                    resolve_pending_intercept(item.id, InterceptDecision::Forward(None));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        set_intercept_scope(true, true);
+        set_intercept_enabled(true);
+        client
+            .write_all(b"GET /held HTTP/1.1\r\nHost: a\r\n\r\n")
+            .unwrap();
+        decide("/held", |text| *text = text.replace("/held", "/held2"));
+        decide("/held2", |text| *text = text.replace("hi", "hello"));
+        set_intercept_enabled(false);
+        for item in get_pending_intercepts() {
+            resolve_pending_intercept(item.id, InterceptDecision::Forward(None));
+        }
+        let answer = exchange(&mut client, b"", b"hello");
+        assert_eq!(answer, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        assert!(received
+            .recv()
+            .unwrap()
+            .starts_with(b"GET /held2 HTTP/1.1\r\n"));
     }
 
     #[test]
