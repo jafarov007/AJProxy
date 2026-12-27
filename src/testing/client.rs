@@ -1,0 +1,181 @@
+//! Clients that use the proxy: curl, and WebSockets as a browser opens them.
+
+use std::io::{self, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use openssl::ssl::{SslConnector, SslMethod};
+
+use super::{Site, Window};
+use crate::net::connection::{Stream, Wire};
+use crate::net::message::{header, read_head, status_of};
+use crate::proxy::cert::get_cert_path;
+use crate::proxy::websocket::protocol::{read_ws_frame, WsRawFrame};
+
+/// A port that no other scenario uses. Below the ones that systems give to
+/// outgoing connections.
+pub fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first: u16 = std::env::var("SCENARIO_PORTS")
+        .expect("scenarios need their own home folder, see src/testing/scenarios/mod.rs")
+        .parse()
+        .unwrap();
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Answer {
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+    /// What curl complained about, if it did.
+    pub error: String,
+}
+
+impl Answer {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.head, name)
+    }
+}
+
+pub fn curl(args: &[&str]) -> Answer {
+    let output = Command::new("curl")
+        .args(["-sS", "-i", "--suppress-connect-headers", "--max-time", "60", "--noproxy", ""])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("curl has to be installed");
+    parse(&output.stdout, String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+pub fn parse(mut raw: &[u8], error: String) -> Answer {
+    loop {
+        let Some(end) = memchr::memmem::find(raw, b"\r\n\r\n") else {
+            return Answer { status: 0, head: String::new(), body: raw.to_vec(), error };
+        };
+        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+        let status = status_of(&head);
+        raw = &raw[end + 4..];
+        if status / 100 != 1 || status == 101 {
+            return Answer { status, head, body: raw.to_vec(), error };
+        }
+    }
+}
+
+impl Window {
+    fn proxy_args(&self) -> [String; 4] {
+        let cert = get_cert_path().to_string_lossy().into_owned();
+        ["-x".into(), format!("http://127.0.0.1:{}", self.port()), "--cacert".into(), cert]
+    }
+
+    /// Sends a request through the proxy. The certificate of AJProxy has to
+    /// be right, as for a browser that trusts it.
+    pub fn curl(&self, args: &[&str]) -> Answer {
+        let own = self.proxy_args();
+        let all: Vec<&str> = own.iter().map(String::as_str).chain(args.iter().copied()).collect();
+        curl(&all)
+    }
+
+    /// Asks for pages and waits until the history has them.
+    #[track_caller]
+    pub fn visit(&mut self, urls: &[String]) {
+        let count = self.app.history.entries.len() + urls.len();
+        for url in urls {
+            self.curl(&[url]);
+        }
+        self.wait("the requests in the history", |w| w.app.history.entries.len() >= count);
+    }
+
+    /// The same in the background, for requests that will be held.
+    pub fn curl_later(&self, args: &[&str]) -> JoinHandle<Answer> {
+        let own = self.proxy_args();
+        let all: Vec<String> = own.into_iter().chain(args.iter().map(|a| a.to_string())).collect();
+        std::thread::spawn(move || curl(&all.iter().map(String::as_str).collect::<Vec<_>>()))
+    }
+
+    /// The newest request to a path.
+    #[track_caller]
+    pub fn entry(&self, path: &str) -> std::sync::Arc<crate::models::HttpEntry> {
+        let entries = &self.app.history.entries;
+        let found = entries.iter().rev().find(|e| e.path.starts_with(path));
+        found.unwrap_or_else(|| panic!("no request to {path} was captured")).clone()
+    }
+}
+
+/// A page that has a WebSocket open through the proxy.
+pub struct Socket {
+    stream: BufReader<Stream>,
+}
+
+impl Socket {
+    pub fn open(window: &Window, site: &Site, path: &str) -> Self {
+        let mut tcp = TcpStream::connect(("127.0.0.1", window.port())).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let host = site.host();
+        write!(tcp, "CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut reply = [0; 39];
+        tcp.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        let stream = match site.is_tls {
+            false => Stream::Plain(tcp),
+            true => {
+                let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
+                connector.set_ca_file(get_cert_path()).unwrap();
+                let stream = connector.build().connect("127.0.0.1", Wire::new(tcp)).unwrap();
+                Stream::Tls(Box::new(stream))
+            }
+        };
+        let mut stream = BufReader::new(stream);
+        let head = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+        );
+        stream.get_mut().write_all(head.as_bytes()).unwrap();
+        let head = read_head(&mut stream).unwrap().unwrap();
+        assert_eq!(status_of(&head), 101, "{head}");
+        assert_eq!(header(&head, "sec-websocket-accept"), Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        Self { stream }
+    }
+
+    pub fn send(&mut self, opcode: u8, payload: &[u8]) {
+        let frame = WsRawFrame {
+            fin: true,
+            reserved: 0,
+            opcode_u8: opcode,
+            mask_key: Some([9, 8, 7, 6]),
+            payload: payload.to_vec(),
+        };
+        self.stream.get_mut().write_all(&frame.to_bytes()).unwrap();
+        self.stream.get_mut().flush().unwrap();
+    }
+
+    pub fn say(&mut self, text: &str) {
+        self.send(1, text.as_bytes());
+    }
+
+    /// Opcode and payload of the next message.
+    pub fn receive(&mut self) -> io::Result<(u8, Vec<u8>)> {
+        let frame = read_ws_frame(&mut self.stream)?;
+        assert!(frame.mask_key.is_none(), "servers do not mask their messages");
+        Ok((frame.opcode_u8, frame.payload))
+    }
+
+    #[track_caller]
+    pub fn hears(&mut self, text: &str) {
+        let (_, payload) = self.receive().expect("the connection ended");
+        assert_eq!(String::from_utf8_lossy(&payload), text);
+    }
+}

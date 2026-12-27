@@ -31,6 +31,12 @@ fn push(ctx: &Context, text: String, is_error: bool) {
     ctx.data_mut(|d| d.insert_temp(Id::new("toast"), toast));
 }
 
+/// Pictures do not show what an earlier click said.
+#[cfg(test)]
+pub fn clear(ctx: &Context) {
+    ctx.data_mut(|d| d.remove::<Toast>(Id::new("toast")));
+}
+
 pub fn copy(ui: &Ui, text: String, what: &str) {
     ui.output_mut(|o| o.copied_text = text);
     toast(ui.ctx(), format!("{what} copied"));

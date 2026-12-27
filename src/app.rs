@@ -54,7 +54,7 @@ pub struct AJProxyApp {
     /// The setting that was last put into effect.
     kept_traffic: Option<bool>,
     is_saving_traffic: bool,
-    system_is_dark: bool,
+    pub system_is_dark: bool,
 }
 
 impl AJProxyApp {
@@ -289,18 +289,22 @@ impl AJProxyApp {
 
 impl App for AJProxyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Err(error) = self.save() {
-            eprintln!("[AJProxy] Could not save the settings: {error}");
-        }
-        store::stop_archives(false);
+        self.close();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let system = frame.info().system_theme;
+        self.system_is_dark = system == Some(eframe::Theme::Dark);
+        self.update_window(ctx);
+    }
+}
+
+impl AJProxyApp {
+    /// Everything that happens in a frame.
+    pub fn update_window(&mut self, ctx: &egui::Context) {
         // Other threads wake the UI. This only catches what has no event, such
         // as a listener that stopped.
         ctx.request_repaint_after(Duration::from_secs(1));
-        let system = frame.info().system_theme;
-        self.system_is_dark = system == Some(eframe::Theme::Dark);
         self.follow_keep_traffic(ctx);
         if self.saved_at.elapsed() > Duration::from_secs(2) {
             if let Err(error) = self.save() {
@@ -309,9 +313,15 @@ impl App for AJProxyApp {
         }
         self.show(ctx);
     }
-}
 
-impl AJProxyApp {
+    /// Saves everything before the program ends.
+    pub fn close(&mut self) {
+        if let Err(error) = self.save() {
+            eprintln!("[AJProxy] Could not save the settings: {error}");
+        }
+        store::stop_archives(false);
+    }
+
     /// Draws the window.
     pub fn show(&mut self, ctx: &egui::Context) {
         crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);

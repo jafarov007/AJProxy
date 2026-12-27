@@ -1,6 +1,6 @@
 use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
-use super::kit::*;
+use super::{dialog, kit::*};
 use crate::models::*;
 use crate::proxy::listener::{self, State};
 use crate::proxy::{cert, cert_installer, filters};
@@ -373,7 +373,8 @@ fn rounded_size(bytes: u64) -> String {
 
 /// Size of the files with traffic, looked up every few seconds.
 fn saved_size(ui: &Ui) -> u64 {
-    if cfg!(test) {
+    #[cfg(test)]
+    if crate::testing::draws_pages() {
         return 24 << 20;
     }
     let id = egui::Id::new("saved_size");
@@ -470,10 +471,12 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
     if let Some(authority) = authority {
         let small = font(W::Regular, 12.0);
         cell(ui, place(0.0, 22.0), Align::Min, "SHA-256 fingerprint", small.clone(), p.t2);
-        #[cfg(not(test))]
         let print = authority.fingerprint().unwrap_or_default().replace(':', "");
         #[cfg(test)]
-        let print = "4FA17C0E93D822B65D1FE078C439AA068B52F71D609E33CB1485DA47FE2A916C";
+        let print = match crate::testing::draws_pages() {
+            true => "4FA17C0E93D822B65D1FE078C439AA068B52F71D609E33CB1485DA47FE2A916C".into(),
+            false => print,
+        };
         let mut end = left;
         for i in 0..print.len() / 8 {
             let at = place((i % 4) as f32 * 76.5, 47.7 + (i / 4) as f32 * 23.5);
@@ -506,10 +509,7 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
     let mut distrust = false;
     flow(ui, line, 9.0, |ui| {
         if ui.add(btn("Export").icon(icon::DOWNLOAD_SIMPLE)).clicked() {
-            let dialog = rfd::FileDialog::new()
-                .set_file_name("ajproxy_ca.crt")
-                .add_filter("Certificate", &["crt", "pem"]);
-            if let Some(path) = dialog.save_file() {
+            if let Some(path) = dialog::save("ajproxy_ca.crt", ("Certificate", &["crt", "pem"])) {
                 finish(cert::export(&path), "Certificate exported");
             }
         }
@@ -518,10 +518,9 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
             .on_hover_text("Select a CA certificate together with its private key")
             .clicked()
         {
-            let dialog = rfd::FileDialog::new()
-                .set_title("Select the certificate and its private key")
-                .add_filter("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
-            if let Some(paths) = dialog.pick_files() {
+            let title = "Select the certificate and its private key";
+            let kind: dialog::Kind = ("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
+            if let Some(paths) = dialog::open_several(title, kind) {
                 finish(cert::import(&paths), "Certificate imported. Clients have to trust it.");
             }
         }

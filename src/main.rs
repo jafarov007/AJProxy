@@ -13,6 +13,8 @@ mod proxy;
 mod repeater;
 mod storage;
 mod targets;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod ui;
 

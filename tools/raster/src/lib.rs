@@ -143,6 +143,50 @@ impl Image {
         }
     }
 
+    /// Reads what [`Image::save`] wrote.
+    pub fn open(path: &Path) -> Option<Self> {
+        let image = image::open(path).ok()?.into_rgb8();
+        let size = [image.width() as usize, image.height() as usize];
+        let pixels = image.pixels().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect();
+        Some(Self { size, pixels })
+    }
+
+    /// The mean colors of squares of `side` pixels. Small enough to keep, and
+    /// still different if a word changes or a line moves.
+    pub fn shrink(&self, side: usize) -> Self {
+        let size = self.size.map(|length| length.div_ceil(side));
+        let mut pixels = Vec::with_capacity(size[0] * size[1]);
+        for top in (0..self.size[1]).step_by(side) {
+            for left in (0..self.size[0]).step_by(side) {
+                let (right, bottom) = ((left + side).min(self.size[0]), (top + side).min(self.size[1]));
+                let mut sum = [0; 3];
+                for y in top..bottom {
+                    for pixel in &self.pixels[y * self.size[0] + left..y * self.size[0] + right] {
+                        [pixel.r(), pixel.g(), pixel.b()]
+                            .iter()
+                            .zip(&mut sum)
+                            .for_each(|(part, sum)| *sum += usize::from(*part));
+                    }
+                }
+                let count = (right - left) * (bottom - top);
+                let [r, g, b] = sum.map(|sum| ((sum + count / 2) / count) as u8);
+                pixels.push(Color32::from_rgb(r, g, b));
+            }
+        }
+        Self { size, pixels }
+    }
+
+    /// Where two images differ by more than `tolerance`, as `[x, y]`.
+    /// `None` if they have different sizes.
+    pub fn differences(&self, other: &Self, tolerance: u8) -> Option<Vec<[usize; 2]>> {
+        (self.size == other.size).then_some(())?;
+        let is_far = |(a, b): (&Color32, &Color32)| {
+            a.to_array().iter().zip(b.to_array()).any(|(a, b)| a.abs_diff(b) > tolerance)
+        };
+        let pairs = self.pixels.iter().zip(&other.pixels).enumerate();
+        Some(pairs.filter(|(_, pair)| is_far(*pair)).map(|(i, _)| [i % self.size[0], i / self.size[0]]).collect())
+    }
+
     pub fn save(&self, path: &Path) {
         let bytes = self.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]);
         image::RgbImage::from_raw(self.size[0] as u32, self.size[1] as u32, bytes.collect())

@@ -53,7 +53,7 @@ pub fn shortcut_tabs() -> impl Iterator<Item = Tab> {
     PAGES.iter().map(|item| item.tab)
 }
 
-fn title(tab: Tab) -> &'static str {
+pub fn title(tab: Tab) -> &'static str {
     if tab == Tab::Traffic {
         return "HTTP history";
     }

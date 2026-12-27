@@ -38,13 +38,9 @@ pub enum State {
     Failed(String),
 }
 
-/// Lets the screenshot tests show listeners that do not exist.
-#[cfg(test)]
-pub static PRETEND: AtomicBool = AtomicBool::new(false);
-
 pub fn state(config: &ProxyListenerConfig) -> State {
     #[cfg(test)]
-    if PRETEND.load(Ordering::Relaxed) {
+    if crate::testing::draws_pages() {
         return if config.enabled { State::Running } else { State::Off };
     }
     let Ok(listeners) = LISTENERS.lock() else {

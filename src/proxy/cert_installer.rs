@@ -84,7 +84,9 @@ pub fn stores() -> Option<Vec<Store>> {
     let is_old = known
         .checked_at
         .map_or(true, |at| at.elapsed() > Duration::from_secs(20));
-    if is_old && !known.is_checking && !cfg!(test) {
+    #[cfg(test)]
+    let is_old = is_old && !crate::testing::draws_pages();
+    if is_old && !known.is_checking {
         known.is_checking = true;
         let changes = known.changes;
         std::thread::spawn(move || {

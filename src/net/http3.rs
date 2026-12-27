@@ -201,14 +201,14 @@ impl StreamBody for Body {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::net::Client;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     /// Echoes the body after its request head, and sends trailers.
-    fn origin() -> Target {
+    pub fn origin() -> Target {
         use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::X509};
         let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
         let mut cert = X509::builder().unwrap();
