@@ -5,7 +5,7 @@ use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection,
 use crate::net::Draft;
 use crate::storage::Archive;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -222,12 +222,13 @@ struct Archives {
 }
 
 /// Loads the traffic of earlier sessions and saves new traffic from now on.
-pub fn start_archives(dir: &Path) -> io::Result<()> {
+/// Returns where the files were kept that could not be read completely.
+pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut archives = ARCHIVES
         .lock()
         .map_err(|_| io::Error::other("not available"))?;
-    let (traffic, entries) = Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
-    let (sockets, records) = Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
+    let (traffic, entries, kept_traffic) = Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
+    let (sockets, records, kept_sockets) = Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
 
     if let Ok(mut log) = TRAFFIC.lock() {
         let current = log.entries();
@@ -284,7 +285,7 @@ pub fn start_archives(dir: &Path) -> io::Result<()> {
         traffic: Some(traffic),
         sockets: Some(sockets),
     };
-    Ok(())
+    Ok(kept_traffic.into_iter().chain(kept_sockets).collect())
 }
 
 /// Writes what is left and closes the files.

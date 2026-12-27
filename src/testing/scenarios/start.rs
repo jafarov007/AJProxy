@@ -1,7 +1,7 @@
 //! Starting, leaving and coming back, and the pages around the tools.
 
 use egui::Key;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::process;
@@ -84,6 +84,43 @@ fn part_work_and_leave() {
     let mut window = Window::open();
     work(&mut window);
     window.app.close();
+    if let Some(folder) = std::env::var_os("KEEP_FILES").map(PathBuf::from) {
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in KEPT {
+            std::fs::copy(crate::storage::dir().join(name), folder.join(name)).unwrap();
+        }
+    }
+}
+
+const KEPT: [&str; 4] = ["http_history.dat", "websocket_history.dat", "workspace.json", "settings.json"];
+
+/// `src/testing/kept` holds the files that every version with another format
+/// left behind after `work`. For a new one, run this scenario once with
+/// `KEEP_FILES` set to a new folder there.
+#[test]
+#[ignore = "a scenario"]
+fn files_of_earlier_versions_are_read() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testing/kept");
+    let versions: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(!versions.is_empty());
+    for version in versions {
+        let dir = crate::storage::dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in KEPT {
+            std::fs::copy(version.join(name), dir.join(name)).unwrap();
+        }
+        // The port is the one of the test that wrote the files.
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        let port: u16 = std::env::var("SCENARIO_PORTS").unwrap().parse().unwrap();
+        settings["listeners"][0]["bind_port"] = port.into();
+        std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+        run_part("part_come_back");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        let is_unreadable = |name: &std::ffi::OsString| name.to_string_lossy().contains("unreadable");
+        assert!(!left.iter().any(is_unreadable), "{version:?}: {left:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
@@ -148,9 +185,13 @@ fn damaged_files_are_put_aside() {
     std::fs::write(dir.join("http_history.dat"), [7; 5000]).unwrap();
     std::fs::write(dir.join("websocket_history.dat"), b"AJPROXY1\x05\0\0\0half").unwrap();
     let mut window = Window::open();
-    window.must_see(&["The open tabs could not be read"]);
+    window.must_see(&["The open tabs could not be read", "Some saved traffic is damaged"]);
+    // Confirmations come and go, the problems stay to be read.
+    window.go("Repeater");
+    window.click(crate::ui::kit::icon::COPY);
+    window.must_see(&["copied", "The open tabs could not be read", "Some saved traffic is damaged"]);
     assert_eq!(std::fs::read_to_string(dir.join("workspace.broken.json")).unwrap(), "{ broken");
-    assert_eq!(std::fs::read(dir.join("http_history.old")).unwrap(), [7; 5000]);
+    assert_eq!(std::fs::read(dir.join("http_history.unreadable-1.dat")).unwrap(), [7; 5000]);
     let site = Site::http();
     window.visit(&[site.url("/works")]);
 }

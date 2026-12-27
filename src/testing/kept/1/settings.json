@@ -1,0 +1,41 @@
+{
+  "intercept_requests": true,
+  "intercept_responses": false,
+  "passthrough_hosts": "*.google.com, *.gstatic.com",
+  "listeners": [
+    {
+      "enabled": true,
+      "bind_address": "127.0.0.1",
+      "bind_port": 20000,
+      "protocol": "Auto",
+      "tls_mitm": true
+    }
+  ],
+  "filter_scripts_styles_fonts": true,
+  "filter_images_media": true,
+  "filter_noisy_domains": true,
+  "match_rules": [
+    {
+      "enabled": true,
+      "match_type": "Header",
+      "pattern": "curl/",
+      "action": "kept-rule/"
+    }
+  ],
+  "header_injection_rules": [
+    {
+      "enabled": true,
+      "scope": "*",
+      "header_name": "X-Kept",
+      "header_value": "kept-value"
+    }
+  ],
+  "ws_scope_hosts": [],
+  "enabled_extensions": [
+    "no-cache"
+  ],
+  "keep_traffic": true,
+  "sidebar_collapsed": false,
+  "appearance": "Light",
+  "out_of_scope": []
+}

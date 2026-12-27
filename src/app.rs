@@ -11,7 +11,7 @@ use crate::proxy::filters::noise_kind;
 use crate::proxy::store::{self, NoiseFilterFlags};
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
-use crate::ui::toast::{show_toast, toast_error};
+use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
     bruteforce, comparer, dashboard, decoder, extensions, intercept, kit, repeater, settings,
     shell, sitemap, traffic, websocket,
@@ -152,7 +152,13 @@ impl AJProxyApp {
         if self.settings.keep_traffic {
             // Fails in a second window, which then only shows its own traffic.
             match store::start_archives(&storage::dir()) {
-                Ok(()) => self.is_saving_traffic = true,
+                Ok(unreadable) => {
+                    self.is_saving_traffic = true;
+                    for file in unreadable {
+                        let file = file.display();
+                        toast_error(ctx, format!("Some saved traffic is damaged. The original was kept as {file}"));
+                    }
+                }
                 Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
             }
         } else if self.is_saving_traffic {
@@ -340,7 +346,7 @@ impl AJProxyApp {
         CentralPanel::default()
             .frame(Frame::none().fill(pal().bg))
             .show(ctx, |ui| self.window(ui));
-        show_toast(ctx);
+        show_toasts(ctx);
     }
 
     fn window(&mut self, ui: &mut egui::Ui) {

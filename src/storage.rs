@@ -130,27 +130,31 @@ pub struct Archive<T> {
 }
 
 impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
-    /// Opens or creates the file and returns what it contains. Fails when
-    /// another AJProxy uses it.
-    pub fn open(path: PathBuf) -> io::Result<(Self, Vec<T>)> {
+    /// Opens or creates the file. Returns what it contains, and where the
+    /// original was kept if not all of it could be read. Fails when another
+    /// AJProxy uses it.
+    pub fn open(path: PathBuf) -> io::Result<(Self, Vec<T>, Option<PathBuf>)> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
         let mut file =
             private(OpenOptions::new().read(true).write(true).create(true)).open(&path)?;
         lock(&file)?;
-        let (records, end) = read_records(&file)?;
-        if end == 0 {
-            // New, or written by another version.
-            if file.metadata()?.len() > 0 {
-                fs::copy(&path, path.with_extension("old"))?;
-            }
+        let content = read_records(&file)?;
+        let mut kept = None;
+        if content.is_damaged {
+            let aside = free_name(&path);
+            fs::copy(&path, &aside)?;
+            kept = Some(aside);
+            // Written beside the old file, so that a crash cannot harm both.
+            file = rewrite(&path, &content.records)?;
+        } else if content.end == 0 {
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
             file.write_all(MAGIC)?;
         } else {
-            file.set_len(end)?;
-            file.seek(SeekFrom::Start(end))?;
+            file.set_len(content.end)?;
+            file.seek(SeekFrom::Start(content.end))?;
         }
 
         let (jobs, queue) = channel();
@@ -183,7 +187,8 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
                 jobs: Some(jobs),
                 writer: Some(writer),
             },
-            records,
+            content.records,
+            kept,
         ))
     }
 
@@ -242,32 +247,99 @@ fn write_record(out: &mut impl Write, record: &impl Serialize) -> io::Result<()>
     out.write_all(&packed)
 }
 
-/// Returns the records and where the last complete one ends, zero if this is
-/// not a file of this version.
-fn read_records<T: DeserializeOwned>(file: &File) -> io::Result<(Vec<T>, u64)> {
+struct Content<T> {
+    records: Vec<T>,
+    /// Where the last complete record ends, zero if nothing is there.
+    end: u64,
+    /// Whether something is there that cannot be read. The last record does
+    /// not count, a crash may have cut it off.
+    is_damaged: bool,
+}
+
+fn read_records<T: DeserializeOwned>(file: &File) -> io::Result<Content<T>> {
     let mut input = BufReader::new(file);
-    let mut magic = [0; MAGIC.len()];
-    if input.read_exact(&mut magic).is_err() || magic != *MAGIC {
-        return Ok((Vec::new(), 0));
+    let mut content = Content {
+        records: Vec::new(),
+        end: 0,
+        is_damaged: false,
+    };
+    let mut magic = Vec::new();
+    input.by_ref().take(MAGIC.len() as u64).read_to_end(&mut magic)?;
+    if magic != MAGIC {
+        // New, cut off right at the start, or written by another version.
+        content.is_damaged = !MAGIC.starts_with(&magic);
+        return Ok(content);
     }
-    let mut records = Vec::new();
-    let mut end = MAGIC.len() as u64;
+    content.end = MAGIC.len() as u64;
     let mut size = [0; 4];
     while input.read_exact(&mut size).is_ok() {
         let size = u32::from_le_bytes(size);
         let mut packed = Vec::new();
-        input.by_ref().take(size.into()).read_to_end(&mut packed)?;
-        if size > MAX_RECORD || packed.len() < size as usize {
-            break;
+        if size <= MAX_RECORD {
+            input.by_ref().take(size.into()).read_to_end(&mut packed)?;
         }
-        let record = zstd::decode_all(&packed[..])
-            .ok()
-            .and_then(|plain| postcard::from_bytes(&plain).ok());
-        let Some(record) = record else { break };
-        records.push(record);
-        end += 4 + u64::from(size);
+        if let Some(record) = unpack(&packed).filter(|_| packed.len() == size as usize) {
+            content.records.push(record);
+            content.end += 4 + u64::from(size);
+            continue;
+        }
+        // Look for the next record that can be read.
+        input.seek(SeekFrom::Start(content.end))?;
+        let mut rest = Vec::new();
+        input.read_to_end(&mut rest)?;
+        let Some(skipped) = find_record::<T>(&rest) else {
+            // A record that is complete but unreadable was not cut off.
+            content.is_damaged |= size <= MAX_RECORD && packed.len() == size as usize;
+            break;
+        };
+        content.is_damaged = true;
+        content.end += skipped as u64;
+        input.seek(SeekFrom::Start(content.end))?;
     }
-    Ok((records, end))
+    Ok(content)
+}
+
+fn unpack<T: DeserializeOwned>(packed: &[u8]) -> Option<T> {
+    let plain = zstd::decode_all(packed).ok()?;
+    postcard::from_bytes(&plain).ok()
+}
+
+/// Where the first readable record after the start of `data` begins.
+fn find_record<T: DeserializeOwned>(data: &[u8]) -> Option<usize> {
+    // Every packed record starts like this.
+    const ZSTD: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+    memchr::memmem::find_iter(data, &ZSTD)
+        .filter_map(|at| at.checked_sub(4))
+        .filter(|start| *start > 0)
+        .find_map(|start| {
+            let size = u32::from_le_bytes(data[start..start + 4].try_into().ok()?) as usize;
+            let packed = data.get(start + 4..start + 4 + size)?;
+            unpack::<T>(packed).map(|_| start)
+        })
+}
+
+/// Replaces the file by one with only these records.
+fn rewrite(path: &Path, records: &[impl Serialize]) -> io::Result<File> {
+    let temporary = path.with_extension("new");
+    let _ = fs::remove_file(&temporary);
+    let file = private(OpenOptions::new().read(true).write(true).create_new(true)).open(&temporary)?;
+    lock(&file)?;
+    let mut out = BufWriter::new(&file);
+    out.write_all(MAGIC)?;
+    records.iter().try_for_each(|record| write_record(&mut out, record))?;
+    out.flush()?;
+    drop(out);
+    file.sync_all()?;
+    fs::rename(&temporary, path)?;
+    Ok(file)
+}
+
+/// A name beside the file that is not taken yet.
+fn free_name(path: &Path) -> PathBuf {
+    (1..)
+        .map(|number| path.with_extension(format!("unreadable-{number}.dat")))
+        .find(|name| !name.exists())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -291,7 +363,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let (archive, records) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+        let (archive, records, _) = Archive::<HttpEntry>::open(path.clone()).unwrap();
         assert!(records.is_empty());
         assert!(
             Archive::<HttpEntry>::open(path.clone()).is_err(),
@@ -307,15 +379,81 @@ mod tests {
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(&[200, 0, 0, 0, 1, 2]).unwrap();
         drop(file);
-        let (archive, records) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+        let (archive, records, _) = Archive::<HttpEntry>::open(path.clone()).unwrap();
         archive.append(entry(4));
         drop(archive);
         assert_eq!(records.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(records[0].response_body, [0, 255, 2]);
-        let (archive, records) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+        let (archive, records, _) = Archive::<HttpEntry>::open(path.clone()).unwrap();
         assert_eq!(records.len(), 3);
         archive.delete();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn one_damaged_record_does_not_take_the_others_along() {
+        let entry = |id: u32| HttpEntry {
+            id,
+            // Not to be compressed, so that the size fills all places.
+            request_body: (0..300 * id).map(|n| (n * n * 7 / 5 + n * id) as u8).collect(),
+            ..Default::default()
+        };
+        let path = temporary("damaged.dat");
+        let ids = |records: &[HttpEntry]| records.iter().map(|e| e.id).collect::<Vec<_>>();
+        let start_of = |number: usize, data: &[u8]| {
+            (1..number).fold(MAGIC.len(), |at, _| {
+                at + 4 + u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize
+            })
+        };
+        for (offset, what) in [(30, "the content"), (0, "the size"), (3, "the size, now huge"), (4, "the start")] {
+            let _ = fs::remove_file(&path);
+            drop(rewrite(&path, &[entry(1), entry(2), entry(3), entry(4)]).unwrap());
+            let mut data = fs::read(&path).unwrap();
+            let at = start_of(2, &data) + offset;
+            data[at] ^= 0xFF;
+            fs::write(&path, &data).unwrap();
+
+            let (archive, records, kept) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+            assert_eq!(ids(&records), [1, 3, 4], "{what}");
+            archive.append(Arc::new(entry(5)));
+            drop(archive);
+            let kept = kept.unwrap();
+            assert_eq!(fs::read(&kept).unwrap(), data, "the original is not there");
+            fs::remove_file(kept).unwrap();
+            let (archive, records, kept) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+            assert_eq!((ids(&records), kept), (vec![1, 3, 4, 5], None), "{what}");
+            archive.delete();
+        }
+        // The last one is damaged as well, but not cut off.
+        drop(rewrite(&path, &[entry(1), entry(2)]).unwrap());
+        let mut data = fs::read(&path).unwrap();
+        let at = start_of(2, &data) + 30;
+        data[at] ^= 0xFF;
+        fs::write(&path, &data).unwrap();
+        let (archive, records, kept) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+        assert_eq!(ids(&records), [1]);
+        fs::remove_file(kept.unwrap()).unwrap();
+        archive.delete();
+    }
+
+    #[test]
+    fn files_of_other_versions_are_kept() {
+        let path = temporary("other.dat");
+        for content in ["AJPROXY9 something new", "AJPROXY8 something else"] {
+            fs::write(&path, content).unwrap();
+            let (archive, records, kept) = Archive::<HttpEntry>::open(path.clone()).unwrap();
+            assert!(records.is_empty());
+            archive.delete();
+            assert_eq!(fs::read_to_string(kept.unwrap()).unwrap(), content);
+        }
+        for number in 1..=2 {
+            fs::remove_file(path.with_extension(format!("unreadable-{number}.dat"))).unwrap();
+        }
+        // The computer went down right after creating the file.
+        fs::write(&path, "AJP").unwrap();
+        let (archive, _, kept) = Archive::<HttpEntry>::open(path).unwrap();
+        assert_eq!(kept, None);
+        archive.delete();
     }
 
     #[cfg(unix)]
