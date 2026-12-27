@@ -2,7 +2,8 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::task::{Context, Waker};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use h2::server::SendResponse;
@@ -13,12 +14,15 @@ use crate::models::Target;
 use crate::net::body::Framing;
 use crate::net::connection::Stream;
 use crate::net::convert;
-use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody};
-use crate::net::message::Request;
+use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody, Upload};
+use crate::net::message::{header, Request};
 use crate::net::Client;
 
 const IDLE: Duration = Duration::from_secs(300);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Silence after which a request without a length counts as open.
+const PAUSE: Duration = Duration::from_secs(1);
+const CALL_PAUSE: Duration = Duration::from_millis(100);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Serves a connection until it ends, every request on its own thread.
@@ -67,23 +71,47 @@ fn serve_request(
     upstream: &Client,
 ) -> io::Result<()> {
     let (parts, body) = request.into_parts();
-    let mut body = Body::new(body);
-    let mut request = Request {
-        head: convert::request_head("HTTP/2", &parts),
-        body: Vec::new(),
-    };
-    let mut buf = [0; 16 * 1024];
-    loop {
-        match body.read(&mut buf, UPLOAD_TIMEOUT)? {
-            0 => break,
-            read => request.body.extend_from_slice(&buf[..read]),
-        }
-    }
+    let head = convert::request_head("HTTP/2", &parts);
+    let (body, upload) = receive(&head, Body::new(body))?;
     let mut client = Http2 {
         response,
         stream: None,
     };
-    handler::forward(&mut client, upstream, target, request).map(drop)
+    let request = Request { head, body };
+    handler::forward(&mut client, upstream, target, request, upload).map(drop)
+}
+
+/// Reads the body. If the client stops in the middle without saying how much
+/// will come, it may wait for an answer first. Then the rest is returned as
+/// well, to be passed on as it comes.
+fn receive(head: &str, mut body: Body) -> io::Result<(Vec<u8>, Option<Upload>)> {
+    let is_call = handler::is_call(head);
+    let patience = match header(head, "content-length") {
+        Some(_) => UPLOAD_TIMEOUT,
+        None if is_call => CALL_PAUSE,
+        None => PAUSE,
+    };
+    let started = Instant::now();
+    let mut data = Vec::new();
+    let mut buf = [0; 16 * 1024];
+    loop {
+        match body.read(&mut buf, patience) {
+            Ok(0) => return Ok((data, None)),
+            Ok(read) => data.extend_from_slice(&buf[..read]),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut && patience < UPLOAD_TIMEOUT => {
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+        // Some never stop sending, and expect answers all the same.
+        if is_call && patience < UPLOAD_TIMEOUT && started.elapsed() > 4 * CALL_PAUSE {
+            break;
+        }
+    }
+    let (unread, rest) = body.into_rest();
+    data.extend_from_slice(&unread);
+    let limit = handler::MAX_CAPTURE.saturating_sub(data.len());
+    Ok((data, Some(Upload::new(rest, limit))))
 }
 
 struct Http2 {
@@ -117,6 +145,16 @@ impl ClientSide for Http2 {
             None => stream.send_data(Bytes::new(), true),
         }
         .map_err(to_io)
+    }
+
+    fn has_left(&mut self) -> bool {
+        // Only asked between two steps, when no other waker is needed.
+        let mut context = Context::from_waker(Waker::noop());
+        match &mut self.stream {
+            Some(stream) => stream.poll_reset(&mut context),
+            None => self.response.poll_reset(&mut context),
+        }
+        .is_ready()
     }
 }
 
@@ -228,6 +266,208 @@ mod tests {
             (207, "HTTP/2")
         );
         assert!(entry.response_headers.ends_with("\r\ngrpc-status: 0"));
+    }
+
+    /// Answers every part at once, and says when a client has left.
+    fn talker() -> (Target, std::sync::mpsc::Receiver<&'static str>) {
+        let (listener, target) = listen();
+        let (left, has_left) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let stream = AsyncStream::new(Stream::Plain(listener.accept().unwrap().0)).unwrap();
+            let left = left.clone();
+            http2::runtime().spawn(async move {
+                let mut connection = h2::server::handshake(stream).await.unwrap();
+                while let Some(Ok((request, mut response))) = connection.accept().await {
+                    let left = left.clone();
+                    tokio::spawn(async move {
+                        let path = request.uri().path().to_string();
+                        let mut body = request.into_body();
+                        let first = body.data().await.unwrap().unwrap();
+                        body.flow_control().release_capacity(first.len()).unwrap();
+                        if path == "/silent" {
+                            // The end of the body or the client itself.
+                            let is_over = loop {
+                                match body.data().await {
+                                    Some(Ok(part)) if part.is_empty() => {}
+                                    next => break next.is_none(),
+                                }
+                            };
+                            let gone = std::future::poll_fn(|cx| response.poll_reset(cx)).await;
+                            let reason = gone.map(|reason| reason == h2::Reason::CANCEL);
+                            assert!(reason.unwrap_or(true));
+                            let _ = left.send(if is_over { "waiting" } else { "sending" });
+                            return;
+                        }
+                        // The head comes with the first answer, as in gRPC.
+                        let head = "HTTP/2 200\r\ncontent-type: application/grpc";
+                        let head = convert::to_response(head).unwrap();
+                        let mut stream = response.send_response(head, false).unwrap();
+                        stream.send_data(first, false).unwrap();
+                        while let Some(part) = body.data().await {
+                            if path == "/enough" {
+                                break;
+                            }
+                            let part = part.unwrap();
+                            body.flow_control().release_capacity(part.len()).unwrap();
+                            http2::send_all(&mut stream, part).await.unwrap();
+                        }
+                        let mut trailers = http::HeaderMap::new();
+                        trailers.insert("grpc-status", "0".parse().unwrap());
+                        stream.send_trailers(trailers).unwrap();
+                    });
+                }
+            });
+        });
+        (target, has_left)
+    }
+
+    type Call = (h2::client::ResponseFuture, SendStream<Bytes>);
+
+    /// A client of a proxy in front of the server.
+    fn caller(origin: &Target) -> h2::client::SendRequest<Bytes> {
+        let (listener, proxy) = listen();
+        let served = origin.clone();
+        std::thread::spawn(move || {
+            let client = Stream::Plain(listener.accept().unwrap().0);
+            let _ = serve(client, served, Client::new(TIMEOUT));
+        });
+        let stream = connect(&proxy, TIMEOUT, Offer::Http2).unwrap().into_inner();
+        let stream = AsyncStream::new(stream).unwrap();
+        http2::wait(TIMEOUT, async {
+            let (sender, connection) = h2::client::handshake(stream).await?;
+            tokio::spawn(connection);
+            Ok(sender)
+        })
+        .unwrap()
+    }
+
+    fn call(caller: &h2::client::SendRequest<Bytes>, path: &str, kind: &str) -> Call {
+        let request = http::Request::post(format!("http://a.test{path}"))
+            .header("content-type", kind)
+            .body(())
+            .unwrap();
+        let caller = caller.clone();
+        http2::wait(TIMEOUT, async {
+            caller.ready().await?.send_request(request, false)
+        })
+        .unwrap()
+    }
+
+    fn captured(path: &str) -> std::sync::Arc<crate::models::HttpEntry> {
+        let started = Instant::now();
+        loop {
+            let mut history = Default::default();
+            super::super::history::update_captured_entries(&mut history);
+            if let Some(entry) = history.entries.iter().find(|e| e.path == path) {
+                return entry.clone();
+            }
+            assert!(started.elapsed() < TIMEOUT, "{path} is not there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn both_sides_can_talk_at_the_same_time() {
+        let (origin, _) = talker();
+        let caller = caller(&origin);
+        // The second one says nothing about its body, so it takes longer.
+        for (path, kind) in [
+            ("/talk", "application/grpc+proto"),
+            ("/other", "text/plain"),
+        ] {
+            let (response, mut sending) = call(&caller, path, kind);
+            sending.send_data("one,".into(), false).unwrap();
+            let response = http2::wait(TIMEOUT, response).unwrap();
+            assert_eq!(response.status(), 200);
+            let mut body = Body::new(response.into_body());
+            let mut buf = [0; 100];
+            let mut hear = |expected: &str| {
+                let read = body.read(&mut buf, TIMEOUT).unwrap();
+                assert_eq!(std::str::from_utf8(&buf[..read]).unwrap(), expected);
+            };
+            hear("one,");
+            for word in ["two,", "three"] {
+                sending.send_data(word.into(), false).unwrap();
+                hear(word);
+            }
+            sending.send_data(Bytes::new(), true).unwrap();
+            hear("");
+            let trailers = body.trailers(TIMEOUT).unwrap().unwrap();
+            assert_eq!(trailers["grpc-status"], "0");
+            let entry = captured(path);
+            assert_eq!(entry.request_body, b"one,two,three");
+            assert_eq!(entry.response_body, b"one,two,three");
+            assert!(entry.response_headers.ends_with("\r\ngrpc-status: 0"));
+            assert_eq!(entry.error, "");
+        }
+    }
+
+    #[test]
+    fn calls_with_much_data_wait_for_the_slower_side() {
+        let (origin, _) = talker();
+        let caller = caller(&origin);
+        let (response, mut sending) = call(&caller, "/much", "application/grpc");
+        let data: Vec<u8> = (0..9_000_000_u32).map(|i| (i / 7) as u8).collect();
+        let sent = data.clone();
+        let sender = std::thread::spawn(move || {
+            for (i, part) in sent.chunks(100_000).enumerate() {
+                http2::send(&mut sending, part, TIMEOUT).unwrap();
+                if i == 0 {
+                    std::thread::sleep(3 * CALL_PAUSE);
+                }
+            }
+            sending.send_data(Bytes::new(), true).unwrap();
+        });
+        let mut body = Body::new(http2::wait(TIMEOUT, response).unwrap().into_body());
+        let mut heard = Vec::new();
+        let mut buf = [0; 50_000];
+        loop {
+            match body.read(&mut buf, TIMEOUT).unwrap() {
+                0 => break,
+                read => heard.extend_from_slice(&buf[..read]),
+            }
+        }
+        sender.join().unwrap();
+        assert!(heard == data, "{} bytes", heard.len());
+        let entry = captured("/much");
+        assert_eq!(entry.request_body.len(), handler::MAX_CAPTURE);
+        assert!(data.starts_with(&entry.request_body));
+    }
+
+    #[test]
+    fn servers_can_end_a_call_early() {
+        let (origin, _) = talker();
+        let caller = caller(&origin);
+        let (response, mut sending) = call(&caller, "/enough", "application/grpc");
+        sending.send_data("one".into(), false).unwrap();
+        let mut body = Body::new(http2::wait(TIMEOUT, response).unwrap().into_body());
+        let mut buf = [0; 100];
+        assert_eq!(body.read(&mut buf, TIMEOUT).unwrap(), 3);
+        sending.send_data("two".into(), false).unwrap();
+        assert_eq!(body.read(&mut buf, TIMEOUT).unwrap(), 0);
+        assert!(body.trailers(TIMEOUT).unwrap().is_some());
+        // The client never says that it is done.
+        assert_eq!(captured("/enough").status_code, 200);
+    }
+
+    #[test]
+    fn servers_hear_when_a_client_leaves() {
+        let (origin, has_left) = talker();
+        let caller = caller(&origin);
+        for (is_done, state) in [(false, "sending"), (true, "waiting")] {
+            let (response, mut sending) = call(&caller, "/silent", "application/grpc");
+            sending.send_data("hello".into(), false).unwrap();
+            // Longer than the pause, so that the call is on its way.
+            std::thread::sleep(3 * CALL_PAUSE);
+            if is_done {
+                sending.send_data(Bytes::new(), true).unwrap();
+                std::thread::sleep(CALL_PAUSE);
+            }
+            sending.send_reset(h2::Reason::CANCEL);
+            drop(response);
+            assert_eq!(has_left.recv_timeout(TIMEOUT).unwrap(), state);
+        }
+        assert!(!captured("/silent").error.is_empty());
     }
 
     #[test]

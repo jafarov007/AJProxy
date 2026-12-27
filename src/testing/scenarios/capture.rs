@@ -334,3 +334,63 @@ fn hosts_that_must_not_be_decrypted_are_left_alone() {
         .iter()
         .all(|e| !e.path.contains("/private")));
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn calls_can_go_on_while_they_are_answered() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    let site = Site::http2();
+    let mut window = Window::open();
+    window.go("Settings");
+    window.click("Add rule");
+    window.fill("Find", "hello");
+    window.fill("Replace with", "HELLO");
+    window.click_nth("Header", 0);
+    window.click("Request Body");
+    window.go("Intercept");
+    window.click("Intercept off");
+    let mut curl = Command::new("curl")
+        .args(window.proxy_args())
+        .args(["-sSN", "--http2", "--noproxy", "", "--max-time", "60"])
+        .args(["-X", "POST", "-H", "Content-Type: application/grpc"])
+        // Sends its input as it comes.
+        .args(["-T", ".", &site.url("/talk")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut say = curl.stdin.take().unwrap();
+    let mut answers = curl.stdout.take().unwrap();
+
+    // The start is held and changed like any request, the rest passes. The
+    // answer is not held, as it has no end yet.
+    say.write_all(b"hello").unwrap();
+    window.wait_for("/talk");
+    window.click("Forward");
+    let first = std::thread::spawn(move || {
+        let mut text = vec![0; 5];
+        answers.read_exact(&mut text).unwrap();
+        (text, answers)
+    });
+    // curl only looks for answers when it has something new to send.
+    while !first.is_finished() {
+        say.write_all(b" hello").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (mut heard, mut answers) = first.join().unwrap();
+    assert_eq!(heard, b"HELLO");
+    drop(say);
+    answers.read_to_end(&mut heard).unwrap();
+    assert!(curl.wait().unwrap().success());
+
+    window.click("Intercept on");
+    window.go("History");
+    window.wait_for("/talk");
+    let entry = window.entry("/talk");
+    assert_eq!(entry.error, "");
+    assert!(entry.request_body.starts_with(b"HELLO hello"));
+    assert_eq!(heard, [&entry.request_body[..], b"bye"].concat());
+    assert_eq!(entry.response_body, heard);
+}

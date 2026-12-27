@@ -223,7 +223,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 ## Limits
 
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
-- Requests are received completely before they are sent on, so gRPC calls that stream in both directions at once do not work.
+- HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
 - Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 

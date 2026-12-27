@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::body::{BodyState, Framing};
 use super::connection::{connect_by, Offer, Stream};
 use super::convert;
-use super::http2::{self, Failure, StreamBody};
+use super::http2::{self, client_left, Failure, StreamBody, Upload, GLANCE};
 use super::http3;
 use super::identity;
 use super::message::{header_has_token, read_head, status_of, Request, Response};
@@ -85,32 +85,43 @@ impl Client {
             "HTTP/3" => self.start_http3(target, request),
             _ => self.start_http1(target, request),
         };
-        result.map_err(|error| {
-            let text = error.to_string();
-            // The second one is the same in QUIC, which has only numbers.
-            let is_refused = ["certificate required", "0x174"]
-                .iter()
-                .any(|reason| text.contains(reason));
-            if is_refused {
-                let text = "the server wants a client certificate, which can be added in Settings";
-                return io::Error::new(error.kind(), text);
-            }
-            let is_other = matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::InvalidInput
-            );
-            if target.is_tls && !is_other && identity::asked_in_vain(target) {
-                let text = format!(
-                    "{text}. The server asked for a client certificate, which can be added in \
-                     Settings"
-                );
-                return io::Error::new(error.kind(), text);
-            }
-            error
-        })
+        result.map_err(|error| explain(target, error))
+    }
+
+    /// Sends a request that its client is still sending, which only works
+    /// with HTTP/2. Ends when `has_left` says that nobody waits any more.
+    pub fn start_open(
+        &self,
+        target: &Target,
+        request: &Request,
+        upload: Upload,
+        has_left: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Exchange> {
+        if !matches!(request.version(), "HTTP/2" | "HTTP/2.0") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the client is still sending, and only HTTP/2 can pass that on",
+            ));
+        }
+        let mut upload = Some(upload);
+        let result = self.over_http2(target, request, |connection| {
+            connection.send_open(target, request, &mut upload, self.timeout, has_left)
+        });
+        result.map_err(|error| explain(target, error))
     }
 
     fn start_http2(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        self.over_http2(target, request, |connection| {
+            connection.send(target, request, self.timeout)
+        })
+    }
+
+    fn over_http2(
+        &self,
+        target: &Target,
+        request: &Request,
+        mut send: impl FnMut(&http2::Connection) -> Result<(String, http2::Body), Failure>,
+    ) -> io::Result<Exchange> {
         let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
             let key = (
@@ -119,7 +130,7 @@ impl Client {
                 identity::version(),
             );
             let connection = self.http2_connection(&key)?;
-            match connection.send(target, request, self.timeout) {
+            match send(&connection) {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 // Servers close idle connections.
@@ -274,6 +285,31 @@ impl Client {
     }
 }
 
+/// Says what can be done if the server wants a client certificate.
+fn explain(target: &Target, error: io::Error) -> io::Error {
+    let text = error.to_string();
+    // The second one is the same in QUIC, which has only numbers.
+    let is_refused = ["certificate required", "0x174"]
+        .iter()
+        .any(|reason| text.contains(reason));
+    if is_refused {
+        let text = "the server wants a client certificate, which can be added in Settings";
+        return io::Error::new(error.kind(), text);
+    }
+    let is_other = matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::InvalidInput
+    );
+    if target.is_tls && !is_other && identity::asked_in_vain(target) {
+        let text = format!(
+            "{text}. The server asked for a client certificate, which can be added in \
+                     Settings"
+        );
+        return io::Error::new(error.kind(), text);
+    }
+    error
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -316,6 +352,34 @@ impl Exchange {
             } => state.read(connection, buf),
             Body::Http1 { .. } => Ok(0),
             Body::Stream { body, .. } => body.read(buf, self.read_timeout),
+        }
+    }
+
+    /// Like `read`, but ends soon after `has_left` says that the client has.
+    pub fn read_for(
+        &mut self,
+        has_left: &mut dyn FnMut() -> bool,
+        buf: &mut [u8],
+    ) -> io::Result<usize> {
+        let Body::Stream { body, .. } = &mut self.body else {
+            return self.read(buf);
+        };
+        let started = Instant::now();
+        loop {
+            let glance = Instant::now();
+            match body.read(buf, GLANCE) {
+                // A broken connection has the same error, but at once.
+                Err(error)
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && glance.elapsed() >= GLANCE
+                        && started.elapsed() < self.read_timeout =>
+                {
+                    if has_left() {
+                        return Err(client_left());
+                    }
+                }
+                result => return result,
+            }
         }
     }
 

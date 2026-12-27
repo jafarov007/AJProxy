@@ -336,6 +336,9 @@ impl Shared {
                 let received = received.clone();
                 tokio::spawn(async move {
                     let (parts, mut stream) = request.into_parts();
+                    if let path @ ("/talk" | "/watch") = parts.uri.path() {
+                        return talk(stream, response, path == "/watch").await;
+                    }
                     let mut body = vec![];
                     while let Some(Ok(part)) = stream.data().await {
                         let _ = stream.flow_control().release_capacity(part.len());
@@ -358,6 +361,28 @@ impl Shared {
             }
         });
     }
+}
+
+/// Answers every part of a body as soon as it comes.
+async fn talk(
+    mut body: h2::RecvStream,
+    mut response: h2::server::SendResponse<bytes::Bytes>,
+    is_watch: bool,
+) {
+    let head = "HTTP/2 200\r\ncontent-type: application/grpc";
+    let head = convert::to_response(head).unwrap();
+    let mut stream = response.send_response(head, false).unwrap();
+    if is_watch {
+        // Like a call that tells about news, of which there are no more.
+        let _ = stream.send_data("the only news".into(), false);
+        let _ = std::future::poll_fn(|cx| stream.poll_reset(cx)).await;
+        return;
+    }
+    while let Some(Ok(part)) = body.data().await {
+        let _ = body.flow_control().release_capacity(part.len());
+        let _ = stream.send_data(part, false);
+    }
+    let _ = stream.send_data("bye".into(), true);
 }
 
 // ── WebSockets ────────────────────────────────────────────────────

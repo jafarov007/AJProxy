@@ -201,3 +201,24 @@ fn a_client_that_left_does_no_harm() {
     window.click("Forward");
     assert_eq!(client.join().unwrap().status, 200);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn answers_without_an_end_are_not_held() {
+    let site = Site::http2();
+    let mut window = Window::open();
+    window.go("Intercept");
+    window.click("Requests");
+    window.click("Responses");
+    window.click("Intercept off");
+    // Would wait for ever if the whole answer had to be there first.
+    let answer = window.curl(&["-N", "--http2", "--max-time", "4", &site.url("/watch")]);
+    assert_eq!(
+        (answer.status, answer.text()),
+        (200, "the only news".into())
+    );
+    // The server hears that the client has left, and the history as well.
+    window.go("History");
+    window.wait_for("/watch");
+    assert!(window.entry("/watch").error.contains("the client ended it"));
+}
