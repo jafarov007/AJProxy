@@ -395,9 +395,9 @@ fn table(ui: &mut Ui, space: Rect, facts: &[Fact]) -> f32 {
 
 /// A time in seconds since 1970 as local time.
 fn local_time(seconds: i64) -> Option<String> {
-    let time = chrono::DateTime::from_timestamp(seconds, 0)?;
-    let time = time.with_timezone(&chrono::Local);
-    Some(time.format("%Y-%m-%d %H:%M:%S").to_string())
+    let time = jiff::Timestamp::from_second(seconds).ok()?;
+    let time = time.to_zoned_datetime(jiff::tz::TimeZone::system());
+    Some(time.strftime("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 /// How far a local time is from now.

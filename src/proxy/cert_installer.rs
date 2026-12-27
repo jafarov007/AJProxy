@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 /// What to tell the user, or why it failed.
 pub type Outcome = Result<String, String>;
 
-lazy_static::lazy_static! {
-    static ref JOB: Mutex<Job> = Mutex::new(Job::Idle);
-}
+static JOB: Mutex<Job> = Mutex::new(Job::Idle);
 
 enum Job {
     Idle,

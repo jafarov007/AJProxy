@@ -6,7 +6,7 @@ pub mod repeater_client;
 use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
 use self::protocol::{parse_close_code, read_ws_frame, WsRawFrame};
@@ -16,10 +16,8 @@ use crate::net::connection::Stream;
 use crate::net::duplex::{split, Reader, Writer};
 use crate::net::message::{header, header_has_token};
 
-lazy_static::lazy_static! {
-    /// Every open connection, to close it or to send something from the UI.
-    static ref OPEN: Mutex<HashMap<u32, Sides>> = Mutex::new(HashMap::new());
-}
+/// Every open connection, to close it or to send something from the UI.
+static OPEN: LazyLock<Mutex<HashMap<u32, Sides>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone)]
 struct Sides {

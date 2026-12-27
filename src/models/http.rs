@@ -183,7 +183,7 @@ const TIME: &str = "%Y-%m-%d %H:%M:%S%.3f";
 
 /// Local time as stored with captured traffic.
 pub fn now() -> String {
-    chrono::Local::now().format(TIME).to_string()
+    jiff::ZonedDateTime::now().strftime(TIME).to_string()
 }
 
 /// The time for traffic of today, and the date for older traffic.

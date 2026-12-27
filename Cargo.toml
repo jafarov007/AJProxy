@@ -7,14 +7,12 @@ description = "AJProxy — Professional HTTP Intercepting Proxy"
 [dependencies]
 eframe = { version = "0.27", default-features = true }
 egui = "0.27"
-egui_extras = { version = "0.27", features = ["all_loaders"] }
-chrono = { version = "0.4", features = ["serde"] }
+egui_extras = { version = "0.27", features = ["svg"] }
+jiff = "1.1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-home = "=0.5.9"
-idna_adapter = "=1.2.0"
-mime_guess2 = "=2.3.0"
-rfd = "0.14"
+home = "0.5"
+rfd = "0.18"
 wry = "0.38"
 tao = "0.26"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
@@ -25,19 +23,18 @@ url = "2.5"
 flate2 = "1"
 brotli-decompressor = "4"
 zstd = "0.13"
-lazy_static = "1.5"
 openssl = { version = "0.10", features = ["vendored"] }
 base64 = "0.22"
 hex = "0.4"
 memchr = "2"
-postcard = { version = "1", features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 urlencoding = "2.1"
 html-escape = "0.2"
 similar = "2.4"
 h3 = "0.0.9"
 h3-quinn = "0.0.12"
-quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.2"
 
@@ -52,6 +49,9 @@ raster = { path = "tools/raster" }
 # does not, see vendor/epaint/README.md.
 [patch.crates-io]
 epaint = { path = "vendor/epaint" }
+# Never used, and egui 0.27 needs a version with a known security hole. See
+# vendor/webbrowser/README.md.
+webbrowser = { path = "vendor/webbrowser" }
 
 [profile.dev]
 opt-level = 0

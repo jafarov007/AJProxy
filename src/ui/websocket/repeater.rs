@@ -1,7 +1,7 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Ui};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use super::*;
 use crate::proxy::websocket::protocol::WsRawFrame;
@@ -18,10 +18,8 @@ const LANES: f32 = 170.0;
 // Sockets and their events, keyed by tab id. The receiver threads write to
 // the queue and the UI drains it on every frame. Every socket has a serial
 // number, so that late events of an old one do not touch its successor.
-lazy_static::lazy_static! {
-    static ref SOCKETS: Mutex<HashMap<usize, (usize, Socket)>> = Mutex::new(HashMap::new());
-    static ref EVENTS: Mutex<Vec<(usize, usize, Event)>> = Mutex::new(Vec::new());
-}
+static SOCKETS: LazyLock<Mutex<HashMap<usize, (usize, Socket)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static EVENTS: Mutex<Vec<(usize, usize, Event)>> = Mutex::new(Vec::new());
 
 /// Ends the connection of a tab, for the reason that the conversation shows.
 fn close(tab: &mut WsRepeaterTab, reason: &str) {

@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_HOLD_ID: AtomicU32 = AtomicU32::new(1);
@@ -155,19 +155,17 @@ impl Default for NoiseFilterFlags {
     }
 }
 
-lazy_static::lazy_static! {
-    static ref ARCHIVES: Mutex<Archives> = Mutex::default();
-    static ref TRAFFIC: Mutex<Log<HttpEntry>> = Mutex::new(Log::new(512 << 20, 50_000));
-    pub static ref PENDING_INTERCEPTS: Arc<Mutex<Vec<PendingIntercept>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref MATCH_REPLACE_RULES: Arc<Mutex<Vec<InterceptRule>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref HEADER_INJECTION_RULES: Arc<Mutex<Vec<HeaderInjectionRule>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref NOISE_FILTER_SETTINGS: Arc<Mutex<NoiseFilterFlags>> = Arc::new(Mutex::new(NoiseFilterFlags::default()));
-    pub static ref PASSTHROUGH_HOSTS: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref WS_SCOPE_HOSTS: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    static ref WS_CONNECTIONS: Mutex<Vec<WsConnection>> = Mutex::default();
-    static ref WS_FRAMES: Mutex<Log<WsFrameEntry>> = Mutex::new(Log::new(256 << 20, 50_000));
-    pub static ref PENDING_WS_FRAMES: Arc<Mutex<Vec<PendingWsFrame>>> = Arc::new(Mutex::new(Vec::new()));
-}
+static ARCHIVES: LazyLock<Mutex<Archives>> = LazyLock::new(Mutex::default);
+static TRAFFIC: LazyLock<Mutex<Log<HttpEntry>>> = LazyLock::new(|| Mutex::new(Log::new(512 << 20, 50_000)));
+pub static PENDING_INTERCEPTS: Mutex<Vec<PendingIntercept>> = Mutex::new(Vec::new());
+pub static MATCH_REPLACE_RULES: Mutex<Vec<InterceptRule>> = Mutex::new(Vec::new());
+pub static HEADER_INJECTION_RULES: Mutex<Vec<HeaderInjectionRule>> = Mutex::new(Vec::new());
+pub static NOISE_FILTER_SETTINGS: LazyLock<Mutex<NoiseFilterFlags>> = LazyLock::new(|| Mutex::new(NoiseFilterFlags::default()));
+pub static PASSTHROUGH_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub static WS_SCOPE_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static WS_CONNECTIONS: Mutex<Vec<WsConnection>> = Mutex::new(Vec::new());
+static WS_FRAMES: LazyLock<Mutex<Log<WsFrameEntry>>> = LazyLock::new(|| Mutex::new(Log::new(256 << 20, 50_000)));
+pub static PENDING_WS_FRAMES: Mutex<Vec<PendingWsFrame>> = Mutex::new(Vec::new());
 
 /// Notes why a connection ended. The first reason stays.
 pub fn set_closed(id: u32, reason: &str) {

@@ -490,9 +490,8 @@ pub fn attack(state: &mut BruteForceState) {
 /// An encoded header with a token that ends in an hour.
 pub fn token() -> String {
     use crate::codec::base64::encode_url;
-    let time = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
-    let time = time.and_hms_opt(14, 32, 7).unwrap().and_local_timezone(chrono::Local);
-    let issued = time.unwrap().timestamp();
+    let time = jiff::civil::date(2026, 12, 27).at(14, 32, 7, 0);
+    let issued = time.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().as_second();
     let claims = format!(
         r#"{{"sub":"42","role":"support","iat":{issued},"exp":{},"scope":"orders:read refunds:write"}}"#,
         issued + 3600

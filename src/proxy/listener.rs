@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -13,10 +13,8 @@ use crate::net::{connection::Stream, message::read_head};
 pub use crate::proxy::store::*;
 use crate::proxy::{handler, tunnel};
 
-lazy_static::lazy_static! {
-    /// The outcome for every enabled address.
-    static ref LISTENERS: Mutex<HashMap<String, Result<Listener, String>>> = Mutex::default();
-}
+/// The outcome for every enabled address.
+static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> = LazyLock::new(Mutex::default);
 
 struct Listener {
     options: Arc<Options>,

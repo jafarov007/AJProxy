@@ -1,0 +1,9 @@
+[package]
+name = "webbrowser"
+version = "0.8.15"
+edition = "2021"
+description = "Stands in for the crate of the same name, see README.md"
+publish = false
+
+[lib]
+path = "src/lib.rs"
