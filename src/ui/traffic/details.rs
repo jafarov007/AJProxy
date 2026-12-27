@@ -158,36 +158,33 @@ impl Marked {
     }
 }
 
-/// A captured message. JSON on a single line is shown indented, with a
-/// button to see it as it was sent.
+/// A captured message. JSON on a single line and GraphQL are shown as people
+/// write them, with a button to see what was sent.
 pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) -> Option<Marked> {
     let key = ui.id().with((id, "indented"));
-    let (head, body) = split_text(raw);
-    let body = Some(body).filter(|body| !body.is_empty());
-    let is_compact =
-        body.is_some_and(|b| b.len() > 40 && b.len() < 512 * 1024 && !b.trim().contains('\n'));
-    let indented = is_compact
-        .then(|| cached_indent(ui, key, body.unwrap_or("")))
-        .flatten();
+    let better = better(ui, key, raw);
     let is_plain = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let notes = Notes::default();
-    let shown = match indented {
-        Some(body) if !is_plain => format!("{head}\r\n\r\n{body}").into(),
-        _ => std::borrow::Cow::from(raw),
+    let (shown, language) = match &better {
+        Some((text, language)) if !is_plain => (text.as_ref(), *language),
+        _ => (raw, Language::Http),
     };
-    let response = code_view(ui, rect, id, &shown, Language::Http, &notes);
-    let marked = Marked::new(ui, &response, &shown);
-    if is_compact && cached_indent(ui, key, body.unwrap_or("")).is_some() {
+    let response = code_view(ui, rect, id, shown, language, &notes);
+    let marked = Marked::new(ui, &response, shown);
+    if let Some((_, language)) = better {
         let place = Rect::from_min_size(
             pos2(rect.left(), rect.top() + 6.0),
             vec2(rect.width() - 10.0, 25.0),
         );
         flow_right(ui, place, 0.0, |ui| {
             let button = ui.add(icon_btn(icon::BRACKETS_CURLY).small().on(!is_plain));
-            if button
-                .on_hover_text("Indent JSON. Copies always contain the original.")
-                .clicked()
-            {
+            let hint = match language {
+                Language::HttpGraphQl => {
+                    "Show the query as people write it. Copies always contain the original."
+                }
+                _ => "Indent JSON. Copies always contain the original.",
+            };
+            if button.on_hover_text(hint).clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !is_plain));
             }
         });
@@ -195,14 +192,28 @@ pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) -> Option<Marked> {
     marked
 }
 
-fn cached_indent(ui: &Ui, key: egui::Id, body: &str) -> Option<Arc<str>> {
-    type Cached = (u64, Option<Arc<str>>);
-    let hash = egui::util::hash(body);
-    let cached: Option<Cached> = ui.data(|d| d.get_temp(key.with("text")));
-    if let Some((_, text)) = cached.filter(|cached| cached.0 == hash) {
-        return text;
+type Better = Option<(Arc<str>, Language)>;
+
+fn better(ui: &Ui, key: egui::Id, raw: &str) -> Better {
+    let hash = egui::util::hash(raw);
+    let cached: Option<(u64, Better)> = ui.data(|d| d.get_temp(key.with("text")));
+    if let Some((_, better)) = cached.filter(|cached| cached.0 == hash) {
+        return better;
     }
-    let text = json::indent(body).map(Arc::from);
-    ui.data_mut(|d| d.insert_temp::<Cached>(key.with("text"), (hash, text.clone())));
-    text
+    let (head, body) = split_text(raw);
+    let query = || match raw.starts_with("HTTP/") {
+        true => None,
+        false => graphql::readable(raw),
+    };
+    let better = match () {
+        _ if raw.len() > 512 * 1024 => None,
+        _ => match query() {
+            Some(text) => Some((text.into(), Language::HttpGraphQl)),
+            None if body.len() <= 40 || body.trim().contains('\n') => None,
+            None => json::indent(body)
+                .map(|body| (format!("{head}\r\n\r\n{body}").into(), Language::Http)),
+        },
+    };
+    ui.data_mut(|d| d.insert_temp(key.with("text"), (hash, better.clone())));
+    better
 }

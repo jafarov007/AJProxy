@@ -98,6 +98,14 @@ impl Members {
             page.headers.push(("Set-Cookie", cookie));
             return page;
         }
+        if let ["graphql"] = parts {
+            let user = self.sessions.get(&cookie(request, "sid"));
+            let text = super::orders_graphql::answer(user.map(String::as_str), request);
+            let mut page = reply("200 OK", text);
+            page.headers
+                .push(("Content-Type", "application/json".into()));
+            return page;
+        }
         // Differs every time, as in real answers.
         let trace = format!(
             r#""time":{},"trace":"{:x}""#,

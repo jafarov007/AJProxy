@@ -180,6 +180,25 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Holds and changes messages in both directions
 - Opens own connections and sends messages of any type
 
+### GraphQL
+
+Many sites do everything at one address, such as `/graphql`. AJProxy tells the requests apart by what they ask for: History, Target map and the access test show `query Order` or `mutation RefundOrder` instead of the same path again and again.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/graphql-dark.png">
+    <img src="docs/graphql-light.png" alt="Repeater with a GraphQL query and its variables in two fields" width="100%">
+  </picture>
+</p>
+
+- **Repeater and Intercept** have the query and its variables in two fields. Everything else in the request stays as it was, byte by byte. It works with JSON, several operations at once, addresses, forms and uploads.
+- **Get schema** in Repeater opens a tab with the question for everything that the server can do. You send it yourself. The answer opens in **API files**, where every query and mutation is a ready request. A schema file (`.graphql`) works, too.
+- **The access test** reads the answers. GraphQL servers often refuse with status 200, and that counts as a refusal. Mutations wait until you tick them.
+- **Intruder** marks only the values, not the query itself.
+- **Scanner** tells you if a server shows its schema, helps to guess it, or takes mutations that other sites could trigger.
+
+Queries that go over a WebSocket (`graphql-ws`) are shown as plain messages.
+
 ### More tools
 
 **Target map** lists all hosts and paths seen so far, with the answers to each method, the inputs, and what you have not tested yet.

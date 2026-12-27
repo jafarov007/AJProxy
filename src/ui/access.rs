@@ -4,6 +4,7 @@ use egui::{pos2, vec2, Align, Rect, Ui};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::graphql::path_cell;
 use super::kit::*;
 use super::syntax::Language;
 use crate::access::{Answer, Case, Row, Verdict};
@@ -41,7 +42,7 @@ pub fn render(
     }
     for id in state.receive() {
         if let Some(case) = state.cases.iter().find(|case| case.id == id) {
-            targets::note_test(&case.target, case.path());
+            targets::note_test(&case.target, case.path(), case.operations());
         }
     }
     let parts = split_y(rect, &[46.0, 0.0], pal().gap);
@@ -185,7 +186,10 @@ fn describe(row: &Row, people: &[Who], answer: &Answer) -> (String, W, egui::Col
             "refused".into(),
             W::Regular,
             p.ok,
-            format!("Status {status}"),
+            match status {
+                200..=299 => format!("Status {status}, but with errors in the answer"),
+                _ => format!("Status {status}"),
+            },
         ),
         Some(Verdict::Same) if row.is_public(people) => {
             let hint = "Everybody gets this, even without a session";
@@ -294,7 +298,7 @@ fn cases(ui: &mut Ui, rect: Rect, state: &mut AccessState) -> Option<(Tool, Outg
             let host = cell(ui, path, Align::Min, &case.target.host, mono(), p.t2);
             path.min.x = host.right();
         }
-        cell(ui, path, Align::Min, case.path(), mono(), color);
+        path_cell(ui, path, case.path(), case.operations(), color);
         if let Some(reason) = result.and_then(|row| row.skipped.as_ref()) {
             let place = table.cell(at, 3).with_max_x(at.right() - 14.0);
             let text = format!("not sent, {reason}");

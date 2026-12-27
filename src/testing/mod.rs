@@ -8,6 +8,7 @@ mod client;
 #[cfg(target_os = "linux")]
 mod desktop_bus;
 pub mod members;
+mod orders_graphql;
 mod other_proxy;
 mod pages;
 mod sample;

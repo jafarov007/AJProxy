@@ -215,6 +215,22 @@ fn sample(schema: &Value, name: &str) -> String {
     text.chars().take(longest).collect()
 }
 
+/// The same for a simple type of GraphQL, whose names are only a habit.
+pub fn of_type(kind: &str, name: &str) -> String {
+    let format = match kind.to_lowercase().as_str() {
+        "date" => "date",
+        "datetime" | "timestamp" | "iso8601datetime" | "datetimeiso" => "date-time",
+        "time" => "time",
+        "uuid" | "guid" => "uuid",
+        "email" | "emailaddress" => "email",
+        "url" | "uri" => "uri",
+        "json" | "jsonobject" => return "{}".into(),
+        _ if name.eq_ignore_ascii_case("email") => "email",
+        _ => "",
+    };
+    sample(&serde_json::json!({ "format": format }), name)
+}
+
 fn as_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),

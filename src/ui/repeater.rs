@@ -1,13 +1,15 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
 use std::sync::Arc;
 
+use super::graphql::view_switch;
 use super::intercept::draft_edit;
 use super::kit::*;
 use super::syntax::Language;
 use crate::changes::Change;
 use crate::codec::json;
+use crate::graphql;
 use crate::models::*;
-use crate::net::message::message_text;
+use crate::net::message::{message_text, split_text};
 use crate::net::together::Spread;
 use crate::net::Draft;
 use crate::repeater::{as_curl, InFlight, Outgoing};
@@ -18,13 +20,20 @@ use crate::targets;
 const MAX_SENDS: usize = 200;
 
 /// Returns a request for another tool.
+/// What another page should do.
+pub enum Wish {
+    Open(Tool, OutgoingRequest),
+    /// The text of a description, and its address.
+    Describe(Vec<u8>, String),
+}
+
 pub fn render(
     ui: &mut Ui,
     rect: Rect,
     tabs: &mut Vec<RepeaterTab>,
     active: &mut usize,
     scope: &Scope,
-) -> Option<(Tool, OutgoingRequest)> {
+) -> Option<Wish> {
     if tabs.is_empty() {
         tabs.push(RepeaterTab::blank(1));
     }
@@ -38,11 +47,11 @@ pub fn render(
         let (strip, bar) = top.split_top_bottom_at_y(top.top() + 42.0);
         let end = group_bar(ui, strip, tabs, *active, scope);
         if let Some(i) = tab_strip(ui, strip.with_max_x(end), tabs, active) {
-            to = Some((Tool::Session, outgoing(&tabs[i])));
+            to = Some(Wish::Open(Tool::Session, outgoing(&tabs[i])));
         }
         hline(ui, bar.x_range(), bar.top());
         if target_bar(ui, bar, &mut tabs[*active], scope) {
-            to = Some((Tool::Intruder, outgoing(&tabs[*active])));
+            to = Some(Wish::Open(Tool::Intruder, outgoing(&tabs[*active])));
         }
     });
 
@@ -50,10 +59,29 @@ pub fn render(
     let [left, rest] = draggable(ui, "repeater_sends", rest, false, 286.0, 220.0);
     let [middle, right] = draggable(ui, "repeater", rest, false, 0.5, 260.0);
     pane(ui, left, "sends", |ui| sends(ui, left, tab));
-    pane(ui, middle, "request", |ui| request(ui, middle, tab));
-    pane(ui, right, "response", |ui| response(ui, right, tab));
+    pane(ui, middle, "request", |ui| {
+        if request(ui, middle, tab) {
+            to = ask_schema(tab).or(to.take());
+        }
+    });
+    pane(ui, right, "response", |ui| {
+        if let (true, Some(answer)) = (response(ui, right, tab), outgoing(tab).answer) {
+            let request = tab.draft.to_request();
+            let from = format!("{}{}", tab.target().url(), request.target());
+            let body = split_text(&answer).1.as_bytes().to_vec();
+            to = Some(Wish::Describe(body, from));
+        }
+    });
 
     to
+}
+
+/// A new tab with the question for everything that a server can do.
+fn ask_schema(tab: &RepeaterTab) -> Option<Wish> {
+    let mut request = outgoing(tab);
+    request.draft.text = graphql::ask_schema(&request.draft.text)?;
+    request.answer = None;
+    Some(Wish::Open(Tool::Repeater, request))
 }
 
 fn outgoing(tab: &RepeaterTab) -> OutgoingRequest {
@@ -117,7 +145,9 @@ fn prepare(tab: &mut RepeaterTab) -> Outgoing {
             tab.draft = draft.clone();
         }
     }
-    targets::note_test(&target, request.target());
+    let parts = graphql::read(&request.head, &request.body);
+    let operations: Vec<_> = parts.into_iter().map(|part| part.operation).collect();
+    targets::note_test(&target, request.target(), &operations);
     let number = tab.sends.last().map_or(1, |s| s.number + 1);
     tab.sends.push(RepeaterSend {
         number,
@@ -639,19 +669,26 @@ fn compare(ui: &Ui, old: &str, new: &str, is_request: bool) -> Arc<Vec<Change>> 
     )
 }
 
-fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
+/// Returns whether somebody wants the schema of the server.
+fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let base = tab.against.and_then(|number| tab.find(number));
     let changes = match base {
         Some(base) => compare(ui, &base.draft.text, &tab.draft.text, true),
         None => Default::default(),
     };
     let text = base.map(|base| format!("compared with send {}", base.number));
+    let mut wants_schema = false;
     let rest = header(ui, rect, "Request", Tone::Request, |ui| {
         let button = ui.add(icon_btn(icon::COPY).small().ghost());
         if button.on_hover_text("Copy request").clicked() {
             copy(ui, tab.draft.text.clone(), "Request");
         }
-        seg(ui, &mut tab.as_hex, &[(false, "Text"), (true, "Hex")], true);
+        view_switch(ui, &mut tab.view, &tab.draft);
+        if tab.view == MessageView::GraphQl && ui.available_width() > 90.0 {
+            let hint = "Opens a tab with the question for everything that this server can do. It goes out when you send it.";
+            let button = btn("Get schema").small().ghost();
+            wants_schema = ui.add(button).on_hover_text(hint).clicked();
+        }
         if let (Some(text), false) = (text, changes.is_empty()) {
             muted(ui, text);
         }
@@ -662,12 +699,14 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
         rest,
         "repeater_request",
         &mut tab.draft,
-        tab.as_hex,
+        tab.view,
         &notes,
     );
+    wants_schema
 }
 
-fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
+/// Returns whether to open the answer as a description of an API.
+fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let shown = tab.shown.and_then(|number| tab.find(number));
     let base = tab
         .against
@@ -681,6 +720,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
         _ => answer.text.clone(),
     };
     let mut against = tab.against;
+    let mut is_opened = false;
     let mut is_raw = tab.is_raw;
     let rest = header(ui, rect, "Response", Tone::Response, |ui| {
         if let Some(answer) = answer.filter(|a| !a.is_error) {
@@ -699,6 +739,12 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
                     is_raw = !is_raw;
                 }
             }
+        }
+        let body = answer.map_or("", |answer| split_text(&answer.text).1);
+        if crate::openapi::looks_like_one(body.as_bytes()) {
+            let button = btn("Open as API").icon(icon::BRACKETS_CURLY).small();
+            let hint = "Shows everything in it as ready requests, on the page Target map";
+            is_opened = ui.add(button).on_hover_text(hint).clicked();
         }
         if tab.sends.len() > 1 {
             let title = match against {
@@ -772,6 +818,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
     }
     tab.against = against;
     tab.is_raw = is_raw;
+    is_opened
 }
 
 /// For the name of a new tab, so that no two are called the same.

@@ -1,5 +1,9 @@
 //! Payload positions, written as `§value§` in the request template.
 
+use std::ops::Range;
+
+use crate::graphql;
+
 const MARK: char = '§';
 
 /// What each position is called: the parameter, JSON key or header before it.
@@ -20,13 +24,14 @@ pub fn position_names(template: &str) -> Vec<String> {
 
 fn name_before(line: &str) -> Option<String> {
     let line = line.replace(MARK, "");
-    let before = line.trim_end_matches(['"', ' ']);
+    // Quotes in the query of a GraphQL request have a backslash.
+    let before = line.trim_end_matches(['"', ' ', '\\']);
     let name = if let Some(rest) = before.strip_suffix('=') {
         rest.rsplit(['&', '?', ' ', ';', '"']).next()?
     } else if let Some(rest) = before.strip_suffix(':') {
         // A JSON key or a header.
         rest.trim_end_matches(['"', ' '])
-            .rsplit(['"', ' ', ',', '{'])
+            .rsplit(['"', ' ', ',', '{', '('])
             .next()?
     } else {
         // Somewhere inside of a header.
@@ -84,7 +89,10 @@ pub fn auto_mark(template: &mut String) {
         _ => line.to_string(),
     };
 
-    let body = if serde_json::from_str::<serde_json::Value>(body).is_ok() {
+    let places = graphql::json_places(head, body);
+    let body = if !places.is_empty() {
+        mark_graphql(body, &places)
+    } else if serde_json::from_str::<serde_json::Value>(body).is_ok() {
         mark_json(body)
     } else if body.contains('=') && !body.trim_start().starts_with(['<', '-']) {
         mark_pairs(body)
@@ -92,6 +100,59 @@ pub fn auto_mark(template: &mut String) {
         body.to_string()
     };
     *template = format!("{line}{headers}{separator}{body}");
+}
+
+/// Marks the variables, and the values that are written in the query. All
+/// else is what the server needs to understand the request.
+fn mark_graphql(body: &str, places: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(body.len() + 32);
+    let mut end = 0;
+    for place in places {
+        out.push_str(&body[end..place.start]);
+        let raw = &body[place.clone()];
+        match serde_json::from_str::<String>(raw) {
+            Err(_) => out.push_str(&mark_json(raw)),
+            Ok(query) => {
+                let mut done = 0;
+                for literal in graphql::document::literals(&query) {
+                    let [from, to] = [literal.at.start, literal.at.end].map(|at| raw_at(raw, at));
+                    out.push_str(&raw[done..from]);
+                    out.push_str(&format!("{MARK}{}{MARK}", &raw[from..to]));
+                    done = to;
+                }
+                out.push_str(&raw[done..]);
+            }
+        }
+        end = place.end;
+    }
+    out + &body[end..]
+}
+
+/// Where a place of a text is in the same text as it is written in JSON,
+/// with its quotes.
+fn raw_at(raw: &str, wanted: usize) -> usize {
+    let (mut at, mut decoded) = (1, 0);
+    while decoded < wanted {
+        let rest = &raw[at..];
+        let code = |from: usize| {
+            let digits = rest.get(from..from + 4)?;
+            u32::from_str_radix(digits, 16).ok()
+        };
+        let (written, meant) = match rest.chars().next() {
+            None => return at,
+            Some('\\') if rest[1..].starts_with('u') => match code(2) {
+                // Two of them are one character.
+                Some(0xd800..=0xdbff) => (12, 4),
+                Some(code) => (6, char::from_u32(code).map_or(3, char::len_utf8)),
+                None => return at,
+            },
+            Some('\\') => (2, 1),
+            Some(c) => (c.len_utf8(), c.len_utf8()),
+        };
+        at += written;
+        decoded += meant;
+    }
+    at
 }
 
 fn mark_pairs(text: &str) -> String {
@@ -150,6 +211,28 @@ fn string_end(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphql_keeps_its_structure() {
+        let head = "POST /graphql HTTP/1.1\r\nContent-Type: application/json\r\n\r\n";
+        let mut text = format!(
+            "{head}{}",
+            r#"{"operationName":"A","query":"query A($x: Int) {\n  \u00e4b: a(id: \"7\", n: 5, x: $x) { b }\n}","variables":{"x":1,"y":{"z":"q"}}}"#
+        );
+        // This is no name in GraphQL.
+        text = text.replace("\\u00e4b: ", "");
+        auto_mark(&mut text);
+        let expected = r#"{"operationName":"A","query":"query A($x: Int) {\n  a(id: \"§7§\", n: §5§, x: $x) { b }\n}","variables":{"x":§1§,"y":{"z":"§q§"}}}"#;
+        assert_eq!(text, format!("{head}{expected}"));
+        assert_eq!(position_names(&text), ["id", "n", "x", "z"]);
+        let raw = r#""a\u00e4\ud83d\ude00ä\n\"b""#;
+        let decoded: String = serde_json::from_str(raw).unwrap();
+        for (at, c) in decoded.char_indices() {
+            let written = &raw[raw_at(raw, at)..raw_at(raw, at + c.len_utf8())];
+            let again: String = serde_json::from_str(&format!("\"{written}\"")).unwrap();
+            assert_eq!(again, c.to_string());
+        }
+    }
 
     #[test]
     fn positions_are_filled_in_order() {

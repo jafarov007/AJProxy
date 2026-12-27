@@ -28,6 +28,7 @@ pub mod icon {
     pub const EYE_SLASH: &str = "\u{e224}";
     pub const FAST_FORWARD: &str = "\u{e6a6}";
     pub const FILE: &str = "\u{e230}";
+    pub const FINGERPRINT: &str = "\u{e23e}";
     pub const FLOPPY_DISK: &str = "\u{e248}";
     pub const FOLDER_OPEN: &str = "\u{e256}";
     pub const FUNNEL: &str = "\u{e266}";

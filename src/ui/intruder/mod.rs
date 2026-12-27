@@ -10,6 +10,7 @@ use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Stroke,
 
 use super::kit::*;
 use super::syntax::Language;
+use crate::graphql;
 use crate::intruder::{self, Attack, AttackType, Groups, Key, Plan, Query, Results};
 use crate::models::*;
 use crate::net::message::message_text;
@@ -86,9 +87,19 @@ fn collect(ui: &Ui, state: &mut IntruderState) {
         return;
     };
     let has_new = !finished.is_empty();
+    // The payloads hardly ever change what is asked for.
+    let asked: Vec<_> = match &state.plan {
+        Some(plan) if has_new => {
+            let mut text = plan.template.text.clone();
+            intruder::clear_markers(&mut text);
+            let parts = graphql::read_draft(&text).into_iter();
+            parts.map(|part| part.operation).collect()
+        }
+        _ => vec![],
+    };
     for outcome in finished {
         if let Some(plan) = &state.plan {
-            targets::note_test(&plan.target, &outcome.path);
+            targets::note_test(&plan.target, &outcome.path, &asked);
         }
         state.results.add(outcome);
     }

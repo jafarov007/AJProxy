@@ -15,7 +15,7 @@ pub struct SessionsState {
     pub list: Vec<Session>,
     pub active: usize,
     pub chosen: Option<StepId>,
-    pub as_hex: bool,
+    pub view: super::MessageView,
     /// The address of a step while somebody writes it.
     pub address: Option<(StepId, String)>,
 }

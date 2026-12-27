@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::graphql::answer::{outcome, Outcome};
 use crate::net::body::decode_content;
 use crate::net::message::{header, status_of};
 use crate::net::Response;
@@ -24,6 +25,10 @@ pub struct Standard {
     body: Body,
     /// There is only one answer, so nobody knows what changes by itself.
     is_single: bool,
+    /// Its answers can tell of errors with any status.
+    is_graphql: bool,
+    /// Whether the owner gets everything.
+    is_whole: bool,
 }
 
 /// Parts of a body that stay the same.
@@ -36,7 +41,7 @@ enum Body {
 
 impl Standard {
     /// `None` if the owner was refused, too.
-    pub fn new(session: Option<&Session>, answers: &[&Response]) -> Option<Self> {
+    pub fn new(session: Option<&Session>, answers: &[&Response], is_graphql: bool) -> Option<Self> {
         let first = *answers.first()?;
         let is_bad =
             |answer: &&Response| status_of(&answer.head) >= 400 || is_over(session, answer);
@@ -44,11 +49,21 @@ impl Standard {
             return None;
         }
         let texts: Vec<String> = answers.iter().map(|answer| text_of(answer)).collect();
+        let outcomes = texts.iter().map(|text| match is_graphql {
+            true => outcome(text),
+            false => Outcome::Fine,
+        });
+        let worst = outcomes.max().unwrap_or(Outcome::Fine);
+        if worst > Outcome::Partly {
+            return None;
+        }
         Some(Self {
             status: status_of(&first.head),
             location: location(first),
             body: Body::new(&texts),
             is_single: answers.len() == 1,
+            is_graphql,
+            is_whole: worst == Outcome::Fine,
         })
     }
 
@@ -66,9 +81,19 @@ impl Standard {
                 false => Verdict::Refused,
             };
         }
-        let alike = self.body.alike(&text_of(answer), self.is_single);
+        let text = text_of(answer);
+        let outcome = match self.is_graphql {
+            true => outcome(&text),
+            false => Outcome::Fine,
+        };
+        if outcome == Outcome::Refused {
+            return Verdict::Refused;
+        }
+        let alike = self.body.alike(&text, self.is_single);
         // Other errors say nothing about rights.
-        let is_like = status / 100 == self.status / 100;
+        let is_like = status / 100 == self.status / 100
+            && outcome != Outcome::Failed
+            && !(self.is_whole && outcome == Outcome::Partly);
         let enough = if self.is_single { 90 } else { 100 };
         match is_like && alike >= enough {
             true => Verdict::Same,
@@ -217,7 +242,7 @@ mod tests {
         let answers: Vec<_> = owner.iter().map(|body| answer("200 OK", body)).collect();
         let answers: Vec<_> = answers.iter().collect();
         let session = Session::default();
-        let standard = Standard::new(Some(&session), &answers).unwrap();
+        let standard = Standard::new(Some(&session), &answers, false).unwrap();
         standard.judge(Some(&session), &other)
     }
 
@@ -279,24 +304,24 @@ mod tests {
         let mut session = Session::default();
         session.ended.text = "sign in".into();
         let first = answer("200 OK", "hello");
-        let standard = Standard::new(None, &[&first, &first]).unwrap();
+        let standard = Standard::new(None, &[&first, &first], false).unwrap();
         let page = answer("200 OK", "Please sign in");
         assert_eq!(standard.judge(Some(&session), &page), Verdict::Refused);
         // Without a good answer there is nothing to compare with.
         let bad = answer("403 X", "");
-        assert!(Standard::new(None, &[&first, &bad]).is_none());
-        assert!(Standard::new(Some(&session), &[&page]).is_none());
+        assert!(Standard::new(None, &[&first, &bad], false).is_none());
+        assert!(Standard::new(Some(&session), &[&page], false).is_none());
     }
 
     #[test]
     fn redirects_and_empty_answers_can_be_the_same() {
         let to = |place: &str| answer(&format!("302 Found\r\nLocation: {place}"), "");
         let first = to("/orders/7?a=1");
-        let standard = Standard::new(None, &[&first, &first]).unwrap();
+        let standard = Standard::new(None, &[&first, &first], false).unwrap();
         assert_eq!(standard.judge(None, &to("/orders/7?a=2")), Verdict::Same);
         assert_eq!(standard.judge(None, &to("/login")), Verdict::Refused);
         let empty = answer("204 No Content", "");
-        let standard = Standard::new(None, &[&empty, &empty]).unwrap();
+        let standard = Standard::new(None, &[&empty, &empty], false).unwrap();
         assert_eq!(standard.judge(None, &empty), Verdict::Same);
     }
 
@@ -310,5 +335,39 @@ mod tests {
             judge(&owner, answer("200 OK", wrong)),
             Verdict::Different(_)
         ));
+    }
+
+    #[test]
+    fn graphql_refuses_with_200() {
+        let answer = |body: &str| Response {
+            head: "HTTP/1.1 200 OK\r\nContent-Type: application/json".into(),
+            body: body.as_bytes().to_vec(),
+        };
+        let own = answer(r#"{"data":{"order":{"id":1,"total":5},"me":{"id":7}}}"#);
+        let refusal = answer(r#"{"data":{"order":null},"errors":[{"message":"Not yours"}]}"#);
+        let partly = answer(
+            r#"{"data":{"order":{"id":1,"total":5},"me":null},"errors":[{"message":"No"}]}"#,
+        );
+        let broken = answer(
+            r#"{"errors":[{"message":"boom","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]}"#,
+        );
+        let standard = Standard::new(None, &[&own, &own], true).unwrap();
+        assert_eq!(standard.judge(None, &own), Verdict::Same);
+        assert_eq!(standard.judge(None, &refusal), Verdict::Refused);
+        assert!(matches!(
+            standard.judge(None, &partly),
+            Verdict::Different(_)
+        ));
+        assert!(matches!(
+            standard.judge(None, &broken),
+            Verdict::Different(_)
+        ));
+        // Nobody can be compared with an owner who gets nothing.
+        assert!(Standard::new(None, &[&refusal, &refusal], true).is_none());
+        // An owner may always miss something.
+        let standard = Standard::new(None, &[&partly, &partly], true).unwrap();
+        assert_eq!(standard.judge(None, &partly), Verdict::Same);
+        // Elsewhere such an answer is one like all others.
+        assert!(Standard::new(None, &[&refusal], false).is_some());
     }
 }

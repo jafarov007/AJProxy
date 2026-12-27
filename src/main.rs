@@ -7,6 +7,7 @@ mod codec;
 mod comparer;
 mod extensions;
 mod extract;
+mod graphql;
 mod har;
 mod insight;
 mod intruder;

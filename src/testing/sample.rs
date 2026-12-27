@@ -545,6 +545,84 @@ pub fn careless() -> Vec<HttpEntry> {
     entries.collect()
 }
 
+/// A shop that does everything in GraphQL.
+pub fn graphql() -> Vec<HttpEntry> {
+    let order = "query Order($id: ID!) {\n  order(id: $id) {\n    id\n    total\n    customer {\n      name\n      address\n    }\n    lines(first: 20) {\n      sku\n      count\n    }\n  }\n}";
+    let refund = "mutation RefundOrder($order: ID!, $amount: Float!, $reason: String) {\n  refundOrder(order: $order, amount: $amount, reason: $reason) {\n    id\n    status\n  }\n}";
+    let me = "query { me { id name role } cart { total } }";
+    let search = "query Search($text: String!, $first: Int = 20) { search(text: $text, first: $first) { id title } }";
+    let refused = r#"{"data":{"refundOrder":null},"errors":[{"message":"Not authorized","path":["refundOrder"],"extensions":{"code":"FORBIDDEN"}}]}"#;
+    let shown = r#"{"data":{"order":{"id":"1042","total":129.95,"customer":{"name":"Ada Moss","address":"Main Street 5"},"lines":[{"sku":"A-1","count":2}]}}}"#;
+    let list = [
+        (me, "{}", "{\"data\":{\"me\":{\"id\":\"7\",\"name\":\"Ada Moss\",\"role\":\"customer\"},\"cart\":{\"total\":0}}}"),
+        (search, "{\"text\":\"lamp\"}", "{\"data\":{\"search\":[]}}"),
+        (order, "{\"id\":\"1041\"}", shown),
+        (order, "{\"id\":\"1042\"}", shown),
+        (refund, "{\"order\":\"1042\",\"amount\":129.95,\"reason\":\"damaged\"}", refused),
+    ];
+    let entries = list.into_iter().enumerate();
+    let entries = entries.map(|(i, (query, variables, answer))| {
+        let variables: serde_json::Value = serde_json::from_str(variables).unwrap();
+        let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
+        HttpEntry {
+            id: 4001 + i as u32,
+            timestamp: time((14 * 3600 + 31 * 60 + i as i64) * 1000),
+            method: "POST".into(),
+            host: "graph.acme.test".into(),
+            path: "/graphql".into(),
+            url: "https://graph.acme.test/graphql".into(),
+            status_code: 200,
+            content_type: "application/json".into(),
+            length: answer.len(),
+            duration_ms: 38 + 7 * i as u64,
+            protocol: "HTTP/2".into(),
+            request_headers: format!(
+                "POST /graphql HTTP/2\r\nHost: graph.acme.test\r\nContent-Type: application/json\r\nAuthorization: Bearer 4f1c9a\r\nContent-Length: {}",
+                body.len()
+            ),
+            request_body: body.into(),
+            response_headers: "HTTP/2 200\r\nContent-Type: application/json".into(),
+            response_body: answer.into(),
+            ..Default::default()
+        }
+    });
+    entries.collect()
+}
+
+pub const SCHEMA: &str = r#"
+type Query {
+  "Who is logged in"
+  me: User
+  "What is in the cart"
+  cart: Cart
+  "One order with its lines"
+  order(id: ID!): Order
+  "Orders of all customers"
+  orders(status: Status, first: Int = 20, after: String): OrderConnection
+  "Products by words in their title"
+  search(text: String!, first: Int): [Product!]!
+}
+type Mutation {
+  "Give the money back"
+  refundOrder(order: ID!, amount: Float!, reason: String): Refund
+  "Change what somebody may do"
+  setRole(user: ID!, role: Role!, notify: Boolean): User
+  "Close an account for good"
+  deleteUser(id: ID!): Boolean
+}
+type Subscription { "Every new status of an order" orderChanged(id: ID!): Order }
+type User { id: ID! name: String role: Role email: String }
+type Cart { total: Float }
+type Order { id: ID! total: Float status: Status customer: User lines(first: Int): [Line] }
+type OrderConnection { edges: [OrderEdge] totalCount: Int }
+type OrderEdge { node: Order }
+type Line { sku: String count: Int }
+type Product { id: ID! title: String }
+type Refund { id: ID! status: String }
+enum Status { OPEN PAID }
+enum Role { ADMIN SUPPORT CUSTOMER }
+"#;
+
 /// The included extensions and one that the user wrote.
 pub fn installed() -> Vec<Arc<extensions::Extension>> {
     let mut list = extensions::load();

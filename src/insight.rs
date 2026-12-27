@@ -128,7 +128,7 @@ fn look(entries: &[Arc<HttpEntry>], findings: &[Issue]) -> Vec<Look> {
     let mut answered: HashSet<(&str, String)> = HashSet::new();
     for entry in entries {
         let entry = entry.as_ref();
-        let path = template(&entry.path);
+        let path = entry.place();
         match entry.status_code {
             0 => silent.entry(&entry.host).or_default().push(entry),
             403 => refused.entry((&entry.host, path)).or_default().push(entry),
@@ -147,10 +147,10 @@ fn look(entries: &[Arc<HttpEntry>], findings: &[Issue]) -> Vec<Look> {
     let mut broken: Vec<_> = broken.into_iter().collect();
     broken.sort_by_key(|(_, entries)| std::cmp::Reverse(entries.len()));
     for (host, entries) in broken {
-        let paths = names(entries.iter().map(|e| template(&e.path)));
+        let paths = names(entries.iter().map(|e| e.place()));
         let every_time = entries
             .iter()
-            .all(|e| !answered.contains(&(host, template(&e.path))));
+            .all(|e| !answered.contains(&(host, e.place())));
         let verb = if paths.contains(" and ") {
             "fail"
         } else {
@@ -178,7 +178,7 @@ fn look(entries: &[Arc<HttpEntry>], findings: &[Issue]) -> Vec<Look> {
     let mut silent: Vec<_> = silent.into_iter().collect();
     silent.sort_by_key(|(_, entries)| std::cmp::Reverse(entries.len()));
     for (host, entries) in silent {
-        let paths = names(entries.iter().map(|e| template(&e.path)));
+        let paths = names(entries.iter().map(|e| e.place()));
         let reason = entries.last().map_or("", |e| e.error.as_str());
         let reason = reason.lines().next().unwrap_or_default();
         found.push(Look {

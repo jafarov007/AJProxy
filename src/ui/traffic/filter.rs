@@ -245,7 +245,7 @@ impl FilterCriteria {
                 millis(&e.timestamp).is_some_and(|at| (from..to).contains(&at))
             })
             && any(&self.host_filters, &e.host)
-            && any(&self.path_filters, &e.path)
+            && (any(&self.path_filters, &e.path) || any(&self.path_filters, &e.place()))
             && (self.method_filters.is_empty()
                 || self
                     .method_filters

@@ -6,14 +6,14 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use super::dialog;
 use super::kit::*;
-use super::syntax::Language;
 use super::target_map::{page_switch, Action, Part};
+use crate::graphql::Kind;
 use crate::models::*;
 use crate::openapi::{self, Api, Operation};
 use crate::targets::Targets;
 
 const ROW: f32 = 33.0;
-const COLUMNS: [f32; 5] = [30.0, 64.0, 0.0, 164.0, 68.0];
+const COLUMNS: [f32; 5] = [30.0, 76.0, 0.0, 164.0, 68.0];
 /// More tabs at once would be of no use.
 const MOST_TABS: usize = 100;
 
@@ -127,7 +127,8 @@ pub fn receive(ctx: &egui::Context, state: &mut ApisState) {
 }
 
 fn open_file(ctx: &egui::Context, state: &mut ApisState) {
-    let kind: dialog::Kind = ("OpenAPI or Swagger", &["json", "yaml", "yml"]);
+    let kinds = &["json", "yaml", "yml", "graphql", "graphqls", "gql"];
+    let kind: dialog::Kind = ("OpenAPI, Swagger or GraphQL", kinds);
     let Some(path) = dialog::open("Open an API description", kind) else {
         return;
     };
@@ -153,7 +154,7 @@ pub fn render(
                 page_switch(ui, part);
                 file_button(ui, state);
             });
-            let hint = "Open an OpenAPI or Swagger file, in JSON or YAML, to see everything that an API can do as ready requests. If you captured one, right-click it in History.";
+            let hint = "Open a file of OpenAPI, Swagger or GraphQL to see everything that an API can do as ready requests. If you captured one, right-click it in History.";
             empty(ui, rest, icon::BRACKETS_CURLY, "No API description", hint);
         });
         return None;
@@ -297,7 +298,12 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
     let needle = state.query.trim().to_lowercase();
     let seen = |at: usize| state.seen.0.get(at).copied().unwrap_or(0);
     let is_shown = |(at, operation): &(usize, &Operation)| {
-        let texts = [&operation.path, &operation.summary, &operation.method];
+        let kind = operation.call.as_ref().map(|call| call.kind.word());
+        let texts = [
+            operation.name(),
+            &operation.summary,
+            kind.unwrap_or(&operation.method),
+        ];
         let mut texts = texts.iter().map(|text| text.to_lowercase());
         (!state.only_unseen || seen(*at) == 0) && texts.any(|text| text.contains(&needle))
     };
@@ -334,10 +340,27 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
         if flow(ui, place, 0.0, |ui| check(ui, &mut is_ticked, "")).changed() {
             toggled = Some(index);
         }
-        method(ui, table.cell(at, 1), &operation.method);
+        match &operation.call {
+            None => method(ui, table.cell(at, 1), &operation.method),
+            Some(call) => {
+                let (text, weight, color) = match call.kind {
+                    Kind::Query => ("query", W::Mono, p.t1),
+                    Kind::Mutation => ("mutation", W::MonoBold, p.t0),
+                    Kind::Subscription => ("subscr.", W::Mono, p.t1),
+                };
+                cell(
+                    ui,
+                    table.cell(at, 1),
+                    Align::Min,
+                    text,
+                    font(weight, 12.5),
+                    color,
+                );
+            }
+        }
         let place = table.cell(at, 2);
         let mono = font(W::Mono, 12.5);
-        let path = cell(ui, place, Align::Min, &operation.path, mono, p.t0);
+        let path = cell(ui, place, Align::Min, operation.name(), mono, p.t0);
         let place = place.with_min_x(path.right() + 14.0);
         if place.width() > 40.0 {
             let small = font(W::Regular, 12.5);
@@ -348,7 +371,7 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
             ui,
             table.cell(at, 3),
             Align::Min,
-            &operation.login,
+            needs(operation),
             small,
             p.t1,
         );
@@ -385,6 +408,15 @@ const TOOLS: [(&str, &str, Tool); 3] = [
     (icon::USERS, "Test who can see it", Tool::Access),
 ];
 
+const SOCKET: &str = "WebSocket";
+
+fn needs(operation: &Operation) -> &str {
+    match &operation.call {
+        Some(call) if call.kind == Kind::Subscription => SOCKET,
+        _ => &operation.login,
+    }
+}
+
 fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
     let p = pal();
     let operation = state
@@ -402,7 +434,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
     let mut y = rect.top() + 14.0;
     let place = Rect::from_min_size(pos2(left, y), vec2(width, 21.0));
     let title = match operation.summary.as_str() {
-        "" => &operation.path,
+        "" => operation.name(),
         summary => summary,
     };
     cell(ui, place, Align::Min, title, font(W::Semi, 15.0), p.t0);
@@ -413,6 +445,9 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
         count => format!("Seen {} times in the captured traffic", thousands(count)),
     };
     let needs = match operation.login.as_str() {
+        _ if needs(operation) == SOCKET => {
+            ". Most servers send these over a WebSocket, and refuse this request".to_string()
+        }
         "" => String::new(),
         login => format!(". It needs a login: {login}. A session can put it in"),
     };
@@ -442,15 +477,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
     );
     match &request {
         Some(request) => {
-            let text = &request.draft.text;
-            code_view(
-                ui,
-                rest,
-                "described",
-                text,
-                Language::Http,
-                &Notes::default(),
-            );
+            super::traffic::message(ui, rest, "described", &request.draft.text);
         }
         None => {
             let hint =

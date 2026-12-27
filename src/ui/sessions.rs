@@ -5,6 +5,7 @@ use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Sense, Ui};
 use std::sync::Arc;
 
 use super::access::page_switch;
+use super::graphql::view_switch;
 use super::intercept::draft_edit;
 use super::kit::*;
 use super::settings::controls;
@@ -615,10 +616,10 @@ fn request(ui: &mut Ui, rect: Rect, state: &mut SessionsState, id: StepId) {
     };
     let written = state.address.as_ref().filter(|(of, _)| *of == id);
     let mut address = written.map_or_else(|| address_of(&step.target), |(_, text)| text.clone());
-    let as_hex = &mut state.as_hex;
+    let view = &mut state.view;
     let mut now = None;
     let rest = header(ui, rect, "Request", Tone::Request, |ui| {
-        seg(ui, as_hex, &[(false, "Text"), (true, "Hex")], true);
+        view_switch(ui, view, &step.draft);
         let width = (ui.available_width() - 14.0).clamp(80.0, 230.0);
         let target = Target::from_url(address.trim());
         let response = field(width)
@@ -641,7 +642,7 @@ fn request(ui: &mut Ui, rect: Rect, state: &mut SessionsState, id: StepId) {
         rest,
         &name,
         &mut step.draft,
-        state.as_hex,
+        state.view,
         &Notes::default(),
     );
 }

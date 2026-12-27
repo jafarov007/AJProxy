@@ -164,7 +164,7 @@ pub(super) fn table(
                 ui.painter().galley(pos2(x, top), note, p.t0);
                 place.max.x = x - 26.0;
             }
-            cell(ui, place, Align::Min, &entry.path, mono, text);
+            path_cell(ui, place, &entry.path, entry.operations(), text);
             status(ui, table.cell(at, 4), entry.status_code);
             cell(
                 ui,

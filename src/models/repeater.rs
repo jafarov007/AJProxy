@@ -35,7 +35,7 @@ pub struct RepeaterTab {
     #[serde(default = "once")]
     pub copies: String,
     #[serde(skip)]
-    pub as_hex: bool,
+    pub view: super::MessageView,
     #[serde(skip)]
     pub is_raw: bool,
 }
@@ -116,7 +116,7 @@ impl RepeaterTab {
             without_session: false,
             in_group: false,
             copies: once(),
-            as_hex: false,
+            view: Default::default(),
             is_raw: false,
         }
     }

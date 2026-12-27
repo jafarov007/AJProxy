@@ -288,6 +288,7 @@ fn from_har(har: Entry) -> Option<(HttpEntry, Mark)> {
         response_headers,
         response_body,
         error,
+        ..Default::default()
     };
     let color = har
         .color

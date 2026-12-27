@@ -9,6 +9,7 @@ use egui::util::cache::{ComputerMut, FrameCache};
 use egui::{Color32, TextFormat};
 use std::sync::Arc;
 
+use crate::graphql::document::{self, TokenKind};
 use crate::theme::*;
 
 /// Larger texts are shown without colours to keep typing and scrolling smooth.
@@ -25,6 +26,9 @@ pub enum Language {
     /// Only a body.
     Body,
     Script,
+    GraphQl,
+    /// A request with GraphQL below its headers.
+    HttpGraphQl,
     Plain,
 }
 
@@ -124,9 +128,20 @@ fn highlight(text: &str, language: Language) -> LayoutJob {
         return out.job;
     }
 
+    if language == Language::GraphQl {
+        graphql_text(&mut out, text);
+        return out.job;
+    }
     let mut in_body = language == Language::Body;
+    let mut at = 0;
     for (index, raw) in text.split_inclusive('\n').enumerate() {
         let line = raw.trim_end_matches(['\r', '\n']);
+        at += raw.len();
+        if language == Language::HttpGraphQl && line.is_empty() {
+            out.put(raw, p.t2);
+            graphql_text(&mut out, &text[at..]);
+            break;
+        }
         if language == Language::Script {
             script_line(&mut out, line);
         } else if in_body {
@@ -228,6 +243,43 @@ fn json_line(out: &mut Writer, line: &str) {
         };
         out.put(&rest[..len], color);
         rest = &rest[len..];
+    }
+}
+
+fn graphql_text(out: &mut Writer, text: &str) {
+    const WORDS: [&str; 6] = [
+        "query",
+        "mutation",
+        "subscription",
+        "fragment",
+        "on",
+        "null",
+    ];
+    let p = pal();
+    let mut depth = 0;
+    for token in document::tokens(text) {
+        let is_key = || {
+            let next = text[token.at + token.text.len()..].trim_start();
+            next.starts_with(':')
+        };
+        match token.text {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            _ => {}
+        }
+        let color = match token.kind {
+            TokenKind::Comment | TokenKind::Space => p.t2,
+            TokenKind::Sign => p.t1,
+            // The variables of a request follow its query.
+            TokenKind::Text if depth > 0 && is_key() => p.key,
+            TokenKind::Text => p.string,
+            TokenKind::Number => p.number,
+            TokenKind::Variable => p.key,
+            TokenKind::Name if matches!(token.text, "true" | "false") => p.number,
+            TokenKind::Name if WORDS.contains(&token.text) && !is_key() => p.key,
+            TokenKind::Name => p.t0,
+        };
+        out.put(token.text, color);
     }
 }
 

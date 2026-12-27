@@ -405,14 +405,19 @@ fn endpoint_row(
     let text = if is_on { p.t0 } else { p.t1 };
     let mut place = table.cell(rect, 0);
     place.min.x = rect.left() + 62.0;
-    cell(
-        ui,
-        place,
-        Align::Min,
-        &endpoint.path,
-        font(W::Mono, 12.5),
-        p.t0,
-    );
+    // The name comes first, as the end is cut in a narrow window.
+    let (name, kind) = match endpoint.operation.as_ref().and_then(|own| own.kind) {
+        None => (endpoint.title(), ""),
+        Some(kind) => {
+            let name = endpoint.title().strip_prefix(kind.word());
+            (name.unwrap_or(endpoint.title()).trim_start(), kind.word())
+        }
+    };
+    let end = cell(ui, place, Align::Min, name, font(W::Mono, 12.5), p.t0).right();
+    let rest = place.with_min_x(end + 9.0);
+    if rest.width() > 55.0 {
+        cell(ui, rest, Align::Min, kind, font(W::Regular, 12.5), p.t2);
+    }
     let right = |ui: &Ui, column: usize, value: &str, size: f32, color| {
         cell(
             ui,
@@ -539,15 +544,18 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
         ui,
         line(rect.top() + 15.0, 19.0),
         Align::Min,
-        &endpoint.path,
+        endpoint.title(),
         font(W::MonoBold, 14.0),
         p.t0,
     );
-    let text = format!(
-        "{}, median {}",
-        host.name,
-        short_duration(endpoint.median_ms)
-    );
+    let place = match &endpoint.operation {
+        None => host.name.clone(),
+        Some(_) => {
+            let path = endpoint.path.split(' ').next().unwrap_or_default();
+            format!("{}{path}", host.name)
+        }
+    };
+    let text = format!("{place}, median {}", short_duration(endpoint.median_ms));
     cell(
         ui,
         line(rect.top() + 34.0, 16.0),
@@ -669,6 +677,25 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
                 Rect::from_min_size(pos2(left + 99.0, line.center().y - 4.0), vec2(width, 8.0));
             block(ui, bar, p.chart[status_class(code)]);
             y += 29.0;
+        }
+        if endpoint.failed > 0 {
+            let text = match endpoint.failed {
+                1 => "1 answer tells of errors, whatever its status".to_string(),
+                count => format!(
+                    "{} answers tell of errors, whatever their status",
+                    thousands(count)
+                ),
+            };
+            let width = space.right() - 18.0 - left;
+            y += 6.0
+                + paragraph(
+                    ui,
+                    pos2(left, y + 6.0),
+                    width,
+                    &text,
+                    12.5,
+                    status_text(500),
+                );
         }
         y + 12.0
     });

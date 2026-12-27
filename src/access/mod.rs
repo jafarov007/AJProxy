@@ -7,9 +7,10 @@ pub use compare::{Standard, Verdict};
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::graphql::{self, Operation};
 use crate::models::{Scope, Target};
 use crate::net::message::{remove_header, split_text, Request};
 use crate::net::{Client, Draft, Response};
@@ -40,6 +41,8 @@ pub struct Case {
     /// What the owner got when it was recorded.
     pub answer: Option<String>,
     pub is_on: bool,
+    #[serde(skip)]
+    operations: OnceLock<Vec<Operation>>,
 }
 
 impl Case {
@@ -52,6 +55,7 @@ impl Case {
             draft,
             answer,
             is_on: false,
+            operations: OnceLock::new(),
         };
         case.is_on = !case.may_change();
         case
@@ -71,7 +75,21 @@ impl Case {
     }
 
     pub fn may_change(&self) -> bool {
-        may_change(self.method(), self.path())
+        let asks = self.operations();
+        match asks.is_empty() || asks.iter().any(|own| own.kind.is_none()) {
+            true => may_change(self.method(), self.path()),
+            // All of them go to the same path with POST.
+            false => asks.iter().any(Operation::may_change),
+        }
+    }
+
+    /// What it asks for in GraphQL.
+    pub fn operations(&self) -> &[Operation] {
+        self.operations.get_or_init(|| {
+            let request = self.draft.to_request();
+            let parts = graphql::read(&request.head, &request.body);
+            parts.into_iter().map(|part| part.operation).collect()
+        })
     }
 }
 
@@ -251,7 +269,9 @@ fn test(client: &Client, plan: &Plan, case: &Case) -> Row {
         });
     }
     let known: Option<Vec<&Response>> = own.iter().map(|a| a.result.as_ref().ok()).collect();
-    let standard = known.and_then(|known| Standard::new(owner_session.as_deref(), &known));
+    let asks_graphql = !case.operations().is_empty();
+    let standard =
+        known.and_then(|known| Standard::new(owner_session.as_deref(), &known, asks_graphql));
     let judged = others.iter().map(|person| {
         let mut answer = send(client, person, &case.target, &request);
         let session = person.session();
