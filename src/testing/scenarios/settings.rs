@@ -165,6 +165,34 @@ fn rules_change_requests() {
 
 #[test]
 #[ignore = "a scenario"]
+fn a_header_only_goes_to_its_host() {
+    let site = Site::http();
+    let mut window = Window::open();
+    window.go("Settings");
+    window.click("Add header");
+    window.fill_last("Header", "Authorization");
+    window.fill("Value", "Bearer secret");
+    let mut scope = "* or host".to_string();
+    for (new, arrives) in [
+        ("7.0.0.1", false),
+        ("127.0.0.1.evil.net", false),
+        ("127.0.0.1", true),
+    ] {
+        if scope != "* or host" || window.sees(&scope) {
+            window.fill(&scope, new);
+        } else {
+            window.fill("*", new);
+        }
+        scope = new.to_string();
+        let path = format!("/for/{new}");
+        window.curl(&[&site.url(&path)]);
+        let head = site.wait_for(&path).head;
+        assert_eq!(head.contains("Bearer secret"), arrives, "{new}: {head}");
+    }
+}
+
+#[test]
+#[ignore = "a scenario"]
 fn the_certificate_can_be_replaced_and_moved() {
     let site = Site::https();
     let mut window = Window::open();

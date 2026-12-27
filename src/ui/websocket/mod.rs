@@ -73,7 +73,7 @@ fn scope_menu(ui: &mut Ui, connections: &[WsConnection]) {
     };
     menu(ui, "ws_scope", btn(title).caret(), |ui| {
         ui.set_width(280.0);
-        muted(ui, "Only from hosts that contain one of these texts");
+        muted(ui, "Only from these hosts and those below them");
         ui.add_space(6.0);
         let input_id = ui.id().with("ws_scope_input");
         let mut input: String = ui.data(|d| d.get_temp(input_id)).unwrap_or_default();

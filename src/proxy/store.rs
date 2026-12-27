@@ -75,17 +75,11 @@ pub fn is_ws_proxy_enabled() -> bool {
     WS_PROXY_ENABLED.load(Ordering::SeqCst)
 }
 
+/// Without any chosen hosts, all are.
 pub fn is_ws_host_in_scope(host: &str) -> bool {
-    if let Ok(lock) = WS_SCOPE_HOSTS.lock() {
-        if lock.is_empty() {
-            return true; // Empty scope means ALL hosts are in scope
-        }
-        let host_lower = host.to_lowercase();
-        lock.iter()
-            .any(|h| host_lower.contains(h) || h.contains(&host_lower))
-    } else {
-        true
-    }
+    WS_SCOPE_HOSTS.lock().map_or(true, |chosen| {
+        chosen.is_empty() || chosen.iter().any(|h| super::hosts::matches(h, host))
+    })
 }
 
 pub fn is_ws_conn_in_scope(conn_id: u32) -> bool {

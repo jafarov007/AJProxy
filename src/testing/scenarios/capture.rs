@@ -313,7 +313,7 @@ fn hosts_that_must_not_be_decrypted_are_left_alone() {
     let site = Site::https();
     let mut window = Window::open();
     window.go("Intercept");
-    window.fill("*.google.com, *.gstatic.com", "*.example.com, 127.0.0.1");
+    window.fill(crate::models::PASSED_ON, "*.example.com, 127.0.0.1");
     let trusted = crate::storage::dir().join("site.pem");
     std::fs::write(&trusted, site.authority.cert.to_pem().unwrap()).unwrap();
     // Now the certificate of the site itself has to arrive.

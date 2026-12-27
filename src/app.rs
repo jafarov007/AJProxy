@@ -69,7 +69,10 @@ impl AJProxyApp {
         if let Some(problem) = problem {
             toast_error(ctx, format!("The settings could not be read: {problem}"));
         }
-        let settings = settings.unwrap_or_default();
+        let mut settings = settings.unwrap_or_default();
+        if settings.passthrough_hosts == crate::models::PASSED_ON_AT_FIRST {
+            settings.passthrough_hosts = crate::models::PASSED_ON.into();
+        }
         let (workspace_file, workspace, problem) =
             JsonFile::open::<Workspace>(dir.join("workspace.json"));
         if let Some(problem) = problem {

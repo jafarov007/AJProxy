@@ -468,6 +468,12 @@ impl Default for ProxyListenerConfig {
     }
 }
 
+/// What browsers load for themselves, and videos.
+pub const PASSED_ON: &str =
+    "*.google.com, *.gstatic.com, *.googlevideo.com, *.gvt1.com, *.ytimg.com";
+/// The same in the first version, which passed the videos on without telling.
+pub const PASSED_ON_AT_FIRST: &str = "*.google.com, *.gstatic.com";
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -499,7 +505,7 @@ impl Default for AppSettings {
         Self {
             intercept_requests: true,
             intercept_responses: false,
-            passthrough_hosts: "*.google.com, *.gstatic.com".into(),
+            passthrough_hosts: PASSED_ON.into(),
             listeners: vec![ProxyListenerConfig::default()],
             cert_message: None,
             filter_scripts_styles_fonts: true,

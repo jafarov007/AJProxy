@@ -93,6 +93,6 @@ fn times(count: usize) -> String {
 }
 
 fn passes(settings: &AppSettings, host: &str) -> bool {
-    let mut hosts = settings.passthrough_hosts.split(',').map(str::trim);
-    hosts.any(|known| known.eq_ignore_ascii_case(host))
+    let mut hosts = settings.passthrough_hosts.split(',');
+    hosts.any(|pattern| crate::proxy::hosts::matches(pattern, host))
 }

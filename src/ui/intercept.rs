@@ -153,7 +153,7 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
             .hint("*.example.com, bank.com")
             .show(ui, &mut settings.passthrough_hosts)
             .on_hover_text(
-                "Their TLS traffic passes through untouched. Separate hosts with commas.",
+                "Their TLS traffic passes through untouched, also of everything below them. Separate hosts with commas.",
             )
     });
     let mut text = "Event streams and responses above 10 MB are never held.".to_string();

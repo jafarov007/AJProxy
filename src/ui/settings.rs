@@ -323,7 +323,10 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
                 let field_width = ((width - 212.0) / 2.0).clamp(90.0, 200.0);
                 changed |= toggle(ui, &mut rule.enabled, false).changed();
                 let host = field(112.0).mono().hint("* or host");
-                changed |= host.show(ui, &mut rule.scope).changed();
+                let host = host.show(ui, &mut rule.scope).on_hover_text(
+                    "example.com also stands for everything below it, * for all hosts",
+                );
+                changed |= host.changed();
                 let name = field(field_width).mono().hint("Header");
                 changed |= name.show(ui, &mut rule.header_name).changed();
                 let (place, _) = ui.allocate_exact_size(vec2(13.0, 18.0), Sense::hover());
