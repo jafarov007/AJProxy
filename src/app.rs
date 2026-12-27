@@ -144,6 +144,7 @@ impl AJProxyApp {
             return;
         }
         self.kept_traffic = Some(self.settings.keep_traffic);
+        crate::problems::keep_file(self.settings.keep_traffic);
         if self.settings.keep_traffic {
             // Fails in a second window, which then only shows its own traffic.
             match store::start_archives(&storage::dir()) {
@@ -333,7 +334,7 @@ impl AJProxyApp {
             .and_then(|()| self.save())
             .and_then(|()| self.finish_saving());
         if let Err(error) = saved {
-            eprintln!("[AJProxy] Could not save the settings: {error}");
+            crate::problems::tell("The settings could not be saved", error);
         }
         store::stop_archives(false);
     }

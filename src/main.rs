@@ -9,6 +9,7 @@ mod insight;
 mod intruder;
 mod models;
 mod net;
+mod problems;
 mod proxy;
 mod repeater;
 mod storage;
@@ -39,8 +40,9 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    problems::watch_for_crashes();
     if let Err(error) = proxy::cert::authority() {
-        eprintln!("[AJProxy] The CA certificate is not usable: {error}");
+        problems::tell("The CA certificate is not usable", error);
     }
 
     let options = NativeOptions {

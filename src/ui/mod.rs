@@ -8,6 +8,7 @@ pub mod hex;
 mod icons;
 pub mod intercept;
 pub mod kit;
+pub mod problems;
 pub mod repeater;
 pub mod settings;
 pub mod shell;

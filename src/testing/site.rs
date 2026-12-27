@@ -78,6 +78,15 @@ impl Site {
         format!("127.0.0.1:{}", self.port)
     }
 
+    /// The file with the certificate that this server is signed with.
+    pub fn certificate(&self) -> std::path::PathBuf {
+        let file = home::home_dir()
+            .unwrap()
+            .join(format!("site-{}.pem", self.port));
+        std::fs::write(&file, self.authority.cert.to_pem().unwrap()).unwrap();
+        file
+    }
+
     pub fn url(&self, path: &str) -> String {
         let scheme = if self.is_tls { "https" } else { "http" };
         format!("{scheme}://{}{path}", self.host())

@@ -15,6 +15,7 @@ mod intercept;
 mod intruder;
 mod load;
 mod looks;
+mod problems;
 mod programs;
 mod repeater;
 mod settings;

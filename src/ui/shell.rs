@@ -336,6 +336,7 @@ pub fn top_bar(
         if listener_chip(ui, settings).clicked() {
             action.go_to = Some(Tab::Settings);
         }
+        super::problems::chip(ui, settings);
     });
     action
 }

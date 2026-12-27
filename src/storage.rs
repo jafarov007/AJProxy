@@ -18,7 +18,7 @@ pub fn dir() -> PathBuf {
 
 /// Options for files that only the user may read, as they hold passwords
 /// and tokens.
-fn private(options: &mut OpenOptions) -> &mut OpenOptions {
+pub fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
@@ -315,7 +315,7 @@ fn lock(file: &File) -> io::Result<()> {
 
 fn report(result: io::Result<()>) {
     if let Err(error) = result {
-        eprintln!("[AJProxy] Could not save traffic: {error}");
+        crate::problems::tell("Traffic could not be saved", error);
     }
 }
 

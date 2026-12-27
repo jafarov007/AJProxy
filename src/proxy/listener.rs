@@ -147,7 +147,7 @@ fn accept(socket: &TcpListener, options: &Arc<Options>) {
                 thread::spawn(move || handle_client(client, &options));
             }
             Err(error) => {
-                eprintln!("[AJProxy] Could not accept a connection: {error}");
+                crate::problems::tell("A connection could not be accepted", error);
                 // Happens when no more files can be opened. Do not spin.
                 thread::sleep(Duration::from_millis(100));
             }

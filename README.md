@@ -161,6 +161,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Several listeners at once, each with its own HTTP version
 - Passes chosen hosts through without decrypting them
+- Names programs that refuse its certificate, and other problems, in the top bar
 - Creates its own certificate authority, or imports yours
 
 ### Keyboard
@@ -211,6 +212,7 @@ Many mobile apps do not trust certificates that the user installed. Their traffi
 Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and stays on your computer: settings, open tabs, extensions, captured traffic and the certificate authority.
 
 - Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
+- `problems.log` in the same folder lists what went wrong, with the names of hosts but without any messages. It helps when you report an error.
 - Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
 
 ## Limits
