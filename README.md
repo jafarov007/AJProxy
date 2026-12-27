@@ -164,6 +164,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Passes chosen hosts through without decrypting them
 - Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
+- Keeps the traffic, tabs and marks of each job in a project of its own
 - Creates its own certificate authority, or imports yours
 - Shows client certificates (`.p12`, `.pfx` or PEM) to the servers that you choose
 

@@ -34,6 +34,15 @@ fn close(tab: &mut WsRepeaterTab, reason: &str) {
     tab.log.push(WsLogLine::Note(reason.to_string()));
 }
 
+/// Ends the connections of tabs that will be put away.
+pub fn close_all(tabs: &mut [WsRepeaterTab]) {
+    for tab in tabs {
+        if tab.state != WsState::Closed {
+            close(tab, "Closed with the project");
+        }
+    }
+}
+
 /// Takes in what happened to the sockets since the last frame.
 pub fn receive(tabs: &mut [WsRepeaterTab]) {
     let events = EVENTS

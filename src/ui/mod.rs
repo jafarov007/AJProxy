@@ -9,6 +9,7 @@ pub mod intercept;
 pub mod intruder;
 pub mod kit;
 pub mod problems;
+pub mod projects;
 pub mod repeater;
 pub mod settings;
 pub mod shell;

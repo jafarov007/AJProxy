@@ -17,6 +17,7 @@ mod load;
 mod looks;
 mod problems;
 mod programs;
+mod projects;
 mod repeater;
 mod settings;
 mod start;

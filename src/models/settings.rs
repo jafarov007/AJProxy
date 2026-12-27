@@ -180,6 +180,8 @@ pub struct AppSettings {
     pub intercept_responses: bool,
     pub passthrough_hosts: String,
     pub listeners: Vec<ProxyListenerConfig>,
+    /// The name of the open project, empty for the first one.
+    pub project: String,
     pub upstream_proxy: UpstreamProxy,
     pub client_certificates: Vec<ClientCertificate>,
     /// Result of the last certificate action.
@@ -208,6 +210,7 @@ impl Default for AppSettings {
             intercept_responses: false,
             passthrough_hosts: PASSED_ON.into(),
             listeners: vec![ProxyListenerConfig::default()],
+            project: String::new(),
             upstream_proxy: UpstreamProxy::default(),
             client_certificates: vec![],
             cert_message: None,

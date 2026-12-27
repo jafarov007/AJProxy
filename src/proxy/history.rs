@@ -11,6 +11,8 @@ use crate::storage::{Archive, Backlog};
 use crate::wake::wake_ui;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+/// Requests with lower numbers belong to traffic that was put aside.
+static FIRST_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_WS_CONN_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_WS_FRAME_ID: AtomicU32 = AtomicU32::new(1);
 static CAPTURES_FRAMES: AtomicBool = AtomicBool::new(true);
@@ -61,76 +63,162 @@ pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut archives = ARCHIVES
         .lock()
         .map_err(|_| io::Error::other("not available"))?;
-    let (traffic, entries, kept_traffic) =
-        Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
-    let (sockets, records, kept_sockets) =
-        Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
+    let (opened, kept) = Opened::open(dir)?;
+    *archives = opened.load();
+    Ok(kept)
+}
 
-    if let Ok(mut log) = TRAFFIC.lock() {
-        let current = log.entries();
-        for entry in entries {
-            NEXT_ID.fetch_max(entry.id + 1, Ordering::SeqCst);
-            let size = entry_size(&entry);
-            log.push(Arc::new(entry), size);
+/// Puts the traffic of another folder in place of the current one, which is
+/// saved until then. If that folder cannot be used, nothing changes.
+pub fn switch_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    // New traffic waits for this lock, so it belongs to one or the other.
+    let mut archives = ARCHIVES
+        .lock()
+        .map_err(|_| io::Error::other("not available"))?;
+    let (opened, kept) = Opened::open(dir)?;
+    if let (Some(sockets), Ok(connections)) = (&archives.sockets, WS_CONNECTIONS.lock()) {
+        for connection in connections.iter().filter(|c| c.status == "Active") {
+            let mut record = connection.clone();
+            record.status = "Went on in another project".into();
+            sockets.append(Arc::new(WsRecord::Connection(record)), 256);
         }
-        if log.has_dropped() {
-            // The file has more than fits.
-            traffic.replace(log.entries(), log.bytes());
-        } else {
-            traffic.set_size(log.bytes());
-            for entry in current {
+    }
+    // This waits until everything is written.
+    *archives = Archives::default();
+    if let Ok(mut traffic) = TRAFFIC.lock() {
+        traffic.clear();
+    }
+    if let (Ok(mut connections), Ok(mut frames)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) {
+        forget_sockets(&mut connections, &mut frames);
+    }
+    *archives = opened.load();
+    wake_ui();
+    Ok(kept)
+}
+
+/// Files that nobody else uses, with their content.
+struct Opened {
+    traffic: (Archive<HttpEntry>, Vec<HttpEntry>),
+    sockets: (Archive<WsRecord>, Vec<WsRecord>),
+}
+
+impl Opened {
+    fn open(dir: &Path) -> io::Result<(Self, Vec<PathBuf>)> {
+        let (traffic, entries, kept_traffic) = Archive::open(dir.join("http_history.dat"))?;
+        let (sockets, records, kept_sockets) = Archive::open(dir.join("websocket_history.dat"))?;
+        let opened = Self {
+            traffic: (traffic, entries),
+            sockets: (sockets, records),
+        };
+        Ok((
+            opened,
+            kept_traffic.into_iter().chain(kept_sockets).collect(),
+        ))
+    }
+
+    fn load(self) -> Archives {
+        let (traffic, entries) = self.traffic;
+        if let Ok(mut log) = TRAFFIC.lock() {
+            let current = log.entries();
+            for entry in entries {
+                NEXT_ID.fetch_max(entry.id + 1, Ordering::SeqCst);
                 let size = entry_size(&entry);
-                traffic.append(entry, size);
+                log.push(Arc::new(entry), size);
             }
-        }
-    }
-    if let (Ok(mut connections), Ok(mut log)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) {
-        let mut current = Vec::new();
-        for connection in connections.iter() {
-            current.push(WsRecord::Connection(connection.clone()));
-        }
-        current.extend(log.entries().into_iter().map(WsRecord::Message));
-        for record in records {
-            match record {
-                WsRecord::Connection(mut connection) => {
-                    NEXT_WS_CONN_ID.fetch_max(connection.id + 1, Ordering::SeqCst);
-                    if connection.status == "Active" {
-                        connection.status = "Closed when AJProxy ended".into();
-                    }
-                    connection.message_count = 0;
-                    connections.retain(|c| c.id != connection.id);
-                    connections.push(connection);
-                }
-                WsRecord::Message(frame) => {
-                    NEXT_WS_FRAME_ID.fetch_max(frame.id as u32 + 1, Ordering::SeqCst);
-                    let size = frame_size(&frame);
-                    log.push(frame, size);
+            FIRST_ID.store(NEXT_ID.load(Ordering::SeqCst), Ordering::SeqCst);
+            if log.has_dropped() {
+                // The file has more than fits.
+                traffic.replace(log.entries(), log.bytes());
+            } else {
+                traffic.set_size(log.bytes());
+                for entry in current {
+                    let size = entry_size(&entry);
+                    traffic.append(entry, size);
                 }
             }
         }
-        let mut counts = std::collections::HashMap::new();
-        for frame in log.entries() {
-            *counts.entry(frame.connection_id).or_insert(0) += 1;
+        let (sockets, records) = self.sockets;
+        if let (Ok(mut connections), Ok(mut log)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) {
+            load_sockets(&sockets, records, &mut connections, &mut log);
         }
-        for connection in connections.iter_mut() {
-            connection.message_count = counts.get(&connection.id).copied().unwrap_or(0);
-        }
-        connections.sort_by_key(|c| c.id);
-        if log.has_dropped() {
-            sockets.replace(socket_records(&connections, &log), log.bytes());
-        } else {
-            sockets.set_size(log.bytes());
-            for record in current {
-                let size = record_size(&record);
-                sockets.append(Arc::new(record), size);
-            }
+        Archives {
+            traffic: Some(traffic),
+            sockets: Some(sockets),
         }
     }
-    *archives = Archives {
-        traffic: Some(traffic),
-        sockets: Some(sockets),
+}
+
+fn load_sockets(
+    archive: &Archive<WsRecord>,
+    records: Vec<WsRecord>,
+    connections: &mut Vec<WsConnection>,
+    log: &mut Log<WsFrameEntry>,
+) {
+    let mut current = Vec::new();
+    for connection in connections.iter() {
+        current.push(WsRecord::Connection(connection.clone()));
+    }
+    current.extend(log.entries().into_iter().map(WsRecord::Message));
+
+    // Connections that are still open keep their numbers, as their threads
+    // know them. The ones in the file may have to get others.
+    let open: Vec<u32> = connections.iter().map(|c| c.id).collect();
+    for record in &records {
+        match record {
+            WsRecord::Connection(c) => NEXT_WS_CONN_ID.fetch_max(c.id + 1, Ordering::SeqCst),
+            WsRecord::Message(f) => NEXT_WS_FRAME_ID.fetch_max(f.id as u32 + 1, Ordering::SeqCst),
+        };
+    }
+    let mut renamed = std::collections::HashMap::new();
+    let mut number = |id: u32| match open.contains(&id) {
+        true => *renamed.entry(id).or_insert_with(next_ws_conn_id),
+        false => id,
     };
-    Ok(kept_traffic.into_iter().chain(kept_sockets).collect())
+    for record in records {
+        match record {
+            WsRecord::Connection(mut connection) => {
+                connection.id = number(connection.id);
+                if connection.status == "Active" {
+                    connection.status = "Closed when AJProxy ended".into();
+                }
+                connection.message_count = 0;
+                connections.retain(|c| c.id != connection.id);
+                connections.push(connection);
+            }
+            WsRecord::Message(mut frame) => {
+                let id = number(frame.connection_id);
+                if id != frame.connection_id {
+                    Arc::make_mut(&mut frame).connection_id = id;
+                }
+                let size = frame_size(&frame);
+                log.push(frame, size);
+            }
+        }
+    }
+    let mut counts = std::collections::HashMap::new();
+    for frame in log.entries() {
+        *counts.entry(frame.connection_id).or_insert(0) += 1;
+    }
+    for connection in connections.iter_mut() {
+        connection.message_count = counts.get(&connection.id).copied().unwrap_or(0);
+    }
+    connections.sort_by_key(|c| c.id);
+    if log.has_dropped() || !renamed.is_empty() {
+        archive.replace(socket_records(connections, log), log.bytes());
+    } else {
+        archive.set_size(log.bytes());
+        for record in current {
+            let size = record_size(&record);
+            archive.append(Arc::new(record), size);
+        }
+    }
+}
+
+/// All messages and closed connections. Open ones stay listed.
+fn forget_sockets(connections: &mut Vec<WsConnection>, frames: &mut Log<WsFrameEntry>) {
+    frames.clear();
+    connections.retain(|c| c.status == "Active");
+    connections.iter_mut().for_each(|c| c.message_count = 0);
 }
 
 /// Writes what is left and closes the files.
@@ -203,9 +291,7 @@ pub fn clear_ws_history() {
     let (Ok(mut connections), Ok(mut frames)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) else {
         return;
     };
-    frames.clear();
-    connections.retain(|c| c.status == "Active");
-    connections.iter_mut().for_each(|c| c.message_count = 0);
+    forget_sockets(&mut connections, &mut frames);
     if let Some(archive) = archives.as_ref().ok().and_then(|a| a.sockets.as_ref()) {
         archive.clear();
         for connection in connections.iter() {
@@ -254,7 +340,12 @@ pub fn push_ws_connection(conn: WsConnection) {
     });
 }
 
-pub fn push_captured_entry(entry: HttpEntry) {
+pub fn push_captured_entry(mut entry: HttpEntry) {
+    // It was already on its way when other traffic was put in place, which
+    // may have the same number.
+    if entry.id < FIRST_ID.load(Ordering::SeqCst) {
+        entry.id = next_entry_id();
+    }
     let entry = Arc::new(entry);
     let size = entry_size(&entry);
     crate::extensions::captured(&entry);

@@ -132,6 +132,43 @@ fn part_find_the_mark() {
     assert_eq!(window.app.marks.get(id).unwrap().note, "look at this again");
 }
 
+#[test]
+#[ignore = "a scenario"]
+fn the_last_project_is_opened_again() {
+    run_part("part_leave_a_project_open");
+    run_part("part_find_the_project");
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_leave_a_project_open() {
+    let site = Site::http();
+    let mut window = Window::open();
+    window.visit(&[site.url("/in-the-first")]);
+    window.go("Settings");
+    window.fill("New project", "Acme");
+    window.click("Create");
+    window.visit(&[site.url("/in-acme")]);
+    window.app.close();
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_find_the_project() {
+    let mut window = Window::open();
+    window.go("History");
+    window.wait_for("/in-acme");
+    window.must_see(&["Acme"]);
+    window.must_not_see(&["/in-the-first"]);
+    window.app.close();
+
+    // Somebody has deleted the folder.
+    std::fs::remove_dir_all(crate::storage::project_dir("Acme")).unwrap();
+    let mut window = Window::open();
+    window.go("History");
+    window.wait_for("/in-the-first");
+}
+
 const KEPT: [&str; 4] = [
     "http_history.dat",
     "websocket_history.dat",

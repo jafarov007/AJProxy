@@ -1,16 +1,23 @@
 use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
-use super::{dialog, kit::*};
+use super::{dialog, kit::*, projects};
 use crate::models::*;
 use crate::proxy::listener::{self, State};
 use crate::proxy::{cert, cert_installer, filters};
 use crate::theme::Appearance;
 
-const PAD: f32 = 20.0;
-const ROW: f32 = 38.0;
+pub(super) const PAD: f32 = 20.0;
+pub(super) const ROW: f32 = 38.0;
 
-/// `hidden` counts the requests that each noise filter hides.
-pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usize; 3]) {
+/// `hidden` counts the requests that each noise filter hides. Returns the
+/// project to open.
+pub fn render(
+    ui: &mut Ui,
+    rect: Rect,
+    settings: &mut AppSettings,
+    hidden: [usize; 3],
+) -> Option<String> {
+    let mut project = None;
     let [left, right] = draggable(ui, "settings", rect, false, -512.0, 470.0);
     pane(ui, left, "traffic", |ui| {
         scroll(ui, "settings_left", left, |ui, space| {
@@ -24,7 +31,11 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
             );
             y = upstream_proxy(ui, space, line(ui, space, y), &mut settings.upstream_proxy);
             y = noise(ui, space, line(ui, space, y), settings, hidden);
-            saved_data(ui, space, line(ui, space, y), settings)
+            y = saved_data(ui, space, line(ui, space, y), settings);
+            if settings.keep_traffic {
+                y = projects::list(ui, space, y - 8.0, settings, &mut project);
+            }
+            y
         });
     });
     pane(ui, right, "computer", |ui| {
@@ -41,6 +52,7 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
             appearance(ui, space, line(ui, space, y), settings)
         });
     });
+    project
 }
 
 fn line(ui: &Ui, space: Rect, y: f32) -> f32 {
@@ -83,7 +95,7 @@ fn section(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &s
 
 /// A row of controls with others at its right end. `right` is drawn first,
 /// from the edge.
-fn controls(
+pub(super) fn controls(
     ui: &mut Ui,
     space: Rect,
     y: f32,
@@ -475,11 +487,12 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
             &mut settings.keep_traffic,
             "Keep traffic and open tabs between starts",
         )
-        .on_hover_text("Turning this off deletes the saved files");
+        .on_hover_text("Turning this off deletes the saved files of the open project");
         let place = Rect::from_min_size(pos2(space.left(), y), vec2(space.width() - PAD, 27.0));
         flow_right(ui, place, 0.0, |ui| {
-            let folder = crate::storage::dir().to_string_lossy().into_owned();
-            let text = format!("{} saved", rounded_size(saved_size(ui)));
+            let folder = crate::storage::project_dir(&settings.project);
+            let text = format!("{} saved", projects::saved_size(ui, &settings.project));
+            let folder = folder.to_string_lossy().into_owned();
             if text_link(ui, &text)
                 .on_hover_text(format!("In {folder}\nClick to copy the path"))
                 .clicked()
@@ -489,38 +502,6 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         });
     });
     y + 13.0
-}
-
-fn rounded_size(bytes: u64) -> String {
-    match bytes >> 20 {
-        0 => short_size(bytes as usize),
-        megabytes => format!("{} MB", thousands(megabytes as usize)),
-    }
-}
-
-/// Size of the files with traffic, looked up every few seconds.
-fn saved_size(ui: &Ui) -> u64 {
-    #[cfg(test)]
-    if crate::testing::draws_pages() {
-        return 24 << 20;
-    }
-    let id = egui::Id::new("saved_size");
-    let now = ui.input(|i| i.time);
-    let known: Option<(f64, u64)> = ui.data(|d| d.get_temp(id));
-    if let Some((_, size)) = known.filter(|(at, _)| now - at < 5.0) {
-        return size;
-    }
-    let files = std::fs::read_dir(crate::storage::dir())
-        .into_iter()
-        .flatten()
-        .flatten();
-    let size = files
-        .filter_map(|file| file.metadata().ok())
-        .filter(|data| data.is_file())
-        .map(|data| data.len())
-        .sum();
-    ui.data_mut(|d| d.insert_temp(id, (now, size)));
-    size
 }
 
 /// Who trusts the certificate already.
