@@ -309,7 +309,8 @@ fn payloads_come_from_files_and_numbers() {
     window.click("Set 1");
     window.wait_for("The file cannot be read");
     window.click("Start attack");
-    window.must_see(&["Set 1: The file cannot be read"]);
+    // It is read again for this, in the background.
+    window.wait_for("Set 1: The file cannot be read");
     std::fs::write(&list, "back\n").unwrap();
     let before = site.received().len();
     window.click("Start attack");
