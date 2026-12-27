@@ -7,6 +7,7 @@ use std::time::Duration;
 use openssl::ssl::{SslConnector, SslMethod, SslStream, SslVerifyMode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use super::identity;
 use super::upstream::{self, Route};
 use crate::models::Target;
 
@@ -202,7 +203,7 @@ pub fn connect_by(
     stream.set_write_timeout(Some(io_timeout))?;
 
     let stream = if target.is_tls {
-        Stream::Tls(Box::new(start_tls(target.host_name(), stream, offer)?))
+        Stream::Tls(Box::new(start_tls(target, stream, offer)?))
     } else {
         Stream::Plain(stream)
     };
@@ -220,8 +221,16 @@ fn dial(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
     Err(last_error)
 }
 
-fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStream<Wire>> {
+fn start_tls(target: &Target, stream: TcpStream, offer: Offer) -> io::Result<SslStream<Wire>> {
+    let host = target.host_name();
     let mut builder = SslConnector::builder(SslMethod::tls())?;
+    if let Some(identity) = identity::of(target)? {
+        builder.set_certificate(&identity.cert)?;
+        builder.set_private_key(&identity.key)?;
+        for cert in &identity.chain {
+            builder.add_extra_chain_cert(cert.clone())?;
+        }
+    }
     builder.set_verify(SslVerifyMode::NONE);
     match offer {
         // Old servers never see the extension this way.

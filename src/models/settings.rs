@@ -144,6 +144,29 @@ impl Default for UpstreamProxy {
     }
 }
 
+/// A certificate that shows a server who is there.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClientCertificate {
+    pub enabled: bool,
+    /// The only host that gets to see it. Empty for none.
+    pub host: String,
+    /// One file, or two if the private key is in its own.
+    pub files: Vec<String>,
+    pub password: String,
+}
+
+impl Default for ClientCertificate {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            host: String::new(),
+            files: vec![],
+            password: String::new(),
+        }
+    }
+}
+
 /// What browsers load for themselves, and videos.
 pub const PASSED_ON: &str =
     "*.google.com, *.gstatic.com, *.googlevideo.com, *.gvt1.com, *.ytimg.com";
@@ -158,6 +181,7 @@ pub struct AppSettings {
     pub passthrough_hosts: String,
     pub listeners: Vec<ProxyListenerConfig>,
     pub upstream_proxy: UpstreamProxy,
+    pub client_certificates: Vec<ClientCertificate>,
     /// Result of the last certificate action.
     #[serde(skip)]
     pub cert_message: Option<Result<String, String>>,
@@ -185,6 +209,7 @@ impl Default for AppSettings {
             passthrough_hosts: PASSED_ON.into(),
             listeners: vec![ProxyListenerConfig::default()],
             upstream_proxy: UpstreamProxy::default(),
+            client_certificates: vec![],
             cert_message: None,
             filter_scripts_styles_fonts: true,
             filter_images_media: true,
@@ -207,8 +232,10 @@ impl AppSettings {
         self.listeners.iter().find(|listener| listener.enabled)
     }
 
-    /// Before the first connection, or it would go out directly.
-    pub fn choose_upstream_proxy(&self) {
+    /// How to connect to servers. This has to be known before the first
+    /// connection, or it would go out directly.
+    pub fn choose_connections(&self) {
+        crate::net::identity::choose(&self.client_certificates);
         let listeners = self.listeners.iter().filter(|listener| listener.enabled);
         let ports: Vec<u16> = listeners.map(|listener| listener.bind_port).collect();
         crate::net::upstream::choose(&self.upstream_proxy, &ports);

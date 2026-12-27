@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use openssl::nid::Nid;
+use openssl::ssl::{Ssl, SslVerifyMode};
+
 use crate::net::body::BodyState;
 use crate::net::body::Framing;
 use crate::net::connection::{Stream, Wire};
@@ -22,6 +25,8 @@ pub struct Site {
     pub authority: Arc<Authority>,
     received: Arc<Mutex<Vec<Request>>>,
     pub connections: Arc<AtomicUsize>,
+    /// Names in the certificates that clients have shown.
+    pub visitors: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -30,24 +35,31 @@ struct Shared {
     has_http2: bool,
     received: Arc<Mutex<Vec<Request>>>,
     connections: Arc<AtomicUsize>,
+    visitors: Arc<Mutex<Vec<String>>>,
+    only_members: bool,
 }
 
 impl Site {
     pub fn http() -> Self {
-        Self::start(false, false)
+        Self::start(false, false, false)
     }
 
     /// Over TLS, with HTTP/1.1 only.
     pub fn https() -> Self {
-        Self::start(true, false)
+        Self::start(true, false, false)
     }
 
     /// Over TLS, with HTTP/2 for clients that want it.
     pub fn http2() -> Self {
-        Self::start(true, true)
+        Self::start(true, true, false)
     }
 
-    fn start(is_tls: bool, has_http2: bool) -> Self {
+    /// The same, but only for clients with a certificate.
+    pub fn for_members() -> Self {
+        Self::start(true, true, true)
+    }
+
+    fn start(is_tls: bool, has_http2: bool, only_members: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let authority = Arc::new(Authority::create().unwrap());
@@ -56,6 +68,8 @@ impl Site {
             has_http2,
             received: Arc::default(),
             connections: Arc::default(),
+            visitors: Arc::default(),
+            only_members,
         };
         let site = Self {
             port,
@@ -63,6 +77,7 @@ impl Site {
             authority,
             received: shared.received.clone(),
             connections: shared.connections.clone(),
+            visitors: shared.visitors.clone(),
         };
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -223,8 +238,23 @@ impl Shared {
             None => Stream::Plain(client),
             Some(authority) => {
                 let acceptor = authority.acceptor("127.0.0.1", self.has_http2).unwrap();
-                match acceptor.accept(Wire::new(client)) {
-                    Ok(stream) => Stream::Tls(Box::new(stream)),
+                let mut ssl = Ssl::new(acceptor.context()).unwrap();
+                // Everybody is asked, to notice who shows a certificate.
+                let mut mode = SslVerifyMode::PEER;
+                if self.only_members {
+                    mode |= SslVerifyMode::FAIL_IF_NO_PEER_CERT;
+                }
+                ssl.set_verify_callback(mode, |_, _| true);
+                match ssl.accept(Wire::new(client)) {
+                    Ok(stream) => {
+                        if let Some(cert) = stream.ssl().peer_certificate() {
+                            let subject = cert.subject_name();
+                            let name = subject.entries_by_nid(Nid::COMMONNAME).next();
+                            let name = name.unwrap().data().to_string().unwrap();
+                            self.visitors.lock().unwrap().push(name);
+                        }
+                        Stream::Tls(Box::new(stream))
+                    }
                     Err(_) => return,
                 }
             }

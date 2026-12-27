@@ -126,6 +126,14 @@ impl Target {
         self.host.trim().trim_matches(['[', ']'])
     }
 
+    /// Both in any case, to compare them with hosts in the settings.
+    pub fn host_and_port(&self) -> String {
+        match self.host_name() {
+            ip if ip.contains(':') => format!("[{ip}]:{}", self.port.trim()),
+            host => format!("{host}:{}", self.port.trim()),
+        }
+    }
+
     /// The host, and the port unless it is the usual one.
     pub fn authority(&self) -> String {
         let default_port = if self.is_tls { "443" } else { "80" };

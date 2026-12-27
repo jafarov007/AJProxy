@@ -9,6 +9,7 @@ pub mod duplex;
 pub mod hosts;
 pub mod http2;
 pub mod http3;
+pub mod identity;
 pub mod message;
 pub mod upstream;
 

@@ -288,3 +288,58 @@ fn looks_can_be_chosen() {
     window.ctrl(Key::B);
     assert!(!window.app.settings.sidebar_collapsed);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn a_server_can_ask_who_is_there() {
+    let (site, other) = (Site::for_members(), Site::http2());
+    let mut window = Window::open();
+    let folder = crate::storage::dir();
+    let (cert, key) = site.authority.client_certificate("Ann Smith").unwrap();
+    let mut archive = openssl::pkcs12::Pkcs12::builder();
+    let archive = archive
+        .name("ann")
+        .pkey(&key)
+        .cert(&cert)
+        .build2("open sesame");
+    let file = folder.join("ann.p12");
+    std::fs::write(&file, archive.unwrap().to_der().unwrap()).unwrap();
+    for version in ["--http1.1", "--http2"] {
+        let answer = window.curl(&[version, &site.url("/members")]);
+        assert_eq!(answer.status, 502, "{answer:?}");
+        let text = answer.text();
+        assert!(
+            text.contains("the server wants a client certificate"),
+            "{text}"
+        );
+    }
+
+    window.go("Settings");
+    answer_next(Some(vec![file.clone()]));
+    window.click("Add");
+    window.must_see(&["The password is wrong"]);
+    let host = site.host();
+    window.fill("Host, such as api.example.com", &host);
+    let answer = window.curl(&[&site.url("/members")]);
+    assert!(
+        answer.text().contains("The password is wrong"),
+        "{answer:?}"
+    );
+    window.fill_last("Password", "open sesame");
+    window.must_not_see(&["The password is wrong", "open sesame"]);
+    window.must_see(&["Ann Smith, until"]);
+    for version in ["--http1.1", "--http2"] {
+        let answer = window.curl(&[version, &site.url("/members")]);
+        assert_eq!(answer.status, 200, "{answer:?}");
+    }
+    let visitors = site.visitors.lock().unwrap().clone();
+    assert!(!visitors.is_empty() && visitors.iter().all(|name| name == "Ann Smith"));
+    // WebSockets show it as well, and nobody else gets to see it.
+    drop(Socket::open(&window, &site, "/socket"));
+    assert_eq!(window.curl(&[&other.url("/")]).status, 200);
+    assert!(other.visitors.lock().unwrap().is_empty());
+
+    window.click_near(icon::TRASH, "Client certificates");
+    assert_eq!(window.curl(&[&site.url("/members")]).status, 502);
+    assert!(file.exists());
+}

@@ -226,6 +226,18 @@ impl Authority {
         Ok(cert.build())
     }
 
+    #[cfg(test)]
+    pub fn client_certificate(&self, name: &str) -> Result<(X509, PKey<Private>)> {
+        let key = new_key()?;
+        let mut subject = X509NameBuilder::new()?;
+        subject.append_entry_by_nid(Nid::COMMONNAME, name)?;
+        let issuer = self.cert.subject_name();
+        let mut cert = start_certificate(&subject.build(), issuer, &key, 365)?;
+        cert.append_extension(ExtendedKeyUsage::new().client_auth().build()?)?;
+        cert.sign(&self.key, MessageDigest::sha256())?;
+        Ok((cert.build(), key))
+    }
+
     /// Hash that lets Chrome accept this authority for a single profile,
     /// without adding it to a trust store.
     pub fn key_hash(&self) -> Result<String> {
@@ -236,15 +248,7 @@ impl Authority {
 
     /// The first and the last day, such as `28 Aug 2026`.
     pub fn validity(&self) -> [String; 2] {
-        // OpenSSL writes `Aug 28 12:00:00 2026 GMT`.
-        [self.cert.not_before(), self.cert.not_after()].map(|time| {
-            let text = time.to_string();
-            let parts: Vec<_> = text.split_whitespace().collect();
-            match parts[..] {
-                [month, day, _, year, ..] => format!("{day} {month} {year}"),
-                _ => text,
-            }
-        })
+        [self.cert.not_before(), self.cert.not_after()].map(crate::net::identity::short_date)
     }
 
     /// SHA-256 fingerprint, to compare with what a trust store shows.

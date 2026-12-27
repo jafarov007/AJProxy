@@ -91,7 +91,7 @@ impl AJProxyApp {
         app.follow_keep_traffic(ctx);
         history::update_captured_entries(&mut app.history);
         app.marks.keep_only(&app.history.entries);
-        app.settings.choose_upstream_proxy();
+        app.settings.choose_connections();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
@@ -200,7 +200,7 @@ impl AJProxyApp {
             self.settings.intercept_responses,
         );
         filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
-        self.settings.choose_upstream_proxy();
+        self.settings.choose_connections();
 
         let noise = self.settings.noise_flags();
         let has_new = history::update_captured_entries(&mut self.history);

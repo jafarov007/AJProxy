@@ -32,6 +32,12 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
             let mut y = trust(ui, space, space.top(), settings);
             y = certificate(ui, space, line(ui, space, y), settings);
             y = devices(ui, space, line(ui, space, y), settings);
+            y = client_certificates(
+                ui,
+                space,
+                line(ui, space, y),
+                &mut settings.client_certificates,
+            );
             appearance(ui, space, line(ui, space, y), settings)
         });
     });
@@ -738,6 +744,74 @@ fn devices(ui: &mut Ui, space: Rect, y: f32, settings: &AppSettings) -> f32 {
     };
     let (y, _) = section(ui, space, y, "Phone or another device", &hint, "");
     y + 14.0
+}
+
+fn client_certificates(
+    ui: &mut Ui,
+    space: Rect,
+    y: f32,
+    certificates: &mut Vec<ClientCertificate>,
+) -> f32 {
+    let p = pal();
+    let hint =
+        "For servers that ask who is there. Only the host that you name gets to see a certificate.";
+    let (mut y, add) = section(ui, space, y, "Client certificates", hint, "Add");
+    let found = crate::net::identity::describe();
+    let mut remove = None;
+    for (index, certificate) in certificates.iter_mut().enumerate() {
+        controls(
+            ui,
+            space,
+            y,
+            |ui| {
+                if trash(ui, "Delete client certificate") {
+                    remove = Some(index);
+                }
+                field(110.0)
+                    .hint("Password")
+                    .secret()
+                    .show(ui, &mut certificate.password);
+            },
+            |ui, width| {
+                toggle(ui, &mut certificate.enabled, false);
+                let host = field((width - 41.0).max(90.0)).mono();
+                let host = host.hint("Host, such as api.example.com");
+                host.wrong(certificate.host.trim().is_empty())
+                    .show(ui, &mut certificate.host);
+            },
+        );
+        y += ROW - 4.0;
+        // The state follows in the next frame when one was added.
+        if let Some(state) = found.get(index) {
+            let (text, color) = match state {
+                Ok(name) => (name, p.t1),
+                Err(problem) => (problem, status_text(500)),
+            };
+            let left = space.left() + PAD + 41.0;
+            let place = Rect::from_min_size(pos2(left, y), vec2(space.right() - PAD - left, 18.0));
+            cell(ui, place, Align::Min, text, font(W::Regular, 12.5), color);
+            ui.interact(place, ui.id().with(("client", index)), Sense::hover())
+                .on_hover_text(certificate.files.join("\n"));
+        }
+        y += 25.0;
+    }
+    if let Some(index) = remove {
+        certificates.remove(index);
+    }
+    if add {
+        let kind: dialog::Kind = (
+            "Certificate and key",
+            &["p12", "pfx", "pem", "crt", "cer", "der", "key"],
+        );
+        let title = "Select the certificate, and its private key if that has its own file";
+        if let Some(files) = dialog::open_several(title, kind) {
+            certificates.push(ClientCertificate {
+                files: files.iter().map(|f| f.to_string_lossy().into()).collect(),
+                ..Default::default()
+            });
+        }
+    }
+    y + 13.0
 }
 
 fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {

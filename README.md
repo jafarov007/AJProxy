@@ -165,6 +165,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
 - Creates its own certificate authority, or imports yours
+- Shows client certificates (`.p12`, `.pfx` or PEM) to the servers that you choose
 
 ### Keyboard
 
@@ -214,6 +215,7 @@ Many mobile apps do not trust certificates that the user installed. Their traffi
 Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and stays on your computer: settings, open tabs, extensions, captured traffic and the certificate authority.
 
 - Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
+- `settings.json` holds the passwords that you enter for an upstream proxy or a client certificate as plain text, readable only for your user account on Linux and macOS.
 - `problems.log` in the same folder lists what went wrong, with the names of hosts but without any messages. It helps when you report an error.
 - Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
 

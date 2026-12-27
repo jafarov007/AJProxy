@@ -83,8 +83,8 @@ pub fn route(target: &Target) -> io::Result<Route> {
     let Some(chosen) = chosen.as_ref() else {
         return Ok(Route::Direct);
     };
-    let host = target.host_name();
-    if chosen.direct.iter().any(|own| hosts::matches(own, host)) {
+    let host = target.host_and_port();
+    if chosen.direct.iter().any(|own| hosts::matches(own, &host)) {
         return Ok(Route::Direct);
     }
     match &chosen.proxy {
