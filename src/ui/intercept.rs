@@ -95,7 +95,7 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingIntercept], state: &mut Inte
             status.is_none(),
             &[(first, W::MonoBold), (&item.path, W::Mono)],
             &format!("{place} {}", item.host),
-            &format!("{} s", item.since.elapsed().as_secs()),
+            &format!("{} s", time_since(item.since).as_secs()),
         );
         if response.on_hover_text(&item.url).clicked() {
             state.selected_paused_id = Some(item.id);
@@ -170,7 +170,7 @@ fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut Interce
         None => format!("{} to {}", item.method, item.host),
     };
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
-    let waiting = item.since.elapsed().as_secs();
+    let waiting = time_since(item.since).as_secs();
     let text = format!("The browser has been waiting for {waiting} s");
     cell(ui, line(27.5), Align::Min, &text, font(W::Regular, 12.0), p.t2);
 

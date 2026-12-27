@@ -86,11 +86,13 @@ fn click_around(seed: u32) {
         assert!(is_ok.is_ok(), "seed {seed} stopped the program after\n{done}");
         let time = before.elapsed().as_millis();
         if time > slowest.0 {
-            slowest = (time, done.lines().last().unwrap_or("").to_string());
+            let page = crate::ui::shell::title(window.app.active_tab);
+            slowest = (time, format!("{page}: {}\n{}", done.lines().last().unwrap_or(""), window.read()));
         }
     }
     println!("{} ms, the slowest step {} ms: {}", started.elapsed().as_millis(), slowest.0, slowest.1);
-    assert!(slowest.0 < 2500, "three pictures took {} ms: {}", slowest.0, slowest.1);
+    // Nothing waits for anything, so even a busy computer is faster.
+    assert!(slowest.0 < 1500, "three pictures took {} ms: {}", slowest.0, slowest.1);
 }
 
 #[test]

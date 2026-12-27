@@ -241,6 +241,22 @@ pub fn now_millis() -> i64 {
     millis(&now()).unwrap_or(0)
 }
 
+/// How long ago something happened. The clock stands still for pictures.
+pub fn time_since(moment: std::time::Instant) -> std::time::Duration {
+    #[cfg(test)]
+    if PRETENDED_NOW.lock().unwrap().is_some() {
+        return still().duration_since(moment);
+    }
+    moment.elapsed()
+}
+
+/// The moment in which the clock of the pictures stands still.
+#[cfg(test)]
+pub fn still() -> std::time::Instant {
+    static STILL: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *STILL.get_or_init(std::time::Instant::now)
+}
+
 #[cfg(test)]
 pub static PRETENDED_NOW: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
 

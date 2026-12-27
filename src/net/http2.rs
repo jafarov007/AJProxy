@@ -66,7 +66,7 @@ pub fn to_io(error: h2::Error) -> io::Error {
         }
         return io::ErrorKind::ConnectionReset.into();
     }
-    io::Error::new(io::ErrorKind::Other, error)
+    io::Error::other(error)
 }
 
 /// A connection after the handshake, for use by asynchronous code.

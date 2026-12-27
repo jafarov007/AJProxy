@@ -42,7 +42,7 @@ pub fn render(
     out_of_scope: &mut BTreeSet<String>,
 ) -> Option<Action> {
     // Bodies are read for this, so not after every single request.
-    let is_old = map.made_from.map_or(true, |(made_from, at)| {
+    let is_old = map.made_from.is_none_or(|(made_from, at)| {
         made_from != version && at.elapsed() > Duration::from_secs(1)
     });
     if is_old {

@@ -309,10 +309,14 @@ pub struct DecoderState {
     pub checked: Option<(u64, Result<bool, String>)>,
     /// Where a token was seen first, with a hash of it.
     pub seen: Option<(u64, Option<String>)>,
-    pub cache: Option<(u64, std::sync::Arc<Vec<Result<Vec<u8>, String>>>)>,
+    pub cache: Option<(u64, std::sync::Arc<Vec<StepResult>>)>,
 }
 
+/// What a step of the decoder makes, or why it cannot.
+pub type StepResult = Result<Vec<u8>, String>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(clippy::upper_case_acronyms)] // the usual names
 pub enum EncodingType {
     #[default]
     Base64,

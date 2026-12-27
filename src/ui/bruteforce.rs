@@ -165,7 +165,7 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &
                 state.attack = None;
                 state.took = state.started.map(|started| started.elapsed());
             }
-            let elapsed = state.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            let elapsed = state.started.map_or(0.0, |s| time_since(s).as_secs_f32());
             if done > 0 {
                 let left = elapsed / done as f32 * (state.total - done.min(state.total)) as f32;
                 muted(ui, format!("{} left", span(left)));

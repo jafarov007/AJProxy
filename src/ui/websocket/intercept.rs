@@ -173,7 +173,7 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingWsFrame], state: &mut WsInte
             is_up,
             &[(&preview, W::Mono)],
             &format!("{} {to}", opcode_name(&opcode)),
-            &format!("{} s", item.since.elapsed().as_secs()),
+            &format!("{} s", time_since(item.since).as_secs()),
         );
         if response.clicked() {
             state.selected_frame_id = Some(item.id);
@@ -232,7 +232,7 @@ fn message(
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
     let text = format!(
         "Held for {} s. Later messages wait too, so the order stays the same.",
-        item.since.elapsed().as_secs()
+        time_since(item.since).as_secs()
     );
     cell(ui, line(27.5), Align::Min, &text, font(W::Regular, 12.0), p.t2);
 

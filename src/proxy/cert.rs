@@ -368,7 +368,7 @@ pub mod tests {
         assert!(accepts(&loaded, &authority, "example.com"));
 
         let error = |paths: &[PathBuf]| Authority::from_files(paths).err().unwrap().to_string();
-        assert!(error(&[cert.clone()]).contains("no private key"));
+        assert!(error(std::slice::from_ref(&cert)).contains("no private key"));
         assert!(error(&[key]).contains("no certificate"));
         let other = dir.join("other.pem");
         fs::write(

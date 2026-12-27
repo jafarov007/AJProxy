@@ -723,8 +723,8 @@ impl FilterCriteria {
                 let origin = Target::from_url(&e.url).map(|target| target.url());
                 !origin.is_some_and(|origin| self.out_of_scope.contains(&origin))
             })
-            && self.only.as_ref().map_or(true, |(_, ids)| ids.contains(&e.id))
-            && self.time.map_or(true, |(from, to)| {
+            && self.only.as_ref().is_none_or(|(_, ids)| ids.contains(&e.id))
+            && self.time.is_none_or(|(from, to)| {
                 millis(&e.timestamp).is_some_and(|at| (from..to).contains(&at))
             })
             && any(&self.host_filters, &e.host)

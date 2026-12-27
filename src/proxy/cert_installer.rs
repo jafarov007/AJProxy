@@ -83,7 +83,7 @@ pub fn stores() -> Option<Vec<Store>> {
     let mut known = KNOWN.lock().ok()?;
     let is_old = known
         .checked_at
-        .map_or(true, |at| at.elapsed() > Duration::from_secs(20));
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(20));
     #[cfg(test)]
     let is_old = is_old && !crate::testing::draws_pages();
     if is_old && !known.is_checking {

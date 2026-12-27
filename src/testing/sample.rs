@@ -8,7 +8,7 @@ use crate::proxy::store::{self, PendingIntercept};
 use crate::intruder::{Attack, AttackType, Plan};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The generator of the design, so that the same bars come out.
 pub struct Random(u32);
@@ -58,6 +58,7 @@ fn time(ms: i64) -> String {
 
 /// The page load at the top of the history: number, method, host, path,
 /// status, type, size, duration and start.
+#[allow(clippy::type_complexity)]
 const LATEST: [(u32, &str, &str, &str, u16, &str, usize, u64, i64); 12] = [
     (1284, "POST", "api.acme.test", "/api/orders/1042/refund", 200, "application/json", 112, 42, 1010),
     (1283, "GET", "auth.acme.test", "/oauth/authorize?client_id=shop", 302, "text/plain", 0, 24, 720),
@@ -172,7 +173,7 @@ pub fn traffic() -> Vec<HttpEntry> {
         fill(entry);
         if entry.id == 1276 {
             let token = token().replace("Bearer%20", "");
-            entry.response_body = format!("{{\"access_token\":\"{token}\"}}").into_bytes().into();
+            entry.response_body = format!("{{\"access_token\":\"{token}\"}}").into_bytes();
         }
     }
     entries
@@ -371,7 +372,7 @@ pub fn held(edits: &mut std::collections::HashMap<u32, Draft>) {
             response_status: is_response.then_some(302),
             draft,
             responder: Default::default(),
-            since: Instant::now() - Duration::from_secs(seconds),
+            since: still() - Duration::from_secs(seconds),
         });
     }
 }
@@ -482,7 +483,7 @@ pub fn attack(state: &mut BruteForceState) {
     state.set_names = vec!["Users".into(), "Passwords".into()];
     state.plan = Some(Arc::new(plan));
     state.selected = Some(132);
-    state.started = Some(Instant::now() - Duration::from_millis(26_500));
+    state.started = Some(still() - Duration::from_millis(26_500));
     state.attack = Some(Attack::idle(360));
 }
 
@@ -632,7 +633,7 @@ pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
             direction: if is_up { WsDirection::ClientToServer } else { WsDirection::ServerToClient },
             frame,
             responder: Arc::default(),
-            since: Instant::now() - Duration::from_secs(seconds),
+            since: still() - Duration::from_secs(seconds),
         });
     }
 }
@@ -656,7 +657,9 @@ pub fn conversation() -> Vec<WsRepeaterTab> {
     ] {
         tab.log.push(WsLogLine::Message(frame(0, line, &mut time)));
     }
-    let mut other = WsRepeaterTab::default();
-    other.name = "Presence".into();
+    let other = WsRepeaterTab {
+        name: "Presence".into(),
+        ..Default::default()
+    };
     vec![tab, other]
 }

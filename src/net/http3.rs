@@ -28,7 +28,7 @@ pub struct Connection {
 }
 
 fn to_io(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, error.to_string())
+    io::Error::other(error.to_string())
 }
 
 impl Connection {

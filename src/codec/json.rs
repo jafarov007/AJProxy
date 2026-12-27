@@ -45,7 +45,7 @@ pub fn indent(text: &str) -> Option<String> {
     let mut chars = trimmed.chars().filter(|c| *c != '\r').peekable();
     let new_line = |out: &mut String, depth: usize| {
         out.push('\n');
-        out.extend(std::iter::repeat("  ").take(depth));
+        out.extend(std::iter::repeat_n("  ", depth));
     };
     while let Some(c) = chars.next() {
         if in_string {

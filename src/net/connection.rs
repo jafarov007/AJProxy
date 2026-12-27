@@ -217,8 +217,7 @@ fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStrea
         .verify_hostname(false)
         .connect(host, Wire::new(stream))
         .map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::Other,
+            io::Error::other(
                 format!("TLS handshake failed: {error}"),
             )
         })

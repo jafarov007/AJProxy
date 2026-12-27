@@ -141,7 +141,7 @@ fn update_shown(
         .collect();
     let matches = |frame: &WsFrameEntry| {
         let (query, connection, opcode) = &filter;
-        connection.map_or(true, |id| id == frame.connection_id)
+        connection.is_none_or(|id| id == frame.connection_id)
             && match opcode {
                 None => true,
                 Some(WsOpcode::Ping) => matches!(frame.opcode, WsOpcode::Ping | WsOpcode::Pong),
@@ -189,7 +189,7 @@ fn facts(frames: &[Arc<WsFrameEntry>], only: Option<u32>) -> HashMap<u64, WsFact
     let mut facts = HashMap::new();
     let frames = frames
         .iter()
-        .filter(|f| only.map_or(true, |id| id == f.connection_id));
+        .filter(|f| only.is_none_or(|id| id == f.connection_id));
     for (index, frame) in frames.enumerate() {
         let time = millis(&frame.timestamp).unwrap_or(0);
         let last = last.entry(frame.connection_id).or_default();

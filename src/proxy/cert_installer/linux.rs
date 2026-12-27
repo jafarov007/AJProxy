@@ -102,7 +102,7 @@ fn change_browsers(
     change: impl Fn(&str) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut stores = browser_stores(&home::home_dir().unwrap_or_default());
-    stores.retain(|(kind, _)| only.map_or(true, |only| only == *kind));
+    stores.retain(|(kind, _)| only.is_none_or(|only| only == *kind));
     for (_, store) in &stores {
         change(&format!("sql:{}", store.display()))?;
     }

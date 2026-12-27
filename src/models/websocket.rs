@@ -14,7 +14,9 @@ pub enum WsSubTab {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum WsOpcode {
+    #[default]
     Text,
     Binary,
     Ping,
@@ -24,11 +26,6 @@ pub enum WsOpcode {
     Unknown(u8),
 }
 
-impl Default for WsOpcode {
-    fn default() -> Self {
-        WsOpcode::Text
-    }
-}
 
 impl WsOpcode {
     pub fn code(&self) -> u8 {

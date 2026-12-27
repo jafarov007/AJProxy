@@ -366,7 +366,7 @@ fn findings(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState) -> Option<u32>
     });
     let shown: Vec<_> = all
         .iter()
-        .filter(|f| state.severity.map_or(true, |severity| f.severity == severity))
+        .filter(|f| state.severity.is_none_or(|severity| f.severity == severity))
         .collect();
     if shown.is_empty() {
         let (title, hint) = match all.is_empty() {

@@ -119,7 +119,7 @@ fn is_timeout(error: &io::Error) -> bool {
 }
 
 fn poisoned() -> io::Error {
-    io::Error::new(ErrorKind::Other, "another thread failed")
+    io::Error::other("another thread failed")
 }
 
 #[cfg(test)]

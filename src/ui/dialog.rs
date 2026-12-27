@@ -26,6 +26,9 @@ mod system {
     }
 }
 
+#[cfg(test)]
+pub use pretended::{open, open_several, save};
+
 #[cfg(not(test))]
 pub use system::{open, open_several, save};
 
@@ -74,6 +77,3 @@ pub mod pretended {
         take(title)
     }
 }
-
-#[cfg(test)]
-pub use pretended::{open, open_several, save};

@@ -25,7 +25,7 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Arc
         let panes = split_x(parts[1], &[0.0, 0.0], gap_x());
         let was_missing = state.left_text.is_empty() || state.right_text.is_empty();
         let before = state.left_text.len() + state.right_text.len();
-        for (side, at) in panes.into_iter().enumerate() {
+        for (side, at) in panes[..2].iter().copied().enumerate() {
             pane(ui, at, ("side", side), |ui| {
                 let rest = side_header(ui, at, state, entries, side);
                 let text = [&mut state.left_text, &mut state.right_text];
@@ -63,8 +63,7 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Arc
         }
     }
     let before = offset;
-    for side in 0..2 {
-        let at = panes[side];
+    for (side, at) in panes[..2].iter().copied().enumerate() {
         pane(ui, at, ("side", side), |ui| {
             let rest = side_header(ui, at, state, entries, side);
             let is_hex = state.diff_mode == DiffMode::Bytes;
