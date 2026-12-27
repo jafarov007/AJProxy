@@ -1,13 +1,17 @@
-# AJProxy
-
-<p align="center">
-  <img src="banner.png" alt="AJProxy Banner" width="100%">
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.png">
+    <img src="docs/banner-light.png" alt="AJProxy" width="508">
+  </picture>
+</h1>
 
 AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, written in Rust. It captures the traffic of a browser, an app or another device, and lets you search, change, repeat and automate it in one desktop application. It speaks HTTP/1.1, HTTP/2 and WebSocket, and can send requests over HTTP/3.
 
 <p align="center">
-  <img src="image.png" alt="AJProxy HTTP history with a request and its response" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/history-dark.png">
+    <img src="docs/history-light.png" alt="HTTP history with a request, its response and the time each request took" width="100%">
+  </picture>
 </p>
 
 ## Contents
@@ -44,34 +48,81 @@ To use another program, set its proxy to `127.0.0.1:8080` and trust the certific
 
 ## Features
 
+The window has a light and a dark look, and can follow the system. The pictures here show the one that matches your GitHub theme.
+
+### Dashboard
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+    <img src="docs/dashboard-light.png" alt="Dashboard with the requests of the last minutes, the hosts and their errors" width="100%">
+  </picture>
+</p>
+
+- Requests of the last minutes by kind of answer, and how each host behaves
+- Points out server errors, missing answers and findings of extensions
+- A click on a host, a color or a moment shows those requests in the history
+
 ### HTTP history
 
 - Search in URLs, headers and bodies, and filter by method, status, host and path
 - Hides scripts, images, fonts and well-known background hosts, if you want
 - Decompresses gzip, deflate, Brotli and Zstandard
 - Shows failed requests together with the reason
+- Draws when each request started and how long it took, and limits the list to a part of the time
 - Exports as JSON or CSV
 
 ### Intercept
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/intercept-dark.png">
+    <img src="docs/intercept-light.png" alt="A held request with two changed values and what they were before" width="100%">
+  </picture>
+</p>
+
 - Holds requests and responses until you forward, change or drop them
+- Marks every value you changed, together with the old one
 - Rules replace text in all requests, or add headers for the hosts you choose
 
 ### Repeater
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/repeater-dark.png">
+    <img src="docs/repeater-light.png" alt="Repeater with all sends of a request and the differences to the first one" width="100%">
+  </picture>
+</p>
+
 - Changes and sends requests again, in as many tabs as you like
+- Keeps every send with what you changed, and marks the differences to an earlier request and response
 - In HTTP/1.1, sends exactly what you typed, including unusual, duplicate or wrong headers
 - HTTP/1.1, HTTP/2 or HTTP/3, as the request line says
 - Copies a request as a `curl` command
 
 ### Intruder
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/intruder-dark.png">
+    <img src="docs/intruder-light.png" alt="Intruder with a grid of all user names and passwords, colored by answer" width="100%">
+  </picture>
+</p>
+
 - Marks parameters in URLs, forms and JSON automatically, or where you want
 - Sniper, Battering ram, Pitchfork and Cluster bomb
 - Parallel requests with an adjustable delay
+- Draws every combination as a cell, and groups answers that look the same, so that the odd ones stand out
 - Filters results by status, such as `200,3xx`, or by text, and shows the complete response
 
 ### WebSocket
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/websockets-dark.png">
+    <img src="docs/websockets-light.png" alt="Messages of a WebSocket connection between client and server" width="100%">
+  </picture>
+</p>
 
 - Records the messages of `ws://` and `wss://` connections as text, JSON or hex
 - Holds and changes messages in both directions
@@ -79,9 +130,32 @@ To use another program, set its proxy to `127.0.0.1:8080` and trust the certific
 
 ### More tools
 
-- **Target map**: all hosts and paths seen so far
-- **Decoder**: Base64, URL, HTML, hex and JWT, and hashes
-- **Comparer**: differences by word, line or byte
+**Target map** lists all hosts and paths seen so far, with the answers to each method, the inputs, and what you have not tested yet.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/target-map-dark.png">
+    <img src="docs/target-map-light.png" alt="Target map with paths, methods, answers and inputs" width="100%">
+  </picture>
+</p>
+
+**Decoder** undoes Base64, URL, HTML, hex and JWT step by step, and finds the steps on its own. It explains tokens, checks their signature and calculates hashes.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/decoder-dark.png">
+    <img src="docs/decoder-light.png" alt="Decoder with a token, its content and what it means" width="100%">
+  </picture>
+</p>
+
+**Comparer** shows differences by word, line or byte.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/comparer-dark.png">
+    <img src="docs/comparer-light.png" alt="Comparer with two responses side by side" width="100%">
+  </picture>
+</p>
 
 ### Proxy
 
