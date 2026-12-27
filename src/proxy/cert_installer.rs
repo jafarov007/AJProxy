@@ -65,12 +65,16 @@ struct Known {
     stores: Option<Vec<Store>>,
     checked_at: Option<Instant>,
     is_checking: bool,
+    /// Counts the changes, so that a check which started before the last one
+    /// does not hide it.
+    changes: u32,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known {
     stores: None,
     checked_at: None,
     is_checking: false,
+    changes: 0,
 });
 
 /// Which stores trust the current certificate, `None` until that is known.
@@ -82,11 +86,12 @@ pub fn stores() -> Option<Vec<Store>> {
         .map_or(true, |at| at.elapsed() > Duration::from_secs(20));
     if is_old && !known.is_checking && !cfg!(test) {
         known.is_checking = true;
-        std::thread::spawn(|| {
+        let changes = known.changes;
+        std::thread::spawn(move || {
             let stores = platform::stores(&super::cert::get_cert_path());
             if let Ok(mut known) = KNOWN.lock() {
                 known.stores = Some(stores);
-                known.checked_at = Some(Instant::now());
+                known.checked_at = (known.changes == changes).then(Instant::now);
                 known.is_checking = false;
             }
             super::store::wake_ui();
@@ -99,6 +104,7 @@ pub fn stores() -> Option<Vec<Store>> {
 pub fn check_again() {
     if let Ok(mut known) = KNOWN.lock() {
         known.checked_at = None;
+        known.changes += 1;
     }
 }
 
