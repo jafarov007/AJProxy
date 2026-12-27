@@ -1,6 +1,7 @@
 //! The map of everything that was visited.
 
 use crate::testing::*;
+use crate::ui::dialog::pretended;
 use crate::ui::kit::icon;
 
 fn map() -> (Site, Site, Window) {
@@ -201,4 +202,68 @@ fn only_allowed_hosts_get_requests() {
     attack(&mut window, &other, "/echo", 3);
     window.wait("the end", |w| w.app.intruder.results.len() == 3);
     assert_eq!(other.received().len(), 4);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn api_descriptions_become_requests() {
+    let site = Site::http();
+    let mut window = Window::open();
+    window.go("Target map");
+    window.click("API files");
+    window.must_see(&["No API description"]);
+    // A file that is something else, and one without an address.
+    let file = home::home_dir().unwrap().join("api.yaml");
+    std::fs::write(&file, "name: something else").unwrap();
+    pretended::answer_next(Some(vec![file.clone()]));
+    window.click("Open a file");
+    window.wait_for("Could not read the description: it is no OpenAPI 3 or Swagger 2 description");
+    let text = "openapi: 3.0.0\ninfo: { title: Small one }\npaths: { /api/export: { get: {} } }";
+    std::fs::write(&file, text).unwrap();
+    pretended::answer_next(Some(vec![file]));
+    window.click("Open a file");
+    window.wait_for("1 request opened");
+    window.click("/api/export");
+    window.must_see(&["No server"]);
+    window.fill("https://api.example.com/v1", &site.url("/v1"));
+    window.must_see(&["GET /v1/api/export HTTP/1.1"]);
+
+    // One that was captured. It knows where it is.
+    window.visit(&[site.url("/docs/openapi.json"), site.url("/api/orders/12")]);
+    window.go("History");
+    window.right_click("/api/orders/12");
+    window.must_not_see(&["Open as API description"]);
+    window.click_at(egui::pos2(900.0, 500.0));
+    window.right_click("/docs/openapi.json");
+    window.click("Open as API description");
+    window.wait_for("3 requests, 1 seen");
+    window.must_see(&["Orders", "Give the money back", &site.url("")]);
+    window.click("One order");
+    window.must_see(&["GET /api/orders/7?debug=true HTTP/1.1"]);
+    window.click("Optional values");
+    window.must_see(&["GET /api/orders/7 HTTP/1.1"]);
+    window.click("Not seen yet");
+    let head = window.leftmost("Method");
+    window.click_at(egui::pos2(head.x - 24.0, head.y));
+    window.must_see(&["Open 2 in Repeater"]);
+    let before = site.received().len();
+    let tabs = window.app.repeater_tabs.len();
+    window.click("Open 2 in Repeater");
+    window.must_see(&["Update Content-Length"]);
+    assert_eq!(window.app.repeater_tabs.len(), tabs + 2);
+    // Nothing goes out before somebody sends it.
+    assert_eq!(site.received().len(), before);
+    window.click("Send");
+    let sent = site.wait_for("/api/orders/id/refund");
+    assert_eq!(sent.body, b"{\n  \"amount\": 5\n}");
+    assert!(sent.head.contains("Content-Type: application/json"));
+
+    // Both are there after a restart.
+    window.app.close();
+    let mut window = Window::open();
+    window.go("Target map");
+    window.click("API files");
+    window.click("Small one");
+    window.click("Orders");
+    window.must_see(&["All orders as a file"]);
 }

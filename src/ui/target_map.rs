@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Stroke, Ui};
 
+use super::apis::ApisState;
 use super::kit::*;
 use crate::models::*;
 use crate::targets::{self, Endpoint, Host, Targets};
@@ -13,8 +14,22 @@ const COLUMNS: [f32; 10] = [0.0, 78.0, 86.0, 86.0, 86.0, 86.0, 86.0, 74.0, 78.0,
 /// The same for small windows.
 const NARROW: [f32; 10] = [0.0, 74.0, 68.0, 68.0, 68.0, 68.0, 66.0, 54.0, 76.0, 70.0];
 
+/// The two parts of the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Part {
+    #[default]
+    Visited,
+    Apis,
+}
+
+pub fn page_switch(ui: &mut Ui, part: &mut Part) {
+    let parts = [(Part::Visited, "Visited"), (Part::Apis, "API files")];
+    seg(ui, part, &parts, false);
+}
+
 #[derive(Default)]
 pub struct TargetMap {
+    pub part: Part,
     targets: Arc<Targets>,
     /// Version of the traffic that the targets were made from.
     made_from: Option<(u64, Instant)>,
@@ -31,6 +46,8 @@ pub enum Action {
     SendTo(u32, Tool),
     /// The same request with another method.
     Try(u32, String),
+    /// Requests that nobody has sent yet.
+    Open(Tool, Vec<OutgoingRequest>),
 }
 
 pub fn render(
@@ -40,6 +57,7 @@ pub fn render(
     entries: &[Arc<HttpEntry>],
     version: u64,
     scope: &mut Scope,
+    apis: &mut ApisState,
 ) -> Option<Action> {
     // Bodies are read for this, so not after every single request.
     let is_old = map.made_from.is_none_or(|(made_from, at)| {
@@ -50,11 +68,16 @@ pub fn render(
         map.made_from = Some((version, Instant::now()));
     }
     let targets = map.targets.clone();
+    if map.part == Part::Apis {
+        let version = map.made_from.map_or(0, |(version, _)| version);
+        return super::apis::render(ui, rect, &mut map.part, apis, &targets, version);
+    }
     if targets.hosts.is_empty() {
         pane(ui, rect, "map", |ui| {
             // What may be tested is often known before anything else.
             let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + 46.0);
-            flow(ui, bar.with_min_x(bar.left() + 18.0), 7.0, |ui| {
+            flow(ui, bar.with_min_x(bar.left() + 10.0), 7.0, |ui| {
+                page_switch(ui, &mut map.part);
                 scope_menu(ui, scope)
             });
             let hint = "Hosts and paths are collected here as you browse through the proxy.";
@@ -172,9 +195,10 @@ fn toolbar(
     scope: &mut Scope,
 ) {
     let mut left_end = 0.0;
-    let space = Rect::from_min_max(rect.min + vec2(18.0, 0.0), rect.max);
+    let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max);
     flow(ui, space, 7.0, |ui| {
-        let width = (rect.width() - 660.0).clamp(130.0, 260.0);
+        page_switch(ui, &mut map.part);
+        let width = (rect.width() - 700.0).clamp(96.0, 260.0);
         let hint = match width {
             200.0.. => "Search hosts and paths",
             _ => "Search",
@@ -184,7 +208,7 @@ fn toolbar(
             (&mut map.only_untested, "Not tested yet"),
             (&mut map.only_errors, "Has errors"),
         ] {
-            if ui.add(btn(text).icon(icon::FUNNEL).on(*on)).clicked() {
+            if ui.add(btn(text).on(*on)).clicked() {
                 *on = !*on;
             }
         }
@@ -196,10 +220,12 @@ fn toolbar(
         pos2(rect.right() - 10.0, rect.bottom()),
     );
     flow_right(ui, space, 7.0, |ui| {
-        if ui.add(btn("Collapse all")).clicked() {
-            map.collapsed = targets.hosts.iter().map(|h| h.origin.clone()).collect();
-        }
-        if ui.add(btn("Expand all")).clicked() {
+        let is_open = |host: &Host| !map.collapsed.contains(&host.origin);
+        if targets.hosts.iter().any(is_open) {
+            if ui.add(btn("Collapse all")).clicked() {
+                map.collapsed = targets.hosts.iter().map(|h| h.origin.clone()).collect();
+            }
+        } else if ui.add(btn("Expand all")).clicked() {
             map.collapsed.clear();
         }
         ui.add_space(8.0);

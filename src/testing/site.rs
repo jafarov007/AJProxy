@@ -243,6 +243,14 @@ fn respond(request: &Request, members: &Mutex<Members>, card: &GiftCard) -> Answ
         ["api", "orders", id] => json(&format!(
             r#"{{"id":{id:?},"status":"open","total":"129.95","currency":"EUR"}}"#
         )),
+        ["docs", "openapi.json"] => json(
+            r#"{"openapi":"3.0.0","info":{"title":"Orders"},"servers":[{"url":"/"}],"paths":{
+            "/api/orders/{id}":{"get":{"summary":"One order","parameters":[
+              {"name":"id","in":"path","example":7},{"name":"debug","in":"query","schema":{"type":"boolean"}}]}},
+            "/api/orders/{id}/refund":{"post":{"summary":"Give the money back","requestBody":{"content":
+              {"application/json":{"example":{"amount":5}}}}}},
+            "/api/export":{"get":{"summary":"All orders as a file"}}}}"#,
+        ),
         // Everything that a scanner should notice.
         ["careless", ..] => {
             let query = target.split_once('?').map_or("", |(_, query)| query);

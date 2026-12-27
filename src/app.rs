@@ -15,8 +15,8 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    access, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, scanner,
-    sessions, settings, shell, target_map, traffic, websocket,
+    access, apis, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater,
+    scanner, sessions, settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -45,6 +45,7 @@ pub struct AJProxyApp {
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
     pub scanner: scanner::ScannerState,
+    pub apis: apis::ApisState,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -56,6 +57,7 @@ pub struct AJProxyApp {
     pub ws_frames: Snapshot<WsFrameEntry>,
     settings_file: JsonFile,
     workspace_file: JsonFile,
+    apis_file: JsonFile,
     saved_at: Instant,
     /// The setting that was last put into effect.
     kept_traffic: Option<bool>,
@@ -107,6 +109,7 @@ impl AJProxyApp {
         filters::update_header_injection_rules(app.settings.header_injection_rules.clone());
         holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
+        app.open_apis(ctx);
         app.follow_keep_traffic(ctx);
         history::update_captured_entries(&mut app.history);
         app.marks.keep_only(&app.history.entries);
@@ -151,6 +154,8 @@ impl AJProxyApp {
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
             scanner: scanner::ScannerState::new(workspace.hidden_findings),
+            apis: apis::ApisState::new(vec![]),
+            apis_file: JsonFile::new(storage::project_dir(&settings.project).join("apis.json")),
             extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
             settings,
             ws_sub_tab: WsSubTab::default(),
@@ -187,8 +192,20 @@ impl AJProxyApp {
         } else if self.is_saving_traffic {
             history::stop_archives(true);
             self.workspace_file.delete();
+            self.apis_file.delete();
+            self.apis.has_changed = true;
             self.is_saving_traffic = false;
         }
+    }
+
+    fn open_apis(&mut self, ctx: &egui::Context) {
+        let path = storage::project_dir(&self.settings.project).join("apis.json");
+        let (file, list, problem) = JsonFile::open(path);
+        if let Some(problem) = problem {
+            toast_error(ctx, format!("The API files could not be read: {problem}"));
+        }
+        self.apis_file = file;
+        self.apis = apis::ApisState::new(list.unwrap_or_default());
     }
 
     /// Puts away the traffic and the tabs of the open project and shows those
@@ -235,6 +252,7 @@ impl AJProxyApp {
         self.kept_traffic = old.kept_traffic;
         self.system_is_dark = old.system_is_dark;
         self.is_saving_traffic = true;
+        self.open_apis(ctx);
         // What was drawn for the old traffic is of no use.
         self.visible_version = old.visible_version + 1;
         history::update_captured_entries(&mut self.history);
@@ -257,6 +275,12 @@ impl AJProxyApp {
                 "access": self.access,
                 "hidden_findings": self.scanner.hidden,
             }))?;
+            // These can be long and rarely change.
+            if self.apis.has_changed {
+                self.apis_file.finish()?;
+                self.apis_file.save(&self.apis.list)?;
+                self.apis.has_changed = false;
+            }
         }
         Ok(())
     }
@@ -413,7 +437,8 @@ impl AJProxyApp {
 
     fn finish_saving(&mut self) -> std::io::Result<()> {
         self.settings_file.finish()?;
-        self.workspace_file.finish()
+        self.workspace_file.finish()?;
+        self.apis_file.finish()
     }
 
     /// Saves settings and tabs, and waits for it.
@@ -436,6 +461,7 @@ impl AJProxyApp {
     pub fn show(&mut self, ctx: &egui::Context) {
         crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);
         self.sync_live_traffic();
+        apis::receive(ctx, &mut self.apis);
         self.handle_shortcuts(ctx);
         CentralPanel::default()
             .frame(Frame::none().fill(pal().bg))
@@ -621,6 +647,14 @@ impl AJProxyApp {
         if action.open_file {
             traffic::export::open(ui.ctx(), &mut self.marks);
         }
+        if let Some(id) = action.open_api {
+            if let Some(entry) = self.history.entries.iter().find(|e| e.id == id) {
+                let (text, from) = (entry.response_body.clone(), Some(entry.url.clone()));
+                apis::open(ui.ctx(), &mut self.apis, text, from);
+                self.target_map.part = target_map::Part::Apis;
+                self.active_tab = Tab::TargetMap;
+            }
+        }
         if action.open_settings {
             self.active_tab = Tab::Settings;
         }
@@ -635,7 +669,13 @@ impl AJProxyApp {
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
         let scope = &mut self.settings.scope;
-        match target_map::render(ui, rect, map, entries, self.visible_version, scope) {
+        let version = self.visible_version;
+        match target_map::render(ui, rect, map, entries, version, scope, &mut self.apis) {
+            Some(target_map::Action::Open(tool, requests)) => {
+                for request in requests {
+                    self.open_in(tool, request);
+                }
+            }
             Some(target_map::Action::Requests(name, entries)) => {
                 self.filter_state = FilterState {
                     only: Some((name, entries)),

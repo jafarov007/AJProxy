@@ -189,6 +189,17 @@ pub static CHECKS: &[Check] = &[
             "Do not publish source maps, or only for people who are logged in.",
         )
     },
+    in_page(
+        check(
+            "api-description",
+            "info",
+            200,
+            "Description of the API",
+            "It lists every request that the API knows, also those that no page uses. Right-click it in History to open it as requests.",
+            "Nothing, if it is meant to be public. Otherwise show it only to people who are logged in.",
+        ),
+        r#"(?m)("(?:openapi|swagger)"\s*:\s*"[23]\.[\d.]+"|^(?:openapi|swagger): *['"]?[23]\.[\d.]+)"#,
+    ),
     // ── Cookies ───────────────────────────────────────────────────
     check(
         "cookie-httponly",
@@ -841,6 +852,8 @@ mod tests {
                 "at Shop.Cart.Add() in C:\\src\\Cart.cs:line 42",
             ),
             ("directory-listing", "<title>Index of /backup</title>"),
+            ("api-description", "{\"openapi\": \"3.0.1\"}"),
+            ("api-description", "swagger: \"2.0\"\ninfo:"),
             (
                 "mixed-content",
                 "<script async src=\"http://cdn.test/a.js\">",

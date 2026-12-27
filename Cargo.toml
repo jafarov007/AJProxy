@@ -38,6 +38,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs
 rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.2"
 percent-encoding = "2.3.2"
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
