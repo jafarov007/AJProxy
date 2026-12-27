@@ -398,6 +398,8 @@ mod tests {
             "::1:80",
             "http://a:80",
             "u@a:1",
+            "[::1:80",
+            "::1]:80",
             "a b:1",
         ] {
             assert_eq!(of(wrong), None, "{wrong}");
@@ -415,6 +417,32 @@ mod tests {
         };
         assert!(!new("127.0.0.1:8080") && !new("LOCALHOST:8080") && !new("[::1]:8080"));
         assert!(new("127.0.0.1:8081") && new("10.0.0.1:8080"));
+    }
+
+    #[test]
+    fn logins_that_cannot_be_sent_are_refused() {
+        let new = |kind, user: &str, password: &str| {
+            let settings = UpstreamProxy {
+                kind,
+                address: "proxy.test:3128".into(),
+                user: user.into(),
+                password: password.into(),
+                ..Default::default()
+            };
+            Proxy::new(&settings, &[])
+        };
+        let long = "x".repeat(256);
+        assert!(new(ProxyKind::Socks5, &long, "").is_err());
+        assert!(new(ProxyKind::Socks5, "me", &long).is_err());
+        assert!(new(ProxyKind::Socks5, &long[1..], &long[1..]).is_ok());
+        assert!(new(ProxyKind::Http, "me", &long).is_ok());
+        assert!(new(ProxyKind::Http, "a:b", "").is_err());
+        assert!(new(ProxyKind::Socks5, "a:b", "").is_ok());
+        for (user, password, sent) in [("me", "", "bWU6"), ("", "pw", "OnB3")] {
+            let proxy = new(ProxyKind::Http, user, password).unwrap();
+            let line = format!("Proxy-Authorization: Basic {sent}\r\n");
+            assert_eq!(proxy.credentials(), Some(line));
+        }
     }
 
     #[test]
