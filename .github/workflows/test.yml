@@ -27,7 +27,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libnss3-tools
 
       - name: Run tests
         run: cargo test --locked
+
+      - name: Keep the pictures of failed scenarios
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenarios-${{ matrix.os }}
+          path: target/scenarios
