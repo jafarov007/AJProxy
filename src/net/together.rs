@@ -382,6 +382,81 @@ mod tests {
         assert!(site.received().is_empty());
     }
 
+    /// The three kinds of servers, with the version that each one speaks.
+    fn sites() -> [(Site, &'static str); 3] {
+        [
+            (Site::http(), "HTTP/1.1"),
+            (Site::https(), "HTTP/1.1"),
+            (Site::http2(), "HTTP/2"),
+        ]
+    }
+
+    /// From the first to the last end that the server received.
+    fn arrived_within(site: &Site, path: &str) -> Duration {
+        let arrivals = site.arrivals(path);
+        let first = arrivals.iter().min().unwrap();
+        arrivals.iter().max().unwrap().duration_since(*first)
+    }
+
+    /// The ends of HTTP/1.1 requests leave one after the other, on
+    /// connections of their own. However far apart they come, it has to stay
+    /// short enough to find races, which are open for a few milliseconds. On
+    /// a busy computer, the server itself needs some of that time.
+    #[test]
+    fn the_ends_reach_the_server_close_together() {
+        const LIMIT: Duration = Duration::from_millis(20);
+        for (site, version) in sites() {
+            let requests: Vec<_> = (0..20)
+                .map(|i| {
+                    let line = format!("POST /together/{i} {version}");
+                    request(&site, &line, &"z".repeat(1 + i * 4_000))
+                })
+                .collect();
+            let replies = send_all(&requests);
+            assert!(replies.iter().all(|reply| reply.result.is_ok()));
+            assert_eq!(site.arrivals("/together/").len(), 20);
+            assert!(LIMIT < site.card.window);
+            let within = arrived_within(&site, "/together/");
+            eprintln!("{version} over {}: {within:?}", site.url(""));
+            assert!(
+                within < LIMIT,
+                "{version} over {}: {within:?}",
+                site.url("")
+            );
+        }
+    }
+
+    /// A gift card on the test site may be redeemed once, but the site only
+    /// notes that a moment after it looked. One by one, as a normal client
+    /// sends them, only the first request gets the money. At once, all of
+    /// them come within that moment, and every one does.
+    #[test]
+    fn a_race_is_found_at_once_but_not_one_by_one() {
+        for (site, version) in sites() {
+            let redeem = request(&site, &format!("POST /gift-card {version}"), "code=GIFT-50");
+            let statuses: Vec<u16> = (0..10)
+                .map(|_| {
+                    let reply = send_all(std::slice::from_ref(&redeem)).remove(0);
+                    reply.result.unwrap().status()
+                })
+                .collect();
+            assert_eq!(statuses, [&[200][..], &[409; 9]].concat(), "{version}");
+            assert_eq!(site.card.redeemed(), 1);
+        }
+        for (site, version) in sites() {
+            let redeem = request(&site, &format!("POST /gift-card {version}"), "code=GIFT-50");
+            let replies = send_all(&vec![redeem; 10]);
+            let paid = replies.iter().filter(|reply| {
+                let response = reply.result.as_ref().unwrap();
+                response.status() == 200 && response.body.ends_with(b"\"50.00\"}")
+            });
+            let paid = paid.count();
+            eprintln!("{version} over {}: paid {paid} times", site.url(""));
+            assert_eq!(paid, 10, "{version} over {}", site.url(""));
+            assert_eq!(site.card.redeemed(), paid);
+        }
+    }
+
     /// Notes what arrives with each read.
     struct Noted(tokio::net::TcpStream, Arc<Mutex<Vec<Vec<u8>>>>);
 

@@ -3,7 +3,7 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,10 +25,12 @@ pub struct Site {
     pub is_tls: bool,
     pub authority: Arc<Authority>,
     received: Arc<Mutex<Vec<Request>>>,
+    arrived: Arc<Mutex<Vec<(String, Instant)>>>,
     pub connections: Arc<AtomicUsize>,
     /// Names in the certificates that clients have shown.
     pub visitors: Arc<Mutex<Vec<String>>>,
     pub members: Arc<Mutex<Members>>,
+    pub card: Arc<GiftCard>,
 }
 
 #[derive(Clone)]
@@ -36,10 +38,50 @@ struct Shared {
     authority: Option<Arc<Authority>>,
     has_http2: bool,
     received: Arc<Mutex<Vec<Request>>>,
+    arrived: Arc<Mutex<Vec<(String, Instant)>>>,
     connections: Arc<AtomicUsize>,
     visitors: Arc<Mutex<Vec<String>>>,
     members: Arc<Mutex<Members>>,
+    card: Arc<GiftCard>,
     only_members: bool,
+}
+
+/// A gift card that may be redeemed once. Like many real servers, the site
+/// first looks whether it was used, and notes that it is used a moment
+/// later. Requests that come within that moment all get the money.
+pub struct GiftCard {
+    is_used: AtomicBool,
+    /// How long the site takes between looking and writing.
+    pub window: Duration,
+    redeemed: AtomicUsize,
+}
+
+impl GiftCard {
+    /// About as long as a database needs to answer twice.
+    const WINDOW: Duration = Duration::from_millis(30);
+
+    fn new() -> Self {
+        Self {
+            is_used: AtomicBool::new(false),
+            window: Self::WINDOW,
+            redeemed: AtomicUsize::new(0),
+        }
+    }
+
+    fn redeem(&self) -> bool {
+        if self.is_used.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(self.window);
+        self.is_used.store(true, Ordering::SeqCst);
+        self.redeemed.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    /// How often it was paid out.
+    pub fn redeemed(&self) -> usize {
+        self.redeemed.load(Ordering::SeqCst)
+    }
 }
 
 impl Site {
@@ -70,9 +112,11 @@ impl Site {
             authority: is_tls.then(|| authority.clone()),
             has_http2,
             received: Arc::default(),
+            arrived: Arc::default(),
             connections: Arc::default(),
             visitors: Arc::default(),
             members: Arc::default(),
+            card: Arc::new(GiftCard::new()),
             only_members,
         };
         let site = Self {
@@ -80,9 +124,11 @@ impl Site {
             is_tls,
             authority,
             received: shared.received.clone(),
+            arrived: shared.arrived.clone(),
             connections: shared.connections.clone(),
             visitors: shared.visitors.clone(),
             members: shared.members.clone(),
+            card: shared.card.clone(),
         };
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -121,6 +167,16 @@ impl Site {
         let mut requests = self.received();
         requests.retain(|request| request.target().starts_with(path));
         requests
+    }
+
+    /// When the last byte of each request whose path starts like this came,
+    /// in the order in which they came.
+    pub fn arrivals(&self, path: &str) -> Vec<Instant> {
+        let arrived = self.arrived.lock().unwrap();
+        let at = arrived
+            .iter()
+            .filter(|(target, _)| target.starts_with(path));
+        at.map(|(_, at)| *at).collect()
     }
 
     /// Waits for a request, as clients may still be sending it.
@@ -169,7 +225,7 @@ impl Answer {
 pub const PAGE: &str = "<!DOCTYPE html><title>Home</title><h1>Hello from the site</h1>";
 
 /// Everything that a server may answer at once.
-fn respond(request: &Request, members: &Mutex<Members>) -> Answer {
+fn respond(request: &Request, members: &Mutex<Members>, card: &GiftCard) -> Answer {
     let target = request.target().to_string();
     let path = target.split('?').next().unwrap_or("/");
     let parts: Vec<&str> = path.split('/').skip(1).collect();
@@ -234,6 +290,10 @@ fn respond(request: &Request, members: &Mutex<Members>) -> Answer {
                 body: reply.body.into(),
             }
         }
+        ["gift-card"] if request.method() == "POST" => match card.redeem() {
+            true => json(r#"{"redeemed":"50.00"}"#),
+            false => json(r#"{"error":"already redeemed"}"#).status("409 Conflict"),
+        },
         ["style.css"] => answer("text/css", "h1 { color: red }"),
         ["logo.png"] => answer("image/png", b"\x89PNG\r\n\x1a\n\0\0".to_vec()),
         ["slow", ms] => {
@@ -280,6 +340,7 @@ impl Shared {
             let framing = Framing::of_request(&head).unwrap();
             let body = BodyState::new(framing).read_to_end(&mut client).unwrap();
             let request = Request { head, body };
+            self.arrive(&request);
             self.received.lock().unwrap().push(request.clone());
             match self.reply(&mut client, &request) {
                 Ok(true) => {}
@@ -324,7 +385,7 @@ impl Shared {
             serve_socket(client, request)?;
             return Ok(false);
         }
-        let answer = respond(request, &self.members);
+        let answer = respond(request, &self.members, &self.card);
         let mut head = format!("HTTP/1.1 {}\r\n", answer.status);
         for (name, value) in &answer.headers {
             head += &format!("{name}: {value}\r\n");
@@ -338,17 +399,19 @@ impl Shared {
         Ok(true)
     }
 
+    fn arrive(&self, request: &Request) {
+        let at = (request.target().to_string(), Instant::now());
+        self.arrived.lock().unwrap().push(at);
+    }
+
     fn serve_http2(&self, stream: Stream) {
-        let received = self.received.clone();
-        let members = self.members.clone();
         let stream = AsyncStream::new(stream).unwrap();
         runtime().block_on(async move {
             let Ok(mut connection) = h2::server::handshake(stream).await else {
                 return;
             };
             while let Some(Ok((request, mut response))) = connection.accept().await {
-                let received = received.clone();
-                let members = members.clone();
+                let shared = self.clone();
                 tokio::spawn(async move {
                     let (parts, mut stream) = request.into_parts();
                     if let path @ ("/talk" | "/watch") = parts.uri.path() {
@@ -361,8 +424,13 @@ impl Shared {
                     }
                     let head = convert::request_head("HTTP/2", &parts);
                     let request = Request { head, body };
-                    received.lock().unwrap().push(request.clone());
-                    let answer = respond(&request, &members);
+                    shared.arrive(&request);
+                    shared.received.lock().unwrap().push(request.clone());
+                    // Some answers take a while, which would hold up the others.
+                    let answer = tokio::task::spawn_blocking(move || {
+                        respond(&request, &shared.members, &shared.card)
+                    });
+                    let Ok(answer) = answer.await else { return };
                     let code = answer.status.split(' ').next().unwrap();
                     let mut head = format!("HTTP/2 {code}");
                     for (name, value) in &answer.headers {

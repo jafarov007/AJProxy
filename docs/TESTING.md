@@ -16,6 +16,7 @@ what. `cargo test` alone runs the unit tests and all scenarios.
 | Unit tests | Next to the code that they test. |
 | Scenarios, `src/testing/scenarios` | The real program in a window that only exists in memory. Tests click on what is written there, and look at what is written afterwards. Real `curl` processes and sockets go through the real proxy to servers in the test. Each one runs in a process with an empty home folder. |
 | Looks, `src/testing/looks` | Every page in both looks, compared with small pictures that somebody has approved. One changed letter is noticed. |
+| Requests sent at once, `net/together.rs` | The test site notes when the last byte of each request came. The ends of HTTP/1.1 and HTTP/2 requests have to arrive within 20 ms of each other. A gift card on the site can be redeemed once, but has a gap of 30 ms between looking and writing: sent one by one only the first request gets the money, sent at once all ten do. |
 | Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
 | Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
 | Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
@@ -44,6 +45,8 @@ The boxes have no network and do not see your files. The internet is
   library.
 - gRPC with other programs is not part of the script. All kinds of calls were
   tried by hand with the Python library of gRPC 1.86 on 27 December 2026.
+- Races over the internet. The requests sent at once only travel within this
+  computer in the tests, where packets are not lost or delayed.
 - Upstream proxies that others wrote. The tests have a proxy of their own.
 - Phones as clients.
 
