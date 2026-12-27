@@ -314,9 +314,19 @@ impl AJProxyApp {
         self.show(ctx);
     }
 
+    fn finish_saving(&mut self) -> std::io::Result<()> {
+        self.settings_file.finish()?;
+        self.workspace_file.finish()
+    }
+
     /// Saves everything before the program ends.
     pub fn close(&mut self) {
-        if let Err(error) = self.save() {
+        // A writing that still runs may have older settings.
+        let saved = self
+            .finish_saving()
+            .and_then(|()| self.save())
+            .and_then(|()| self.finish_saving());
+        if let Err(error) = saved {
             eprintln!("[AJProxy] Could not save the settings: {error}");
         }
         store::stop_archives(false);

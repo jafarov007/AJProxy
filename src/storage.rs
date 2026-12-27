@@ -37,10 +37,13 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&temporary, path)
 }
 
-/// A JSON file that is only written when its content changed.
+/// A JSON file that is only written when its content changed. A thread does
+/// the writing, since a busy disk can take seconds.
 pub struct JsonFile {
     path: PathBuf,
     saved: String,
+    writing: Option<JoinHandle<io::Result<()>>>,
+    write: fn(&Path, &[u8]) -> io::Result<()>,
 }
 
 impl JsonFile {
@@ -50,6 +53,8 @@ impl JsonFile {
         let mut file = Self {
             path,
             saved: String::new(),
+            writing: None,
+            write: write_private,
         };
         let text = match fs::read_to_string(&file.path) {
             Ok(text) => text,
@@ -70,16 +75,37 @@ impl JsonFile {
         }
     }
 
+    /// Starts to write. If the last writing is not done yet, this one has to
+    /// wait for the next call. Problems are also told by the next call.
     pub fn save(&mut self, value: &impl Serialize) -> io::Result<()> {
+        if self.writing.as_ref().is_some_and(|writing| !writing.is_finished()) {
+            return Ok(());
+        }
+        self.finish()?;
         let text = serde_json::to_string_pretty(value)?;
         if text != self.saved {
-            write_private(&self.path, text.as_bytes())?;
-            self.saved = text;
+            self.saved.clone_from(&text);
+            let (path, write) = (self.path.clone(), self.write);
+            self.writing = Some(std::thread::spawn(move || write(&path, text.as_bytes())));
         }
         Ok(())
     }
 
+    /// Waits until everything is on the disk.
+    pub fn finish(&mut self) -> io::Result<()> {
+        let Some(writing) = self.writing.take() else {
+            return Ok(());
+        };
+        let result = writing.join().unwrap_or_else(|_| Err(io::Error::other("the writing stopped")));
+        if result.is_err() {
+            // Try again with the next call.
+            self.saved.clear();
+        }
+        result
+    }
+
     pub fn delete(&mut self) {
+        let _ = self.finish();
         let _ = fs::remove_file(&self.path);
         self.saved.clear();
     }
@@ -310,6 +336,36 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_or_full_disk_does_not_stop_the_program() {
+        let path = temporary("slow.json");
+        let (mut file, ..) = JsonFile::open::<u32>(path.clone());
+        file.write = |path, data| {
+            std::thread::sleep(Duration::from_millis(300));
+            write_private(path, data)
+        };
+        let started = std::time::Instant::now();
+        file.save(&1).unwrap();
+        file.save(&2).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(150));
+        file.finish().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1");
+        file.save(&2).unwrap();
+        file.finish().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2");
+
+        file.write = |_, _| Err(io::Error::other("no space left"));
+        file.save(&3).unwrap();
+        while !file.writing.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(file.save(&3).unwrap_err().to_string().contains("no space"));
+        file.write = write_private;
+        file.save(&3).unwrap();
+        file.delete();
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn unreadable_settings_are_kept() {
         let path = temporary("settings.json");
         fs::write(&path, "{broken").unwrap();
@@ -317,6 +373,7 @@ mod tests {
         assert!(value.is_none());
         assert!(error.unwrap().contains("kept as"));
         file.save(&vec![1, 2]).unwrap();
+        file.finish().unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
