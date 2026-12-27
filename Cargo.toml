@@ -46,6 +46,10 @@ webkit2gtk = "3"
 [dev-dependencies]
 raster = { path = "tools/raster" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Only to test the copy below.
+zbus = "3.15"
+
 # egui rounds font sizes and places every letter on a whole pixel. This copy
 # does not, see vendor/epaint/README.md.
 [patch.crates-io]
@@ -53,6 +57,9 @@ epaint = { path = "vendor/epaint" }
 # Never used, and egui 0.27 needs a version with a known security hole. See
 # vendor/webbrowser/README.md.
 webbrowser = { path = "vendor/webbrowser" }
+# egui 0.27 needs a version with a known security hole, which is closed in
+# this copy. See vendor/zbus/README.md.
+zbus = { path = "vendor/zbus" }
 
 [profile.dev]
 opt-level = 0
