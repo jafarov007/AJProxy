@@ -105,7 +105,7 @@ fn connect(tab: &mut WsRepeaterTab) {
     let opening = Opening {
         url: tab.target_url.clone(),
         headers: tab.headers.clone(),
-        is_greeted: socket::read(&greeting).is_some_and(|own| own.kind == socket::INIT),
+        is_greeted: socket::read(&greeting).is_some_and(|own| own.greets),
     };
     let socket = Socket::open(opening, move |event| {
         if let Ok(mut queue) = EVENTS.lock() {
@@ -276,7 +276,7 @@ fn target_bar(
                     if tab.state != WsState::Closed {
                         close(tab, "Disconnected.");
                     }
-                    connect_like(tab, connection, frames);
+                    connect_like(tab, connection, frames, None);
                 }
             }
         });

@@ -254,8 +254,9 @@ fn tab_for(
     if let Some(name) = parts.filter(|part| !part.is_empty()).last() {
         tab.name = name.to_string();
     }
-    connect_like(&mut tab, connection, frames);
-    if asked.as_ref().is_some_and(|own| own.kind == socket::INIT) {
+    let channel = asked.as_ref().map(|own| own.id.as_str());
+    connect_like(&mut tab, connection, frames, channel);
+    if asked.as_ref().is_some_and(|own| own.greets) {
         // It is what the tab sends itself, and servers take it only once.
         tab.opening.clear();
     }
@@ -268,8 +269,14 @@ fn tab_for(
     tab
 }
 
-/// Takes over what the client of a captured connection said to be let in.
-fn connect_like(tab: &mut WsRepeaterTab, connection: &WsConnection, frames: &[Arc<WsFrameEntry>]) {
+/// Takes over what the client of a captured connection said to be let in, for
+/// the channel with that name if there are several.
+fn connect_like(
+    tab: &mut WsRepeaterTab,
+    connection: &WsConnection,
+    frames: &[Arc<WsFrameEntry>],
+    channel: Option<&str>,
+) {
     tab.target_url = websocket_url(&connection.url);
     tab.headers = own_headers(&connection.request);
     tab.opening.clear();
@@ -277,16 +284,22 @@ fn connect_like(tab: &mut WsRepeaterTab, connection: &WsConnection, frames: &[Ar
         let own = frames.iter().filter(|f| f.connection_id == connection.id);
         own.filter_map(|frame| Some((frame, frame.graphql()?)))
     };
-    let greeting = own().find(|(_, message)| message.kind == socket::INIT);
+    let mut greetings = own().filter(|(_, message)| message.greets && message.is_certain);
+    let first = greetings.next();
+    let of_channel = first
+        .into_iter()
+        .chain(greetings)
+        .find(|(_, message)| Some(message.id.as_str()) == channel);
+    let greeting = of_channel.or(first);
     if let Some((greeting, _)) = greeting {
         tab.opening = readable(&greeting.payload);
     }
     // Traffic of older versions has no headers.
     if connection.request.is_empty() && greeting.is_some() {
-        let name = if is_old(connection, frames) {
-            socket::OLD
-        } else {
-            socket::NEW
+        let name = match way_of(connection, frames) {
+            Way::New => socket::NEW,
+            Way::Old => socket::OLD,
+            Way::Cable(_) => socket::CABLE,
         };
         tab.headers = format!("{PROTOCOL}: {name}");
     }
@@ -294,18 +307,30 @@ fn connect_like(tab: &mut WsRepeaterTab, connection: &WsConnection, frames: &[Ar
 
 const PROTOCOL: &str = "Sec-WebSocket-Protocol";
 
-/// Whether a connection has the older names of messages.
-fn is_old(connection: &WsConnection, frames: &[Arc<WsFrameEntry>]) -> bool {
+/// The ways to send GraphQL over a WebSocket.
+enum Way {
+    New,
+    Old,
+    /// With a channel that was open.
+    Cable(String),
+}
+
+fn way_of(connection: &WsConnection, frames: &[Arc<WsFrameEntry>]) -> Way {
     let own = frames.iter().filter(|f| f.connection_id == connection.id);
-    let mut kinds = own.filter_map(|frame| frame.graphql().map(|message| message.kind));
-    let known = kinds.find(|kind| ["start", "ka", "subscribe", "next"].contains(kind));
-    match known {
-        Some(kind) => matches!(kind, "start" | "ka"),
-        None => {
-            let offer =
-                crate::net::message::header(&connection.request, PROTOCOL).unwrap_or_default();
-            offer.contains(socket::OLD) && !offer.contains(socket::NEW)
+    let own = own.filter_map(|frame| frame.graphql());
+    for message in own {
+        match message.kind {
+            "start" | "ka" => return Way::Old,
+            "next" => return Way::New,
+            "subscribe" if message.asks() => return Way::New,
+            "subscribe" if message.is_certain => return Way::Cable(message.id.clone()),
+            _ => {}
         }
+    }
+    let offer = crate::net::message::header(&connection.request, PROTOCOL).unwrap_or_default();
+    match offer.contains(socket::OLD) && !offer.contains(socket::NEW) {
+        true => Way::Old,
+        false => Way::New,
     }
 }
 
@@ -324,7 +349,7 @@ pub fn tab_asking(
                 .iter()
                 .filter(|frame| frame.connection_id == connection.id)
                 .filter_map(|frame| frame.graphql())
-                .any(|message| message.kind == socket::INIT)
+                .any(|message| message.greets && message.is_certain)
     };
     let of_host = connections.iter().rev().filter(|connection| {
         connection.client_addr != WS_REPEATER
@@ -334,7 +359,13 @@ pub fn tab_asking(
     let mut known: Vec<&WsConnection> = of_host.filter(speaks).collect();
     known.sort_by_key(|connection| short_url(&connection.url) != short_url(url));
     if let Some(connection) = known.first() {
-        let message = socket::ask(body, is_old(connection, frames));
+        let message = match way_of(connection, frames) {
+            Way::New => socket::ask(body, false),
+            Way::Old => socket::ask(body, true),
+            Way::Cable(channel) => {
+                socket::ask_cable(body, &channel).unwrap_or_else(|| socket::ask(body, false))
+            }
+        };
         return tab_for(connection, WsOpcode::Text, message, frames);
     }
     let mut tab = WsRepeaterTab::new(url.into(), WsOpcode::Text, socket::ask(body, false));

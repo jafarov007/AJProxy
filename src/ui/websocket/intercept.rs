@@ -154,8 +154,8 @@ fn link_of(item: &HeldFrame, frames: &[Arc<WsFrameEntry>]) -> Option<Link> {
     if message.follows() {
         let mut asked = own().filter(|(_, own)| own.asks());
         question = Some(asked.find(|(_, own)| own.id == message.id)?);
-    } else if !message.asks() && !message.kind.starts_with("connection_") {
-        own().find(|(_, own)| own.asks() || own.kind == socket::INIT)?;
+    } else if !message.is_certain {
+        own().find(|(_, own)| own.is_certain)?;
     }
     Some(Link {
         operation: match question {

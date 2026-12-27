@@ -548,3 +548,67 @@ fn news_without_a_page_that_shows_how() {
     window.click("Connect");
     window.wait_for("has no colon");
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn sites_in_ruby_ask_through_a_channel() {
+    let site = Site::https();
+    let mut window = Window::open();
+    let more = "Sec-WebSocket-Protocol: actioncable-v1-json, actioncable-unsupported\r\nCookie: user=ada\r\n";
+    let mut socket = Socket::open_with(&window, &site, "/cable", more);
+    socket.hears(r#"{"type":"welcome"}"#);
+    // Every question has its own channel.
+    let channel = |id: &str| json!({ "channel": "GraphqlChannel", "channelId": id }).to_string();
+    for (id, query, order) in [("18f", NEWS, "1042"), ("18g", REFUND, "7")] {
+        let open = json!({ "command": "subscribe", "identifier": channel(id) });
+        socket.say(&open.to_string());
+        socket.receive().unwrap();
+        socket.receive().unwrap();
+        let mut data = one(query, order);
+        data["operationId"] = Value::Null;
+        data["action"] = "execute".into();
+        let message =
+            json!({ "command": "message", "identifier": channel(id), "data": data.to_string() });
+        socket.say(&message.to_string());
+        socket.receive().unwrap();
+    }
+    window.go("WebSockets");
+    window.wait("all messages", |w| w.app.ws_frames.entries.len() == 11);
+    window.must_see(&[
+        "confirm_subscription",
+        "Status",
+        "Refund",
+        "mutation",
+        "result",
+    ]);
+    window.click_nth("Refund", 1);
+    window.must_see(&["mutation Refund($id", "\"total\": 129.95"]);
+    window.click_nth("Repeater", 1);
+    window.must_see(&["Handshake, 2 headers", "\"id\": \"7\""]);
+    let tab = window.app.ws_repeater_tabs.last().unwrap();
+    assert!(
+        tab.opening.contains("18g"),
+        "its own channel: {}",
+        tab.opening
+    );
+    window.edit("\"id\": \"7\"", "\"id\": \"8\"");
+    window.click("Send");
+    window.wait_for("result");
+    window.must_see(&["subscribe", "confirm_subscription", "\"id\":\"8\""]);
+    // Its pings want no answer, which the site would not survive.
+    let log = &window.app.ws_repeater_tabs.last().unwrap().log;
+    assert_eq!(log.len(), 6, "{log:?}");
+
+    // What the schema says goes through a channel, too.
+    let text = "type Query { a: ID }\ntype Subscription { news: [String] }";
+    let api = crate::openapi::read(text.as_bytes(), Some(&site.url("/graphql"))).unwrap();
+    window.app.apis.add(api);
+    window.go("Target map");
+    window.wait_for("WebSocket, 1 answer");
+    window.click("API files");
+    window.click("news");
+    window.click("Repeater");
+    window.click("Send");
+    window.wait_for("for everybody");
+    drop(socket);
+}

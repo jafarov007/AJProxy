@@ -85,7 +85,7 @@ fn add_questions<'a>(
             };
             questions.insert(frame.id, question);
         } else if let Some(question) = link.question.and_then(|id| questions.get_mut(&id)) {
-            question.answers += usize::from(matches!(link.message.kind, "next" | "data" | "error"));
+            question.answers += usize::from(link.message.answers());
             question.has_failed |= link.message.failed;
         }
     }
