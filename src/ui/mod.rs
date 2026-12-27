@@ -11,6 +11,7 @@ pub mod kit;
 pub mod problems;
 pub mod projects;
 pub mod repeater;
+pub mod sessions;
 pub mod settings;
 pub mod shell;
 pub mod syntax;

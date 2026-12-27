@@ -19,6 +19,7 @@ mod problems;
 mod programs;
 mod projects;
 mod repeater;
+mod sessions;
 mod settings;
 mod start;
 mod targets;

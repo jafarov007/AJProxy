@@ -365,6 +365,7 @@ pub(super) fn detail(
         }
     }
     to_repeater.then(|| OutgoingRequest {
+        answer: None,
         target: plan.target.clone(),
         draft: draft(),
         entry: None,

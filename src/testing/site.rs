@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use openssl::nid::Nid;
 use openssl::ssl::{Ssl, SslVerifyMode};
 
+use super::members::Members;
 use crate::net::body::BodyState;
 use crate::net::body::Framing;
 use crate::net::connection::{Stream, Wire};
@@ -27,6 +28,7 @@ pub struct Site {
     pub connections: Arc<AtomicUsize>,
     /// Names in the certificates that clients have shown.
     pub visitors: Arc<Mutex<Vec<String>>>,
+    pub members: Arc<Mutex<Members>>,
 }
 
 #[derive(Clone)]
@@ -36,6 +38,7 @@ struct Shared {
     received: Arc<Mutex<Vec<Request>>>,
     connections: Arc<AtomicUsize>,
     visitors: Arc<Mutex<Vec<String>>>,
+    members: Arc<Mutex<Members>>,
     only_members: bool,
 }
 
@@ -69,6 +72,7 @@ impl Site {
             received: Arc::default(),
             connections: Arc::default(),
             visitors: Arc::default(),
+            members: Arc::default(),
             only_members,
         };
         let site = Self {
@@ -78,6 +82,7 @@ impl Site {
             received: shared.received.clone(),
             connections: shared.connections.clone(),
             visitors: shared.visitors.clone(),
+            members: shared.members.clone(),
         };
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -164,7 +169,7 @@ impl Answer {
 pub const PAGE: &str = "<!DOCTYPE html><title>Home</title><h1>Hello from the site</h1>";
 
 /// Everything that a server may answer at once.
-fn respond(request: &Request) -> Answer {
+fn respond(request: &Request, members: &Mutex<Members>) -> Answer {
     let target = request.target().to_string();
     let path = target.split('?').next().unwrap_or("/");
     let parts: Vec<&str> = path.split('/').skip(1).collect();
@@ -221,6 +226,14 @@ fn respond(request: &Request) -> Answer {
                 .unwrap(),
         ),
         ["zstd"] => packed("zstd", zstd::encode_all(text.as_bytes(), 1).unwrap()),
+        ["members", ref parts @ ..] if !parts.is_empty() => {
+            let reply = members.lock().unwrap().respond(request, parts);
+            Answer {
+                status: reply.status,
+                headers: reply.headers,
+                body: reply.body.into(),
+            }
+        }
         ["style.css"] => answer("text/css", "h1 { color: red }"),
         ["logo.png"] => answer("image/png", b"\x89PNG\r\n\x1a\n\0\0".to_vec()),
         ["slow", ms] => {
@@ -311,7 +324,7 @@ impl Shared {
             serve_socket(client, request)?;
             return Ok(false);
         }
-        let answer = respond(request);
+        let answer = respond(request, &self.members);
         let mut head = format!("HTTP/1.1 {}\r\n", answer.status);
         for (name, value) in &answer.headers {
             head += &format!("{name}: {value}\r\n");
@@ -327,6 +340,7 @@ impl Shared {
 
     fn serve_http2(&self, stream: Stream) {
         let received = self.received.clone();
+        let members = self.members.clone();
         let stream = AsyncStream::new(stream).unwrap();
         runtime().block_on(async move {
             let Ok(mut connection) = h2::server::handshake(stream).await else {
@@ -334,6 +348,7 @@ impl Shared {
             };
             while let Some(Ok((request, mut response))) = connection.accept().await {
                 let received = received.clone();
+                let members = members.clone();
                 tokio::spawn(async move {
                     let (parts, mut stream) = request.into_parts();
                     if let path @ ("/talk" | "/watch") = parts.uri.path() {
@@ -347,7 +362,7 @@ impl Shared {
                     let head = convert::request_head("HTTP/2", &parts);
                     let request = Request { head, body };
                     received.lock().unwrap().push(request.clone());
-                    let answer = respond(&request);
+                    let answer = respond(&request, &members);
                     let code = answer.status.split(' ').next().unwrap();
                     let mut head = format!("HTTP/2 {code}");
                     for (name, value) in &answer.headers {

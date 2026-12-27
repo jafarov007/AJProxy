@@ -292,6 +292,9 @@ fn row_menu(ui: &mut Ui, entry: &HttpEntry, action: &mut TrafficAction) {
     if item_icon(ui, icon::CROSSHAIR, "Send to Intruder", "Ctrl+I") {
         action.send_to = Some((entry.id, Tool::Intruder));
     }
+    if item_icon(ui, icon::KEY, "Use to log in", "") {
+        action.send_to = Some((entry.id, Tool::Session));
+    }
     if item_icon(ui, icon::GIT_DIFF, "Compare the response", "") {
         action.compare = Some(entry.id);
     }

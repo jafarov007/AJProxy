@@ -119,6 +119,22 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Takes values such as tokens or ids out of the answers, by pattern, JSON path, header or cookie, and lists them in columns
 - Filters results by status, such as `200,3xx`, or by text, and shows the complete response
 
+### Sessions
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/sessions-dark.png">
+    <img src="docs/sessions-light.png" alt="A session with the two requests that log in and the values taken from their answers" width="100%">
+  </picture>
+</p>
+
+- Logs in with requests from the history or Repeater, one after the other, and keeps the cookies
+- Mark a token in an answer, and AJProxy finds out from the recorded traffic where it belongs
+- Puts the values into the requests of Repeater, Intruder or the browser, only for the hosts you choose
+- Notices by status, redirect or text that the session is over, logs in again and repeats the request once
+- Gets a new value before every request, for forms with CSRF tokens that work only once
+- Stops after a refused login, so that no account gets locked
+
 ### WebSocket
 
 <p align="center">
@@ -220,6 +236,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 
 - Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
 - `settings.json` holds the passwords that you enter for an upstream proxy or a client certificate as plain text, readable only for your user account on Linux and macOS.
+- A session keeps the requests that log in, with their passwords, in `workspace.json` of its project. The same protection applies.
 - `problems.log` in the same folder lists what went wrong, with the names of hosts but without any messages. It helps when you report an error.
 - Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
 

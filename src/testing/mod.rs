@@ -5,6 +5,7 @@
 //! `pages` draws every page and compares it with an earlier picture.
 
 mod client;
+pub mod members;
 mod other_proxy;
 mod pages;
 mod sample;

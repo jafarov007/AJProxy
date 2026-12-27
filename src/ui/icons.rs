@@ -67,6 +67,7 @@ pub mod icon_fill {
     pub const GEAR_SIX: &str = "\u{e272}";
     pub const GIT_DIFF: &str = "\u{e27c}";
     pub const HAND_PALM: &str = "\u{e57e}";
+    pub const KEY: &str = "\u{e2d6}";
     pub const LIST_BULLETS: &str = "\u{e2f2}";
     pub const PLUGS_CONNECTED: &str = "\u{eb5a}";
     pub const PUZZLE_PIECE: &str = "\u{e596}";

@@ -595,6 +595,7 @@ pub fn sends(tab: &mut RepeaterTab) {
             size: size.unwrap_or(json.len()),
             duration_ms,
             is_error: false,
+            session: None,
         }
     };
     let bad = r#"{"error":"amount must be positive"}"#;
@@ -940,4 +941,57 @@ pub fn conversation() -> Vec<WsRepeaterTab> {
         ..Default::default()
     };
     vec![tab, other]
+}
+
+/// Sessions of two users, of which the first one is logged in.
+pub fn sessions() -> Vec<crate::session::Session> {
+    use crate::extract::{Place, Rule};
+    use crate::session::{Put, Session, Spot, Step};
+
+    let target = Target::from_url("https://auth.acme.test").unwrap();
+    let step = |head: &str, body: &str, answer: &str, rules: Vec<Rule>| {
+        let draft = Draft::new(&head.replace('\n', "\r\n"), body.as_bytes());
+        Step {
+            rules,
+            ..Step::new(target.clone(), draft, Some(answer.replace('\n', "\r\n")))
+        }
+    };
+    let rule = |name: &str, place, what: &str| Rule {
+        name: name.into(),
+        place,
+        what: what.into(),
+    };
+    let form = "HTTP/2 200 OK\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=5f1e; Path=/; Secure\n\n<!DOCTYPE html>\n<title>Sign in</title>\n<form method=\"post\" action=\"/oauth/token\">\n  <input type=\"hidden\" name=\"csrf\" value=\"b1946ac92492d234\">\n  <input name=\"user\">\n  <input name=\"password\" type=\"password\">\n</form>";
+    let token = "HTTP/2 200 OK\ncontent-type: application/json\nset-cookie: session=9f1c2e7ab04d; Path=/; Secure; HttpOnly\n\n{\n  \"access_token\": \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.4Yx0\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 3600\n}";
+    let ada = Session {
+        name: "Ada, support".into(),
+        hosts: "acme.test".into(),
+        in_proxy: false,
+        steps: vec![
+            step(
+                "GET /login HTTP/2\nHost: auth.acme.test\nAccept: text/html",
+                "",
+                form,
+                vec![rule("csrf", Place::Pattern, "name=\"csrf\" value=\"([^\"]+)")],
+            ),
+            step(
+                "POST /oauth/token HTTP/2\nHost: auth.acme.test\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 53",
+                "user=ada%40acme.test&password=Summer2026!&csrf={{csrf}}",
+                token,
+                vec![rule("access_token", Place::Json, "access_token")],
+            ),
+        ],
+        puts: vec![Put {
+            spot: Spot::Header,
+            name: "Authorization".into(),
+            value: "Bearer {{access_token}}".into(),
+        }],
+        ..Default::default()
+    };
+    let bob = Session {
+        id: 2,
+        name: "Bob, admin".into(),
+        ..ada.clone()
+    };
+    vec![ada, bob]
 }

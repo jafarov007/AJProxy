@@ -10,18 +10,19 @@ use crate::models::*;
 use crate::net::message::message_text;
 use crate::net::Draft;
 use crate::repeater::{as_curl, InFlight};
+use crate::session::{self, Origin};
 use crate::targets;
 
 /// More would only fill the memory. The first one always stays.
 const MAX_SENDS: usize = 200;
 
-/// Returns a request when the user sends it to Intruder.
+/// Returns a request for another tool.
 pub fn render(
     ui: &mut Ui,
     rect: Rect,
     tabs: &mut Vec<RepeaterTab>,
     active: &mut usize,
-) -> Option<OutgoingRequest> {
+) -> Option<(Tool, OutgoingRequest)> {
     if tabs.is_empty() {
         tabs.push(RepeaterTab::blank(1));
     }
@@ -30,12 +31,16 @@ pub fn render(
 
     let parts = split_y(rect, &[88.0, 0.0], pal().gap);
     let (top, rest) = (parts[0], parts[1]);
-    let mut to_intruder = false;
+    let mut to = None;
     pane(ui, top, "target", |ui| {
         let (strip, bar) = top.split_top_bottom_at_y(top.top() + 42.0);
-        tab_strip(ui, strip, tabs, active);
+        if let Some(i) = tab_strip(ui, strip, tabs, active) {
+            to = Some((Tool::Session, outgoing(&tabs[i])));
+        }
         hline(ui, bar.x_range(), bar.top());
-        to_intruder = target_bar(ui, bar, &mut tabs[*active]);
+        if target_bar(ui, bar, &mut tabs[*active]) {
+            to = Some((Tool::Intruder, outgoing(&tabs[*active])));
+        }
     });
 
     let tab = &mut tabs[*active];
@@ -45,11 +50,20 @@ pub fn render(
     pane(ui, middle, "request", |ui| request(ui, middle, tab));
     pane(ui, right, "response", |ui| response(ui, right, tab));
 
-    to_intruder.then(|| OutgoingRequest {
+    to
+}
+
+fn outgoing(tab: &RepeaterTab) -> OutgoingRequest {
+    let shown = tab.shown.and_then(|number| tab.find(number));
+    let answer = shown.and_then(|send| send.answer.as_ref());
+    OutgoingRequest {
         target: tab.target(),
         draft: tab.draft.clone(),
         entry: None,
-    })
+        answer: answer
+            .filter(|answer| !answer.is_error)
+            .map(|answer| answer.text.clone()),
+    }
 }
 
 fn receive(tab: &mut RepeaterTab) {
@@ -58,6 +72,7 @@ fn receive(tab: &mut RepeaterTab) {
     };
     tab.in_flight = None;
     let duration_ms = reply.duration.as_millis() as u64;
+    let session = reply.session;
     let answer = match reply.result {
         Ok(response) => {
             let text = message_text(&response.head, &response.body);
@@ -68,9 +83,13 @@ fn receive(tab: &mut RepeaterTab) {
                 size: response.body.len(),
                 duration_ms,
                 is_error: false,
+                session,
             }
         }
-        Err(error) => RepeaterAnswer::failed(error, duration_ms),
+        Err(error) => RepeaterAnswer {
+            session,
+            ..RepeaterAnswer::failed(error, duration_ms)
+        },
     };
     if let Some(send) = tab.sends.last_mut() {
         send.answer = Some(answer);
@@ -91,9 +110,13 @@ fn send(ui: &Ui, tab: &mut RepeaterTab) {
         }
     }
     targets::note_test(&target, request.target());
-    let flight = InFlight::send(target, &draft, tab.fix_content_length, move || {
-        ctx.request_repaint()
-    });
+    let flight = InFlight::send(
+        target,
+        &draft,
+        tab.fix_content_length,
+        !tab.without_session,
+        move || ctx.request_repaint(),
+    );
     let number = tab.sends.last().map_or(1, |s| s.number + 1);
     tab.sends.push(RepeaterSend {
         number,
@@ -109,7 +132,14 @@ fn send(ui: &Ui, tab: &mut RepeaterTab) {
     tab.in_flight = Some(flight);
 }
 
-fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
+/// Returns the tab that becomes a part of a login.
+fn tab_strip(
+    ui: &mut Ui,
+    rect: Rect,
+    tabs: &mut Vec<RepeaterTab>,
+    active: &mut usize,
+) -> Option<usize> {
+    let mut to_session = None;
     let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
     let count = tabs.len();
     let mut swap = None;
@@ -126,6 +156,9 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut 
                 as_curl(&tabs[i].target(), &tabs[i].draft),
                 "cURL command",
             );
+        }
+        if item_icon(ui, icon::KEY, "Use to log in", "") {
+            to_session = Some(i);
         }
         if i > 0 && item_icon(ui, icon::ARROW_LEFT, "Move left", "") {
             swap = Some((i, i - 1));
@@ -163,10 +196,12 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut 
         }
         *active = (*active).min(tabs.len() - 1);
     }
+    to_session.filter(|i| *i < tabs.len())
 }
 
 fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let mut to_intruder = false;
+    let session = session::for_request(Origin::Repeater, &tab.target());
     let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max);
     flow(ui, left, 7.0, |ui| {
         if seg(
@@ -177,7 +212,8 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         ) {
             tab.target_port = if tab.is_tls { "443" } else { "80" }.into();
         }
-        let width = (rect.width() - 740.0).clamp(150.0, 300.0);
+        let taken = if session.is_some() { 880.0 } else { 740.0 };
+        let width = (rect.width() - taken).clamp(120.0, 300.0);
         field(width)
             .mono()
             .hint("example.com")
@@ -200,6 +236,14 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         });
         ui.add_space(8.0);
         check(ui, &mut tab.fix_content_length, "Update Content-Length");
+        if let Some(session) = &session {
+            let name = &session.session().name;
+            let shown: String = name.chars().take(16).collect();
+            let mut is_used = !tab.without_session;
+            check(ui, &mut is_used, &shown)
+                .on_hover_text(format!("Send it with the values of the session “{name}”"));
+            tab.without_session = !is_used;
+        }
     });
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
@@ -383,7 +427,11 @@ fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
                 font(W::Regular, 12.0),
                 p.t2,
             );
-            let line = line(ui, tab, send);
+            let mut line = line(ui, tab, send);
+            let session = send.answer.as_ref().and_then(|a| a.session.as_ref());
+            if session.is_some_and(|(_, note)| note.was_repeated) {
+                line.note = format!("logged in again, {}", line.note);
+            }
             let mut x = left;
             if !line.old.is_empty() {
                 let room = half(x, a.left() - 11.0, 9.0);
@@ -537,6 +585,14 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
             // The status matters more where there is no room for both.
             if ui.available_width() > 150.0 {
                 muted(ui, text);
+            }
+            if let Some(session) = &answer.session {
+                let (name, note) = session;
+                let hint = match note.was_repeated {
+                    true => format!("The session “{name}” was over, so it logged in again and sent the request once more"),
+                    false => format!("Sent with the session “{name}”"),
+                };
+                glyph_label(ui, icon::KEY, 14.0, pal().t2).on_hover_text(hint);
             }
             status_in_row(ui, answer.status);
         }

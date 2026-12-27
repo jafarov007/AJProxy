@@ -277,7 +277,7 @@ fn in_json(body: &str, selection: &Range<usize>) -> Option<Rule> {
 }
 
 /// Where the string, number or word at the start of the text ends.
-fn value_end(text: &str) -> usize {
+pub fn value_end(text: &str) -> usize {
     if !text.starts_with('"') {
         return text
             .find(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))

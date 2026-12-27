@@ -25,6 +25,9 @@ pub struct RepeaterTab {
     /// Number and text of the captured request this started from.
     #[serde(default)]
     pub origin: Option<(u32, String)>,
+    /// Sends exactly what is written, whatever sessions there are.
+    #[serde(default)]
+    pub without_session: bool,
     #[serde(skip)]
     pub as_hex: bool,
     #[serde(skip)]
@@ -51,6 +54,8 @@ pub struct RepeaterAnswer {
     pub size: usize,
     pub duration_ms: u64,
     pub is_error: bool,
+    /// The session it was sent with, and what that did.
+    pub session: Option<(String, crate::session::Note)>,
 }
 
 impl RepeaterAnswer {
@@ -62,6 +67,7 @@ impl RepeaterAnswer {
             size: 0,
             duration_ms,
             is_error: true,
+            session: None,
         }
     }
 }
@@ -88,6 +94,7 @@ impl RepeaterTab {
             against: Some(1),
             unsent: None,
             origin: None,
+            without_session: false,
             as_hex: false,
             is_raw: false,
         }

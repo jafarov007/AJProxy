@@ -10,12 +10,13 @@ use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::noise_kind;
 use crate::proxy::filters::{self, NoiseFilterFlags};
 use crate::proxy::{history, holding};
+use crate::session::Step;
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, settings, shell,
-    target_map, traffic, websocket,
+    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, sessions,
+    settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -38,6 +39,7 @@ pub struct AJProxyApp {
     pub repeater_tabs: Vec<RepeaterTab>,
     pub active_repeater_tab: usize,
     pub intruder: IntruderState,
+    pub sessions: SessionsState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
@@ -140,6 +142,7 @@ impl AJProxyApp {
             repeater_tabs: workspace.repeater_tabs,
             active_repeater_tab: 0,
             intruder: workspace.intruder,
+            sessions: SessionsState::new(workspace.sessions),
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
@@ -203,6 +206,7 @@ impl AJProxyApp {
             }
         }
         crate::extensions::output().findings.clear();
+        crate::session::clear();
         self.settings.project = name.to_string();
 
         let (workspace_file, mut workspace) = open_workspace(ctx, name);
@@ -244,6 +248,7 @@ impl AJProxyApp {
                 "intruder": self.intruder,
                 "tests": crate::targets::tests(),
                 "marks": self.marks,
+                "sessions": self.sessions.list,
             }))?;
         }
         Ok(())
@@ -257,6 +262,7 @@ impl AJProxyApp {
         );
         filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
         self.settings.choose_connections();
+        crate::session::choose(&self.sessions.list);
 
         let noise = self.settings.noise_flags();
         let has_new = history::update_captured_entries(&mut self.history);
@@ -316,6 +322,11 @@ impl AJProxyApp {
                 self.intruder.template = request.draft;
                 self.active_tab = Tab::Intruder;
             }
+            Tool::Session => {
+                let step = Step::new(request.target, request.draft, request.answer);
+                self.sessions.add_step(step);
+                self.active_tab = Tab::Sessions;
+            }
         }
     }
 
@@ -325,6 +336,7 @@ impl AJProxyApp {
             target: Target::from_url(&entry.url)?,
             draft: Draft::new(&entry.request_head(), &entry.request_body),
             entry: Some(id),
+            answer: (entry.status_code > 0).then(|| entry.raw_response()),
         })
     }
 
@@ -335,7 +347,7 @@ impl AJProxyApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        const DIGITS: [Key; 9] = [
+        const DIGITS: [Key; 10] = [
             Key::Num1,
             Key::Num2,
             Key::Num3,
@@ -345,6 +357,7 @@ impl AJProxyApp {
             Key::Num7,
             Key::Num8,
             Key::Num9,
+            Key::Num0,
         ];
         for (key, tab) in DIGITS.into_iter().zip(shell::shortcut_tabs()) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
@@ -467,8 +480,8 @@ impl AJProxyApp {
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
                 let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
-                if let Some(request) = request {
-                    self.open_in(Tool::Intruder, request);
+                if let Some((tool, request)) = request {
+                    self.open_in(tool, request);
                 }
             }
             Tab::Intruder => {
@@ -477,6 +490,7 @@ impl AJProxyApp {
                     self.open_in(Tool::Repeater, request);
                 }
             }
+            Tab::Sessions => sessions::render(ui, rect, &mut self.sessions, &self.history.entries),
             Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
             Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
             Tab::Extensions => {

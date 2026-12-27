@@ -99,7 +99,7 @@ pub fn origin_form(raw: &str) -> String {
 }
 
 /// Host, port and scheme to connect to for a captured URL.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     pub host: String,
     pub port: String,
@@ -152,12 +152,16 @@ pub struct OutgoingRequest {
     pub draft: crate::net::Draft,
     /// The captured request that this is.
     pub entry: Option<u32>,
+    /// What the server answered.
+    pub answer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Repeater,
     Intruder,
+    /// Becomes a step of a login.
+    Session,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

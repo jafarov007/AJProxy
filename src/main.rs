@@ -14,6 +14,7 @@ mod net;
 mod problems;
 mod proxy;
 mod repeater;
+mod session;
 mod storage;
 mod targets;
 #[cfg(test)]

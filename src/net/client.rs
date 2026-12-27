@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ struct Pool {
 pub struct Exchange {
     pub head: String,
     body: Body,
+    /// Was already looked at, and comes before the rest.
+    ahead: io::Cursor<Vec<u8>>,
     read_timeout: Duration,
 }
 
@@ -194,6 +196,7 @@ impl Client {
         Ok(Exchange {
             head,
             body: Body::Stream { framing, body },
+            ahead: Default::default(),
             read_timeout: self.timeout,
         })
     }
@@ -268,6 +271,7 @@ impl Client {
                 reuse: reusable.then(|| (key, self.pool.clone())),
                 idle_timeout: self.timeout,
             },
+            ahead: Default::default(),
             read_timeout: self.timeout,
         })
     }
@@ -344,6 +348,27 @@ impl Exchange {
 
     /// Returns zero at the end.
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.ahead.read(buf)? {
+            0 => self.receive(buf),
+            read => Ok(read),
+        }
+    }
+
+    /// The start of the body, up to about `limit` bytes. It is still there
+    /// for everybody who reads.
+    pub fn look_ahead(&mut self, limit: usize) -> &[u8] {
+        let mut buf = [0; 16 * 1024];
+        while self.ahead.get_ref().len() < limit {
+            match self.receive(&mut buf) {
+                Ok(read @ 1..) => self.ahead.get_mut().extend_from_slice(&buf[..read]),
+                // Whoever reads next finds out about errors.
+                _ => break,
+            }
+        }
+        self.ahead.get_ref()
+    }
+
+    fn receive(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match &mut self.body {
             Body::Http1 {
                 state,
@@ -361,9 +386,13 @@ impl Exchange {
         has_left: &mut dyn FnMut() -> bool,
         buf: &mut [u8],
     ) -> io::Result<usize> {
+        let has_rest = self.ahead.position() < self.ahead.get_ref().len() as u64;
         let Body::Stream { body, .. } = &mut self.body else {
             return self.read(buf);
         };
+        if has_rest {
+            return self.ahead.read(buf);
+        }
         let started = Instant::now();
         loop {
             let glance = Instant::now();

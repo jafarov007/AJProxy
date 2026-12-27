@@ -258,6 +258,7 @@ fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptSta
     Some((
         tool?,
         OutgoingRequest {
+            answer: None,
             target,
             draft,
             entry: None,

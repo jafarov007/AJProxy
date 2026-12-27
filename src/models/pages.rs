@@ -9,6 +9,7 @@ pub enum Tab {
     Intercept,
     Repeater,
     Intruder,
+    Sessions,
     Decoder,
     Comparer,
     TargetMap,

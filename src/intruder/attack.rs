@@ -9,6 +9,7 @@ use crate::extract::{find_all, Finder};
 use crate::models::Target;
 use crate::net::message::{header, split_text, Request};
 use crate::net::{Client, Draft, Response};
+use crate::session::{self, Origin};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -243,9 +244,15 @@ fn work(
         }
         let request = plan.request(index);
         let started = Instant::now();
-        let result = client
-            .send(&plan.target, &request)
-            .map_err(|e| e.to_string());
+        let session = session::for_request(Origin::Intruder, &plan.target);
+        let (result, _) = session::send(
+            session.as_deref(),
+            Origin::Intruder,
+            &client,
+            &plan.target,
+            &request,
+        );
+        let result = result.map_err(|e| e.to_string());
         let outcome = Outcome {
             index,
             path: request.target().to_string(),

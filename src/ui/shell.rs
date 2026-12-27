@@ -31,7 +31,7 @@ const fn item(
     }
 }
 
-const PAGES: [Item; 9] = [
+const PAGES: [Item; 10] = [
     item(Tab::Dashboard, icon::GAUGE, icon_fill::GAUGE, "Dashboard"),
     item(
         Tab::Traffic,
@@ -76,6 +76,7 @@ const PAGES: [Item; 9] = [
         icon_fill::GIT_DIFF,
         "Comparer",
     ),
+    item(Tab::Sessions, icon::KEY, icon_fill::KEY, "Sessions"),
 ];
 /// The pages after this many are tools.
 const TOOLS: usize = 5;
@@ -98,7 +99,7 @@ pub const RAIL: f32 = 76.0;
 pub const NARROW_RAIL: f32 = 52.0;
 pub const TOP: f32 = 50.0;
 
-/// Pages reachable with Ctrl+1 to Ctrl+9, from top to bottom.
+/// Pages reachable with Ctrl+1 to Ctrl+9 and Ctrl+0, from top to bottom.
 pub fn shortcut_tabs() -> impl Iterator<Item = Tab> {
     PAGES.iter().map(|item| item.tab)
 }
@@ -192,7 +193,7 @@ pub fn rail(
             ui.painter().hline(x - 15.0..=x + 15.0, line_y, line);
             y += 15.0;
         }
-        show(ui, item, y, Some(i + 1));
+        show(ui, item, y, Some((i + 1) % 10));
         y += size.y + 2.0;
     }
     let mut y = rect.bottom() - 8.0;

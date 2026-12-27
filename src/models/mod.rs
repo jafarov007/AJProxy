@@ -8,6 +8,7 @@ pub mod intruder;
 pub mod marks;
 pub mod pages;
 pub mod repeater;
+pub mod sessions;
 pub mod settings;
 pub mod websocket;
 
@@ -19,5 +20,6 @@ pub use intruder::*;
 pub use marks::*;
 pub use pages::*;
 pub use repeater::*;
+pub use sessions::*;
 pub use settings::*;
 pub use websocket::*;

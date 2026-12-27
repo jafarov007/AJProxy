@@ -300,6 +300,29 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.comparer_state.diff_mode = DiffMode::Bytes;
         camera.shoot("11-comparer-bytes", None);
     }
+    camera.app.active_tab = Tab::Sessions;
+    if is_wanted("14-sessions") {
+        camera.shoot("14-sessions-empty", None);
+        camera.app.sessions = SessionsState::new(sample::sessions());
+        camera.app.sessions.chosen = Some(crate::session::StepId {
+            is_fresh: false,
+            index: 1,
+        });
+        let list = &camera.app.sessions.list;
+        crate::session::choose(list);
+        let answers = list[0].steps.iter().zip([38, 214]).map(|(step, time)| {
+            let answer = step.answer.clone().unwrap();
+            let (head, body) = crate::net::message::split_text(&answer);
+            let response = crate::net::Response {
+                head: head.into(),
+                body: body.into(),
+            };
+            (response, time)
+        });
+        crate::session::find(1).unwrap().pretend(answers.collect());
+        camera.shoot("14-sessions", None);
+        camera.app.sessions = SessionsState::default();
+    }
     camera.app.active_tab = Tab::Extensions;
     if is_wanted("12-extensions") {
         camera.app.extensions = ExtensionsState::with(sample::installed());

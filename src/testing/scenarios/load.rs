@@ -9,7 +9,7 @@ use crate::testing::sample::Random;
 use crate::testing::*;
 use crate::ui::dialog::pretended;
 
-const PAGES: [Tab; 11] = [
+const PAGES: [Tab; 12] = [
     Tab::Dashboard,
     Tab::Traffic,
     Tab::Intercept,
@@ -17,6 +17,7 @@ const PAGES: [Tab; 11] = [
     Tab::TargetMap,
     Tab::Repeater,
     Tab::Intruder,
+    Tab::Sessions,
     Tab::Decoder,
     Tab::Comparer,
     Tab::Extensions,
@@ -55,6 +56,10 @@ fn click_around(seed: u32) {
     window.app.intruder.target_url = site.url("");
     window.app.repeater_tabs[0].target_host = "127.0.0.1".into();
     window.app.repeater_tabs[0].target_port = site.port.to_string();
+    let target = crate::models::Target::from_url(&site.url("")).unwrap();
+    let login = crate::net::Draft::new("GET /members/login HTTP/1.1\r\nHost: x", b"");
+    let step = crate::session::Step::new(target, login, Some("HTTP/1.1 200 OK\r\n\r\nx=1".into()));
+    window.app.sessions.add_step(step);
     assert!(!curl.is_empty());
     std::env::set_var("PATH", &folder);
 
