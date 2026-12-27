@@ -21,6 +21,8 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut DecoderState, entries: &[Arc<
     let gap = pal().gap;
     let parts = split_y(rect, &[70.0, 0.0], gap);
     pane(ui, parts[0], "steps", |ui| steps(ui, parts[0], state, &results));
+    // The steps may be others now.
+    let results = run(state);
 
     let [left, right] = draggable(ui, "decoder", parts[1], false, 470.0, 260.0);
     let [top, bottom] = draggable(ui, "decoder_right", right, true, 330.0, 130.0);
