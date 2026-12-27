@@ -65,6 +65,7 @@ pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
         .map_err(|_| io::Error::other("not available"))?;
     let (opened, kept) = Opened::open(dir)?;
     *archives = opened.load();
+    crate::scanner::wake();
     Ok(kept)
 }
 
@@ -92,6 +93,7 @@ pub fn switch_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
         forget_sockets(&mut connections, &mut frames);
     }
     *archives = opened.load();
+    crate::scanner::restart();
     wake_ui();
     Ok(kept)
 }
@@ -367,6 +369,7 @@ pub fn push_captured_entry(mut entry: HttpEntry) {
             }
         }
     }
+    crate::scanner::wake();
     wake_ui();
     if let Some(backlog) = backlog {
         backlog.wait();
@@ -389,12 +392,19 @@ pub fn import_entries(entries: Vec<HttpEntry>) -> Vec<Arc<HttpEntry>> {
             added.push(entry);
         }
     }
+    crate::scanner::wake();
     wake_ui();
     added
 }
 
 pub fn update_captured_entries(copy: &mut Snapshot<HttpEntry>) -> bool {
     TRAFFIC.lock().is_ok_and(|traffic| traffic.update(copy))
+}
+
+/// The entries that came after the first `seen` ones.
+pub fn entries_after(seen: &mut usize) -> Vec<Arc<HttpEntry>> {
+    let traffic = TRAFFIC.lock();
+    traffic.map_or_else(|_| vec![], |traffic| traffic.after(seen))
 }
 
 pub fn clear_captured_entries() {
@@ -405,4 +415,5 @@ pub fn clear_captured_entries() {
     if let Ok(mut traffic) = TRAFFIC.lock() {
         traffic.clear();
     }
+    crate::scanner::restart();
 }

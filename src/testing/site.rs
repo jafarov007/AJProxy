@@ -243,6 +243,18 @@ fn respond(request: &Request, members: &Mutex<Members>, card: &GiftCard) -> Answ
         ["api", "orders", id] => json(&format!(
             r#"{{"id":{id:?},"status":"open","total":"129.95","currency":"EUR"}}"#
         )),
+        // Everything that a scanner should notice.
+        ["careless", ..] => {
+            let query = target.split_once('?').map_or("", |(_, query)| query);
+            let value = url::form_urlencoded::parse(query.as_bytes()).next();
+            let value = value
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default();
+            let page = format!("<!DOCTYPE html><title>Shop</title>\n<p>Results for {value}</p>\n<script>\nvar key = \"AKIAIOSFODNN7EXAMPLE\";\n</script>");
+            answer("text/html", page)
+                .header("Server", "nginx/1.18.0")
+                .header("Set-Cookie", "sid=4f1c; Path=/")
+        }
         ["status", "404"] => answer("text/plain", "not here").status("404 Not Found"),
         ["status", "403"] => json(r#"{"error":"forbidden"}"#).status("403 Forbidden"),
         ["status", "500"] => answer("text/plain", "it broke").status("500 Internal Server Error"),

@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::extensions::Finding;
 use crate::models::{millis, HttpEntry};
+use crate::scanner::Issue;
 use crate::theme::status_class;
 
 pub type Counts = [u32; 5];
@@ -53,7 +53,7 @@ fn total(counts: &Counts) -> u32 {
 }
 
 impl Stats {
-    pub fn new(entries: &[Arc<HttpEntry>], findings: &[Finding]) -> Self {
+    pub fn new(entries: &[Arc<HttpEntry>], findings: &[Issue]) -> Self {
         struct Raw {
             counts: Counts,
             bins: Vec<Counts>,
@@ -119,7 +119,7 @@ impl Stats {
     }
 }
 
-fn look(entries: &[Arc<HttpEntry>], findings: &[Finding]) -> Vec<Look> {
+fn look(entries: &[Arc<HttpEntry>], findings: &[Issue]) -> Vec<Look> {
     let mut found = Vec::new();
     // Grouped in the order of the names, so that the list does not jump.
     let mut broken: BTreeMap<&str, Vec<&HttpEntry>> = BTreeMap::new();

@@ -60,7 +60,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 </p>
 
 - Requests of the last minutes by kind of answer, and how each host behaves
-- Points out server errors, missing answers and findings of extensions
+- Points out server errors, missing answers and serious findings
 - A click on a host, a color or a moment shows those requests in the history
 
 ### HTTP history
@@ -149,6 +149,23 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Sends the request of the owner twice, so that times and tokens in the answer are no false alarm
 - Requests that may change data or end the session wait until you tick them, and are never sent again as their owner
 - Nothing goes to hosts that are out of scope or do not belong to the sessions
+
+### Scanner
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/scanner-dark.png">
+    <img src="docs/scanner-light.png" alt="Findings sorted by severity, with the line of the response that shows a database error" width="100%">
+  </picture>
+</p>
+
+- Reads the captured traffic and lists known problems: leaked keys, database errors and stack traces, unsafe cookies, missing headers, secrets in addresses, input that comes back in the page and more
+- **Never sends anything.** It also reads traffic that you captured earlier or opened from a file
+- Lists a problem once per host and tells how many messages show it, why it matters, what helps, and which line shows it
+- Copies one finding or the whole list as Markdown for a report. Such a report contains the keys and values that were found
+- Leaves out hosts that are out of scope. Hide what is no problem in your project, or turn a check off for all projects
+- Findings are hints. Check each one yourself before you report it
+- Findings of [extensions](#extensions) are in the same list
 
 ### WebSocket
 

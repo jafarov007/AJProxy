@@ -20,6 +20,7 @@ mod problems;
 mod programs;
 mod projects;
 mod repeater;
+mod scanner;
 mod sessions;
 mod settings;
 mod start;

@@ -405,5 +405,23 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.ws_repeater_tabs[0].shown = Some(5);
         camera.shoot("06-websockets-repeater-message", None);
     }
+    camera.app.active_tab = Tab::Scanner;
+    if is_wanted("15-scanner") {
+        crate::extensions::output().findings.clear();
+        crate::scanner::restart();
+        camera.shoot("15-scanner-empty", None);
+        let careless = sample::careless();
+        crate::scanner::show(&careless);
+        careless.into_iter().for_each(history::push_captured_entry);
+        camera.settle();
+        let list = camera.app.scanner.issues.list.clone();
+        let chosen = list.iter().find(|i| i.title.starts_with("Database error"));
+        camera.app.scanner.selected = chosen.map(|issue| issue.key.clone());
+        camera.shoot("15-scanner", None);
+        camera.click("Checks");
+        camera.shoot("15-scanner-checks", None);
+        camera.key(egui::Key::Escape);
+        crate::scanner::restart();
+    }
     camera.differences
 }

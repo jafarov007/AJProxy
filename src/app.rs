@@ -15,8 +15,8 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    access, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, sessions,
-    settings, shell, target_map, traffic, websocket,
+    access, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, scanner,
+    sessions, settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -30,7 +30,7 @@ pub struct AJProxyApp {
     /// Changes with every change of `visible`.
     pub visible_version: u64,
     /// Numbers for the dashboard, with what they were made from.
-    pub stats: (Stats, (u64, usize)),
+    pub stats: (Stats, (u64, u64)),
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
     pub marks: Marks,
@@ -44,6 +44,7 @@ pub struct AJProxyApp {
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
+    pub scanner: scanner::ScannerState,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -110,6 +111,7 @@ impl AJProxyApp {
         history::update_captured_entries(&mut app.history);
         app.marks.keep_only(&app.history.entries);
         app.settings.choose_connections();
+        crate::scanner::start();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
@@ -148,6 +150,7 @@ impl AJProxyApp {
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
+            scanner: scanner::ScannerState::new(workspace.hidden_findings),
             extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
             settings,
             ws_sub_tab: WsSubTab::default(),
@@ -252,6 +255,7 @@ impl AJProxyApp {
                 "marks": self.marks,
                 "sessions": self.sessions.list,
                 "access": self.access,
+                "hidden_findings": self.scanner.hidden,
             }))?;
         }
         Ok(())
@@ -291,6 +295,7 @@ impl AJProxyApp {
         websocket::repeater::receive(&mut self.ws_repeater_tabs);
         self.ws_connections = history::get_ws_connections();
         history::update_ws_frames(&mut self.ws_frames);
+        self.scanner.update(&self.settings);
     }
 
     /// Groups captured paths by origin, keeping what the user expanded or
@@ -486,6 +491,15 @@ impl AJProxyApp {
                 }
             }
             Tab::TargetMap => self.target_map(ui, rect),
+            Tab::Scanner => {
+                let entries = &self.history.entries;
+                let settings = &mut self.settings;
+                match scanner::render(ui, rect, &mut self.scanner, settings, entries) {
+                    Some(scanner::Action::Show(id)) => self.show_entry(id),
+                    Some(scanner::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+                    None => {}
+                }
+            }
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
                 let active = &mut self.active_repeater_tab;
@@ -518,10 +532,8 @@ impl AJProxyApp {
             Tab::Extensions => {
                 let enabled = &mut self.settings.enabled_extensions;
                 let shown = extensions::render(ui, rect, &mut self.extensions, enabled);
-                if shown.is_some() {
-                    self.selected_entry = shown;
-                    self.filter_state = FilterState::default();
-                    self.active_tab = Tab::Traffic;
+                if let Some(id) = shown {
+                    self.show_entry(id);
                 }
             }
             Tab::Settings => {
@@ -546,12 +558,11 @@ impl AJProxyApp {
     }
 
     fn dashboard(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let output = crate::extensions::output();
-        let made_from = (self.visible_version, output.findings.len());
+        let issues = &self.scanner.issues;
+        let made_from = (self.visible_version, issues.version);
         if self.stats.1 != made_from {
-            self.stats = (Stats::new(&self.visible, &output.findings), made_from);
+            self.stats = (Stats::new(&self.visible, &issues.list), made_from);
         }
-        drop(output);
         let action = dashboard::render(ui, rect, &self.visible, &self.stats.0, &self.settings);
         let Some(action) = action else {
             return;
@@ -643,6 +654,12 @@ impl AJProxyApp {
             }
             None => {}
         }
+    }
+
+    fn show_entry(&mut self, id: u32) {
+        self.selected_entry = Some(id);
+        self.filter_state = FilterState::default();
+        self.active_tab = Tab::Traffic;
     }
 
     /// Puts a response into the free side of the comparer.

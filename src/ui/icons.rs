@@ -25,6 +25,7 @@ pub mod icon {
     pub const DOWNLOAD_SIMPLE: &str = "\u{e20c}";
     pub const ERASER: &str = "\u{e21e}";
     pub const EXPORT: &str = "\u{eaf0}";
+    pub const EYE_SLASH: &str = "\u{e224}";
     pub const FAST_FORWARD: &str = "\u{e6a6}";
     pub const FILE: &str = "\u{e230}";
     pub const FLOPPY_DISK: &str = "\u{e248}";
@@ -50,6 +51,7 @@ pub mod icon {
     pub const PLUS: &str = "\u{e3d4}";
     pub const PUZZLE_PIECE: &str = "\u{e596}";
     pub const REPEAT: &str = "\u{e3f6}";
+    pub const SCAN: &str = "\u{ebb6}";
     pub const SIDEBAR_SIMPLE: &str = "\u{ec24}";
     pub const STOP: &str = "\u{e46c}";
     pub const SUN: &str = "\u{e472}";
@@ -74,6 +76,7 @@ pub mod icon_fill {
     pub const PLUGS_CONNECTED: &str = "\u{eb5a}";
     pub const PUZZLE_PIECE: &str = "\u{e596}";
     pub const REPEAT: &str = "\u{e3f6}";
+    pub const SCAN: &str = "\u{ebb6}";
     pub const TREE_STRUCTURE: &str = "\u{e67c}";
     pub const WARNING: &str = "\u{e4e0}";
 }

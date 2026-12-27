@@ -13,6 +13,7 @@ pub enum Tab {
     Decoder,
     Comparer,
     TargetMap,
+    Scanner,
     Extensions,
     Settings,
 }

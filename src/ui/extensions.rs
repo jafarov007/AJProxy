@@ -3,10 +3,10 @@ use std::sync::Arc;
 use egui::{pos2, vec2, Align, Rect, Rounding, Ui};
 
 use super::kit::*;
+use super::scanner::{line, severity_menu, Line};
 use super::syntax::Language;
 use crate::extensions::{self, Extension, Finding};
-
-const SEVERITIES: [&str; 4] = ["high", "medium", "low", "info"];
+use crate::scanner::rank;
 
 pub struct ExtensionsState {
     list: Vec<Arc<Extension>>,
@@ -484,7 +484,7 @@ fn findings(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState) -> Option<u32>
     let p = pal();
     let all: Vec<Finding> = {
         let mut findings = extensions::output().findings.clone();
-        findings.sort_by_key(|f| SEVERITIES.iter().position(|s| *s == f.severity));
+        findings.sort_by_key(|f| rank(&f.severity));
         findings
     };
     let count = |severity: &str| all.iter().filter(|f| f.severity == severity).count();
@@ -499,21 +499,7 @@ fn findings(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState) -> Option<u32>
         if !all.is_empty() && ui.add(btn("Clear").icon(icon::TRASH).ghost()).clicked() {
             extensions::output().findings.clear();
         }
-        let title = match state.severity {
-            Some(severity) => format!("Only {severity}"),
-            None => "All severities".to_string(),
-        };
-        menu(ui, "severity", btn(title).caret(), |ui| {
-            if item(ui, "All severities", state.severity.is_none()) {
-                state.severity = None;
-            }
-            for severity in SEVERITIES {
-                let text = format!("Only {severity}, {}", count(severity));
-                if item(ui, &text, state.severity == Some(severity)) {
-                    state.severity = Some(severity);
-                }
-            }
-        });
+        severity_menu(ui, &mut state.severity, count);
     });
     let shown: Vec<_> = all
         .iter()
@@ -537,61 +523,17 @@ fn findings(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState) -> Option<u32>
         if i > 0 {
             hline(ui, at.x_range(), at.top());
         }
-        let color = match finding.severity.as_str() {
-            "high" => p.chart[3],
-            "medium" => p.chart[2],
-            "low" => p.chart[0],
-            _ => p.res,
+        let shown = Line {
+            severity: &finding.severity,
+            title: &finding.title,
+            url: &finding.url,
+            count: finding.count,
+            entry_id: finding.entry_id,
+            is_faint: false,
         };
-        ui.painter()
-            .circle_filled(pos2(at.left() + 22.0, at.center().y), 4.0, color);
-        let place = at.with_min_x(at.left() + 33.0);
-        cell(
-            ui,
-            place,
-            Align::Min,
-            &finding.severity,
-            font(W::Regular, 13.0),
-            p.t0,
-        );
-        let mut end = at.right() - 14.0;
-        flow_right(ui, at.with_max_x(end), 11.0, |ui| {
-            let number = finding.entry_id.to_string();
-            let button = ui.add(btn(number).small());
-            if button
-                .on_hover_text("Show the request in History")
-                .clicked()
-            {
-                clicked = Some(finding.entry_id);
-            }
-            muted(
-                ui,
-                match finding.count {
-                    1 => "once".to_string(),
-                    n => format!("{} times", thousands(n)),
-                },
-            );
-            end = ui.min_rect().left();
-        });
-        let line = |top: f32| {
-            Rect::from_min_max(
-                at.min + vec2(99.0, top),
-                pos2(end - 11.0, at.top() + top + 18.0),
-            )
-        };
-        cell(
-            ui,
-            line(10.5),
-            Align::Min,
-            &finding.title,
-            font(W::Semi, 13.0),
-            p.t0,
-        );
-        let url = finding
-            .url
-            .split_once("://")
-            .map_or(finding.url.as_str(), |(_, url)| url);
-        cell(ui, line(28.5), Align::Min, url, font(W::Mono, 12.0), p.t2);
+        if line(ui, at, &shown) {
+            clicked = Some(finding.entry_id);
+        }
 
         let detail = match finding.detail.as_str() {
             "" => format!("Found by {}", finding.extension),

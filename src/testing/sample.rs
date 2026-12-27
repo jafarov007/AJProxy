@@ -501,6 +501,50 @@ pub fn findings() {
     }
 }
 
+/// Answers of a shop that was made in a hurry.
+pub fn careless() -> Vec<HttpEntry> {
+    let page = "Content-Type: text/html; charset=utf-8\r\nServer: nginx/1.18.0";
+    let error = "<h1>Something went wrong</h1>\n<pre>\nSQLSTATE[42000]: You have an error in your SQL syntax near &#039;shoes&#039;&#039;\n  in Catalog-&gt;search()\n</pre>\n<p>Please try again later.</p>";
+    let script = "const region=\"eu-west-1\";const key=\"AKIAIOSFODNN7EXAMPLE\";upload(region,key);\n//# sourceMappingURL=bundle.8f2c.js.map";
+    let cookie = "Set-Cookie: session=4f1c9a; Path=/; HttpOnly\r\nSet-Cookie: basket=77; Path=/";
+    let secure = "Strict-Transport-Security: max-age=31536000\r\nX-Content-Type-Options: nosniff";
+    let list = [
+        ("GET", "cdn.acme.test/app/bundle.8f2c.js", 200, "Content-Type: application/javascript".to_string(), script),
+        ("GET", "shop.acme.test/search?q=shoes%27", 500, page.to_string(), error),
+        ("GET", "shop.acme.test/checkout", 200, format!("{page}\r\n{cookie}"), "<h1>Checkout</h1>"),
+        ("GET", "shop.acme.test/basket", 200, format!("{page}\r\n{cookie}"), "<h1>Basket</h1>"),
+        ("GET", "auth.acme.test/reset?token=9b1c44e07aa2", 200, format!("{page}\r\n{secure}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: script-src * 'unsafe-inline'"), "<h1>New password</h1>"),
+        ("GET", "auth.acme.test/continue?next=https%3A%2F%2Fpartner.test%2Fhi", 302, "Location: https://partner.test/hi".to_string(), ""),
+        ("GET", "admin.acme.test/status", 200, "Content-Type: application/json".to_string(), "{\"database\":\"10.20.0.14\",\"healthy\":true}"),
+    ];
+    let entries = list.into_iter().enumerate();
+    let entries = entries.map(|(i, (method, place, status_code, head, body))| {
+        let (host, path) = place.split_once('/').unwrap();
+        let head = format!("HTTP/2 {status_code}\r\n{head}");
+        let kind = crate::net::message::header(&head, "content-type").unwrap_or_default();
+        HttpEntry {
+            id: 3001 + i as u32,
+            timestamp: time((14 * 3600 + 33 * 60 + i as i64) * 1000),
+            method: method.into(),
+            host: host.into(),
+            path: format!("/{path}"),
+            url: format!("https://{place}"),
+            status_code,
+            content_type: kind.into(),
+            length: body.len(),
+            duration_ms: 40,
+            protocol: "HTTP/2".into(),
+            request_headers: format!(
+                "{method} /{path} HTTP/2\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0"
+            ),
+            response_headers: head.clone(),
+            response_body: body.into(),
+            ..Default::default()
+        }
+    });
+    entries.collect()
+}
+
 /// The included extensions and one that the user wrote.
 pub fn installed() -> Vec<Arc<extensions::Extension>> {
     let mut list = extensions::load();

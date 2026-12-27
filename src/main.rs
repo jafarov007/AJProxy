@@ -15,6 +15,7 @@ mod net;
 mod problems;
 mod proxy;
 mod repeater;
+mod scanner;
 mod session;
 mod storage;
 mod targets;
