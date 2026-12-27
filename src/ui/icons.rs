@@ -55,6 +55,7 @@ pub mod icon {
     pub const TERMINAL_WINDOW: &str = "\u{eae8}";
     pub const TRASH: &str = "\u{e4a6}";
     pub const TREE_STRUCTURE: &str = "\u{e67c}";
+    pub const USERS: &str = "\u{e4d6}";
     pub const WARNING: &str = "\u{e4e0}";
     pub const X: &str = "\u{e4f6}";
 }

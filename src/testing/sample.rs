@@ -995,3 +995,83 @@ pub fn sessions() -> Vec<crate::session::Session> {
     };
     vec![ada, bob]
 }
+
+/// Requests of Ada as Bob and as nobody, with one that forgets to look.
+pub fn access(state: &mut AccessState) {
+    use crate::access::{Answer, Row, Verdict};
+    use std::time::Duration;
+
+    let response = |status: &str, json: &str| crate::net::Response {
+        head: format!(
+            "HTTP/2 {status}\r\ncontent-type: application/json\r\ncontent-length: {}",
+            json.len()
+        ),
+        body: json.into(),
+    };
+    let denied = || response("403 Forbidden", r#"{"error":"forbidden"}"#);
+    let nobody = || response("401 Unauthorized", r#"{"error":"unauthorized"}"#);
+    let order = |trace: &str| {
+        response(
+            "200 OK",
+            &format!(
+                r#"{{"id":1042,"customer":"ada@acme.test","street":"Main Street 5","total":"129.95","status":"paid","trace":"{trace}"}}"#
+            ),
+        )
+    };
+    let profile = |name: &str| {
+        let json = format!(r#"{{"name":"{name}","mail":"{name}@acme.test","plan":"free"}}"#);
+        response("200 OK", &json)
+    };
+    let news = || response("200 OK", r#"{"items":[]}"#);
+    let cases = [
+        ("GET /api/products?page=2", Some([news(), news(), news()])),
+        (
+            "GET /api/orders/1042",
+            Some([order("7c1e"), order("b1d2"), nobody()]),
+        ),
+        (
+            "GET /api/invoices/77?expand=lines",
+            Some([news(), denied(), nobody()]),
+        ),
+        (
+            "GET /api/profile",
+            Some([profile("ada"), profile("bob"), nobody()]),
+        ),
+        ("POST /api/orders/1042/refund", None),
+        ("DELETE /api/orders/1042", None),
+    ];
+    let verdicts = [
+        [Verdict::Same, Verdict::Same],
+        [Verdict::Same, Verdict::Refused],
+        [Verdict::Refused, Verdict::Refused],
+        [Verdict::Different(50), Verdict::Refused],
+    ];
+    for (i, (line, answers)) in cases.into_iter().enumerate() {
+        let head = format!("{line} HTTP/2\r\nHost: api.acme.test\r\nAccept: application/json");
+        let target = Target::from_url("https://api.acme.test").unwrap();
+        state.add(target, Draft::new(&head, b""), None);
+        let Some(answers) = answers else {
+            continue;
+        };
+        let given = std::iter::once(None).chain(verdicts[i].clone().map(Some));
+        let answers = answers.into_iter().zip(given).enumerate();
+        let answers = answers.map(|(person, (response, verdict))| Answer {
+            result: Ok(response),
+            verdict,
+            duration: Duration::from_millis([42, 38, 9][person]),
+        });
+        let case = i as u32 + 1;
+        let row = Row {
+            case,
+            answers: answers.collect(),
+            skipped: None,
+        };
+        state.rows.insert(case, row);
+    }
+    state.owner = 1;
+    state.people = vec![Some(1), Some(2), None];
+    state.names = ["Ada, support", "Bob, admin", "No session"]
+        .map(String::from)
+        .into();
+    state.chosen = Some((2, 1));
+}

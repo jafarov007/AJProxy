@@ -98,6 +98,15 @@ impl Members {
             page.headers.push(("Set-Cookie", cookie));
             return page;
         }
+        // Differs every time, as in real answers.
+        let trace = format!(
+            r#""time":{},"trace":"{:x}""#,
+            1_700_000_000 + count,
+            count * 7919
+        );
+        if let ["news"] = parts {
+            return reply("200 OK", format!(r#"{{"news":["for everybody"],{trace}}}"#));
+        }
         let bearer = header(&request.head, "authorization").unwrap_or_default();
         let bearer = bearer.strip_prefix("Bearer T-member-").unwrap_or_default();
         let id = match parts {
@@ -117,12 +126,25 @@ impl Members {
             };
         };
         match parts {
-            ["boss"] => reply("401 Unauthorized", "only for the boss"),
+            ["boss", ..] => reply("401 Unauthorized", "only for the boss"),
             ["once"] => {
                 let value = format!("once-{count}");
                 self.once = Some(value.clone());
                 reply("200 OK", format!(r#"{{"csrf":"{value}"}}"#))
             }
+            // Forgets to look whose order it is.
+            ["orders", id] => reply(
+                "200 OK",
+                format!(
+                    r#"{{"id":"{id}","owner":"ada","street":"Main Street 5","total":"129.95",{trace}}}"#
+                ),
+            ),
+            ["invoices", _] if user != "ada" => reply("403 Forbidden", "not yours"),
+            ["invoices", id] => reply("200 OK", format!(r#"{{"invoice":"{id}",{trace}}}"#)),
+            ["profile"] => reply(
+                "200 OK",
+                format!(r#"{{"name":"{user}","mail":"{user}@acme.test","plan":"free",{trace}}}"#),
+            ),
             ["change"] => {
                 let sent = match header(&request.head, "x-csrf") {
                     Some(value) => value.to_string(),

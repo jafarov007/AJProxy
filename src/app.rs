@@ -15,7 +15,7 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, sessions,
+    access, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, sessions,
     settings, shell, target_map, traffic, websocket,
 };
 
@@ -40,6 +40,7 @@ pub struct AJProxyApp {
     pub active_repeater_tab: usize,
     pub intruder: IntruderState,
     pub sessions: SessionsState,
+    pub access: AccessState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
@@ -143,6 +144,7 @@ impl AJProxyApp {
             active_repeater_tab: 0,
             intruder: workspace.intruder,
             sessions: SessionsState::new(workspace.sessions),
+            access: workspace.access,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
@@ -249,6 +251,7 @@ impl AJProxyApp {
                 "tests": crate::targets::tests(),
                 "marks": self.marks,
                 "sessions": self.sessions.list,
+                "access": self.access,
             }))?;
         }
         Ok(())
@@ -325,6 +328,12 @@ impl AJProxyApp {
             Tool::Session => {
                 let step = Step::new(request.target, request.draft, request.answer);
                 self.sessions.add_step(step);
+                self.active_tab = Tab::Sessions;
+            }
+            Tool::Access => {
+                self.access
+                    .add(request.target, request.draft, request.answer);
+                self.sessions.part = SessionsPart::Access;
                 self.active_tab = Tab::Sessions;
             }
         }
@@ -490,7 +499,18 @@ impl AJProxyApp {
                     self.open_in(Tool::Repeater, request);
                 }
             }
-            Tab::Sessions => sessions::render(ui, rect, &mut self.sessions, &self.history.entries),
+            Tab::Sessions if self.sessions.part == SessionsPart::Access => {
+                let sessions = &mut self.sessions;
+                let scope = &self.settings.out_of_scope;
+                let request =
+                    access::render(ui, rect, sessions, &mut self.access, &self.visible, scope);
+                if let Some((tool, request)) = request {
+                    self.open_in(tool, request);
+                }
+            }
+            Tab::Sessions => {
+                sessions::render(ui, rect, &mut self.sessions, &self.history.entries);
+            }
             Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
             Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
             Tab::Extensions => {

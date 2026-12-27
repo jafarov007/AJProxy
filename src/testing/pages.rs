@@ -321,6 +321,11 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         });
         crate::session::find(1).unwrap().pretend(answers.collect());
         camera.shoot("14-sessions", None);
+        camera.app.sessions.part = SessionsPart::Access;
+        camera.shoot("14-sessions-access-empty", None);
+        sample::access(&mut camera.app.access);
+        camera.shoot("14-sessions-access", None);
+        camera.app.access = AccessState::default();
         camera.app.sessions = SessionsState::default();
     }
     camera.app.active_tab = Tab::Extensions;

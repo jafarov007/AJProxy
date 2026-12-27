@@ -2,8 +2,16 @@
 
 use crate::session::{Linked, Session, Step, StepId};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionsPart {
+    #[default]
+    Logins,
+    Access,
+}
+
 #[derive(Default)]
 pub struct SessionsState {
+    pub part: SessionsPart,
     pub list: Vec<Session>,
     pub active: usize,
     pub chosen: Option<StepId>,
@@ -40,6 +48,7 @@ impl SessionsState {
         if self.list.is_empty() {
             self.add_session();
         }
+        self.part = SessionsPart::Logins;
         self.active = self.active.min(self.list.len() - 1);
         let session = &mut self.list[self.active];
         if !session.fits_host(&step.target) && !step.target.host.is_empty() {

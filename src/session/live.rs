@@ -18,8 +18,12 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// After this many logins in a row that did not help, nobody tries again
 /// without being asked. Many wrong ones could lock the account.
 const MOST_FAILURES: u32 = 3;
-/// The same for logins that worked while the requests still were refused.
-const MOST_USELESS: u32 = 10;
+/// Where a login was of no use, requests may just need more rights. For this
+/// long after a login, that is taken to be the reason.
+const TRUSTED: Duration = match cfg!(test) {
+    true => Duration::from_millis(400),
+    false => Duration::from_secs(30),
+};
 
 pub struct Live {
     pub id: u32,
@@ -42,8 +46,9 @@ struct State {
     /// Whether the last login worked.
     outcome: Option<Result<(), String>>,
     failures: u32,
-    /// Logins since the last one that helped a request.
-    useless: u32,
+    logged_in_at: Option<Instant>,
+    /// Whether the last login helped nobody.
+    was_useless: bool,
     /// Requests that are refused with every login, as they need more rights.
     refused: HashSet<String>,
     /// The last run of each step.
@@ -53,11 +58,11 @@ struct State {
 
 impl State {
     fn gave_up(&self) -> bool {
-        self.failures >= MOST_FAILURES || self.useless >= MOST_USELESS
+        self.failures >= MOST_FAILURES
     }
 
     fn trust_again(&mut self) {
-        (self.failures, self.useless) = (0, 0);
+        (self.failures, self.was_useless) = (0, false);
         self.refused.clear();
     }
 }
@@ -201,10 +206,7 @@ impl Live {
             return state.outcome.clone().unwrap_or(Ok(()));
         }
         if state.gave_up() {
-            return match &state.outcome {
-                Some(Err(reason)) => Err(reason.clone()),
-                _ => Err("logging in did not help".into()),
-            };
+            return state.outcome.clone().unwrap_or(Ok(()));
         }
         state.is_logging_in = true;
         drop(state);
@@ -235,6 +237,7 @@ impl Live {
             Ok(()) => {
                 (state.values, state.cookies) = (values, cookies);
                 state.failures = 0;
+                state.logged_in_at = Some(Instant::now());
                 Ok(())
             }
             Err(Failure { reason, is_refused }) => {
@@ -335,7 +338,7 @@ impl Live {
         cookies: &Cookies,
     ) {
         // Pages may contain such text themselves.
-        if origin != Origin::Proxy {
+        if origin.writes_values() {
             fill_request(request, values);
         }
         if session.keeps_cookies {
@@ -357,7 +360,7 @@ impl Live {
             return false;
         }
         let body = String::from_utf8_lossy(&request.body);
-        if origin != Origin::Proxy && (is_fresh(&request.head) || is_fresh(&body)) {
+        if origin.writes_values() && (is_fresh(&request.head) || is_fresh(&body)) {
             return true;
         }
         let known: Values = names
@@ -462,14 +465,14 @@ impl Live {
             };
             if !is_over {
                 if note.was_repeated {
-                    lock(&self.state).useless = 0;
+                    lock(&self.state).was_useless = false;
                 }
                 return (result, sent, note);
             }
             if note.was_repeated {
                 // Logging in again was of no use for this request.
                 let mut state = lock(&self.state);
-                state.useless += 1;
+                state.was_useless = true;
                 // A few are enough to remember.
                 if state.refused.len() < 10_000 {
                     state.refused.insert(name);
@@ -484,7 +487,10 @@ impl Live {
     }
 
     fn can_try_again(&self, session: &Session, attempt: u64, name: &str) -> bool {
-        let is_refused = lock(&self.state).refused.contains(name);
+        let state = lock(&self.state);
+        let is_new = state.logged_in_at.is_some_and(|at| at.elapsed() < TRUSTED);
+        let is_refused = state.refused.contains(name) || is_new && state.was_useless;
+        drop(state);
         !session.steps.is_empty() && !is_refused && self.log_in(attempt).is_ok()
     }
 }
@@ -679,7 +685,13 @@ mod tests {
             );
         }
         assert_eq!(logins(&site), 2);
-        // Others still can.
+        for i in 0..20 {
+            let (answer, _) = ask(&live, &site, &format!("GET /members/boss/{i}"));
+            assert_eq!(answer.unwrap().status(), 401);
+        }
+        assert_eq!(logins(&site), 2);
+        // Others still can, but not at once.
+        std::thread::sleep(TRUSTED);
         Members::forget(&site.members);
         assert_eq!(
             text(ask(&live, &site, "GET /members/a")),

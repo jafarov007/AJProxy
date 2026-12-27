@@ -263,4 +263,5 @@ pub struct Workspace {
     pub tests: std::collections::BTreeMap<String, usize>,
     pub marks: super::Marks,
     pub sessions: Vec<crate::session::Session>,
+    pub access: super::AccessState,
 }

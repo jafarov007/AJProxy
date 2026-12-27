@@ -12,6 +12,16 @@ pub enum Origin {
     Repeater,
     Intruder,
     Proxy,
+    /// The test of who may see what, which chooses its sessions itself.
+    Access,
+}
+
+impl Origin {
+    /// Whether people write `{{name}}` there. Pages may contain such text
+    /// themselves.
+    pub fn writes_values(self) -> bool {
+        matches!(self, Self::Repeater | Self::Intruder)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -60,6 +70,7 @@ impl Session {
             Origin::Repeater => self.in_repeater,
             Origin::Intruder => self.in_intruder,
             Origin::Proxy => self.in_proxy,
+            Origin::Access => true,
         };
         self.is_on && is_chosen && self.fits_host(target)
     }

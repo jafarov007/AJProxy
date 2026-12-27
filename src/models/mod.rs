@@ -1,5 +1,6 @@
 //! The data that the pages and the proxy work with.
 
+pub mod access;
 pub mod comparer;
 pub mod decoder;
 pub mod filter;
@@ -12,6 +13,7 @@ pub mod sessions;
 pub mod settings;
 pub mod websocket;
 
+pub use access::*;
 pub use comparer::*;
 pub use decoder::*;
 pub use filter::*;

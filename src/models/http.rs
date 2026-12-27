@@ -162,6 +162,8 @@ pub enum Tool {
     Intruder,
     /// Becomes a step of a login.
     Session,
+    /// Is sent as different users.
+    Access,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

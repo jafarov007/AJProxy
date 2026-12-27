@@ -1,3 +1,4 @@
+pub mod access;
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;

@@ -135,6 +135,20 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Gets a new value before every request, for forms with CSRF tokens that work only once
 - Stops after a refused login, so that no account gets locked
 
+**Access test** sends the requests of one user as the others, and without a session, to find those who get what is not theirs (IDOR, broken access control).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/access-dark.png">
+    <img src="docs/access-light.png" alt="An order that another user can read, with both answers side by side" width="100%">
+  </picture>
+</p>
+
+- Says for every request and user whether the answer is the same, different or a refusal, and shows both answers side by side
+- Sends the request of the owner twice, so that times and tokens in the answer are no false alarm
+- Requests that may change data or end the session wait until you tick them, and are never sent again as their owner
+- Nothing goes to hosts that are out of scope or do not belong to the sessions
+
 ### WebSocket
 
 <p align="center">

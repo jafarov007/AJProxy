@@ -4,6 +4,7 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Sense, Ui};
 use std::sync::Arc;
 
+use super::access::page_switch;
 use super::intercept::draft_edit;
 use super::kit::*;
 use super::settings::controls;
@@ -22,6 +23,12 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut SessionsState, entries: &[Arc
     let (top, rest) = (parts[0], parts[1]);
     if state.list.is_empty() {
         let mut add = false;
+        let parts = split_y(rect, &[46.0, 0.0], pal().gap);
+        pane(ui, parts[0], "session", |ui| {
+            let place = parts[0].with_min_x(rect.left() + 10.0);
+            flow(ui, place, 0.0, |ui| page_switch(ui, &mut state.part));
+        });
+        let rect = parts[1];
         pane(ui, rect, "sessions", |ui| {
             let hint = "A session logs in for you and keeps the requests of Repeater, Intruder and the proxy logged in. Right-click the request that logs in, in History, and choose “Use to log in”.";
             empty(ui, rect, icon::KEY, "No session yet", hint);
@@ -105,7 +112,11 @@ fn tab_strip(ui: &mut Ui, rect: Rect, state: &mut SessionsState) {
     let names: Vec<String> = state.list.iter().map(|s| s.name.clone()).collect();
     let mut close = None;
     let mut double = None;
-    let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(10.0, 0.0));
+    let left = flow(ui, rect.with_min_x(rect.left() + 10.0), 0.0, |ui| {
+        page_switch(ui, &mut state.part);
+        ui.min_rect().right() + 12.0
+    });
+    let space = Rect::from_min_max(pos2(left, rect.top()), rect.max - vec2(10.0, 0.0));
     let list = &mut state.list;
     let result = tabs(ui, space, "session_tabs", &names, state.active, |ui, i| {
         rename(ui, &mut list[i].name);
@@ -161,12 +172,11 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
         let (glyph_name, text, color, detail) = match &shown.outcome {
             _ if shown.is_logging_in => (icon::HOURGLASS, "Logging in", p.t2, String::new()),
             _ if session.steps.is_empty() => return,
-            None => (icon::CIRCLE_DASHED, "Not logged in yet", p.t2, String::new()),
-            Some(Ok(())) if shown.gave_up => (
-                icon::WARNING,
-                "Logging in did not help",
-                status_text(500),
-                "Requests were still refused after ten logins, so there are no more until you log in.".into(),
+            None => (
+                icon::CIRCLE_DASHED,
+                "Not logged in yet",
+                p.t2,
+                String::new(),
             ),
             Some(Ok(())) => {
                 let mut held: Vec<&str> = shown.values.keys().map(String::as_str).collect();
@@ -182,7 +192,12 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
                     true => ". There is no other try until you log in, as many wrong ones could lock the account.",
                     false => "",
                 };
-                (icon::WARNING, "Login failed", status_text(500), format!("{reason}{more}"))
+                (
+                    icon::WARNING,
+                    "Login failed",
+                    status_text(500),
+                    format!("{reason}{more}"),
+                )
             }
         };
         let mut text = muted(ui, text);

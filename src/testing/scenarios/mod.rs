@@ -8,6 +8,7 @@
 //!
 //! One that fails leaves a picture of its window in `target/scenarios`.
 
+mod access;
 mod capture;
 mod extensions;
 mod history;
