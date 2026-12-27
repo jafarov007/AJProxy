@@ -636,6 +636,9 @@ pub mod tests {
 
     #[test]
     fn connection_is_reused_and_replaced_when_closed() {
+        let _stays = crate::net::identity::STAYS
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let (target, _requests) = serve(vec![vec![OK, OK], vec![OK]]);
         let request = Request {
             head: "GET / HTTP/1.1\r\nHost: a".into(),

@@ -349,12 +349,14 @@ pub mod tests {
         let client = Client::new(TIMEOUT);
         let error = client.send(&target, &request).err().unwrap().to_string();
         assert!(error.contains("client certificate"), "{error}");
+        let may_change = identity::STAYS.write().unwrap_or_else(|e| e.into_inner());
         identity::choose(&[ClientCertificate {
             // Other tests run at the same time, and must not notice it.
             host: target.host_and_port(),
             files: vec![file.display().to_string()],
             ..Default::default()
         }]);
+        drop(may_change);
         let response = client.send(&target, &request).unwrap();
         assert!(response.head.starts_with("HTTP/3 207"));
         std::fs::remove_file(file).unwrap();
