@@ -109,6 +109,17 @@ impl Wire {
     }
 }
 
+/// Tries again when a signal came in between. OpenSSL would give up the
+/// connection.
+fn uninterrupted<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match action() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 fn or_would_block<T>(result: Poll<io::Result<T>>) -> io::Result<T> {
     match result {
         Poll::Ready(result) => result,
@@ -119,7 +130,7 @@ fn or_would_block<T>(result: Poll<io::Result<T>>) -> io::Result<T> {
 impl Read for Wire {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let Some((tcp, waker)) = &mut self.asynchronous else {
-            return self.tcp.read(buf);
+            return uninterrupted(|| self.tcp.read(buf));
         };
         let mut buf = ReadBuf::new(buf);
         let mut context = Context::from_waker(waker);
@@ -131,7 +142,7 @@ impl Read for Wire {
 impl Write for Wire {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let Some((tcp, waker)) = &mut self.asynchronous else {
-            return self.tcp.write(buf);
+            return uninterrupted(|| self.tcp.write(buf));
         };
         or_would_block(Pin::new(tcp).poll_write(&mut Context::from_waker(waker), buf))
     }
@@ -211,4 +222,35 @@ fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStrea
                 format!("TLS handshake failed: {error}"),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn signals_do_not_end_a_connection() {
+        use std::os::unix::thread::JoinHandleExt;
+        extern "C" fn ignore(_: i32) {}
+        extern "C" {
+            fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
+            fn pthread_kill(thread: std::os::unix::thread::RawPthread, number: i32) -> i32;
+        }
+        const SIGWINCH: i32 = 28;
+        unsafe { signal(SIGWINCH, ignore) };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut far = listener.accept().unwrap().0;
+        // With a time limit, the system does not go on by itself.
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let reader = std::thread::spawn(move || Wire::new(near).read(&mut [0; 4]));
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            unsafe { pthread_kill(reader.as_pthread_t(), SIGWINCH) };
+        }
+        far.write_all(b"ping").unwrap();
+        assert_eq!(reader.join().unwrap().unwrap(), 4);
+    }
 }
