@@ -22,6 +22,7 @@ mod settings;
 mod start;
 mod targets;
 mod tools;
+mod upstream;
 mod websockets;
 
 use std::path::{Path, PathBuf};

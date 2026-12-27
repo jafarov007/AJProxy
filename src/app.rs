@@ -88,6 +88,7 @@ impl AJProxyApp {
         holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
         app.follow_keep_traffic(ctx);
+        app.settings.choose_upstream_proxy();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
@@ -194,6 +195,7 @@ impl AJProxyApp {
             self.settings.intercept_responses,
         );
         filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
+        self.settings.choose_upstream_proxy();
 
         let noise = self.settings.noise_flags();
         let has_new = history::update_captured_entries(&mut self.history);

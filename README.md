@@ -161,6 +161,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Several listeners at once, each with its own HTTP version
 - Passes chosen hosts through without decrypting them
+- Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
 - Creates its own certificate authority, or imports yours
 

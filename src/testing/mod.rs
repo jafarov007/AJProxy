@@ -5,6 +5,7 @@
 //! `pages` draws every page and compares it with an earlier picture.
 
 mod client;
+mod other_proxy;
 mod pages;
 mod sample;
 mod scenarios;
@@ -14,6 +15,7 @@ mod window;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use client::*;
+pub use other_proxy::OtherProxy;
 pub use site::{read_rest, Site, PAGE};
 pub use window::Window;
 

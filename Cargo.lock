@@ -145,6 +145,7 @@ dependencies = [
  "jiff",
  "memchr",
  "openssl",
+ "percent-encoding",
  "postcard",
  "quinn",
  "raster",

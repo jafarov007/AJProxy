@@ -10,6 +10,7 @@ pub struct Field<'a> {
     is_mono: bool,
     is_small: bool,
     is_wrong: bool,
+    is_secret: bool,
 }
 
 pub fn field(width: f32) -> Field<'static> {
@@ -21,6 +22,7 @@ pub fn field(width: f32) -> Field<'static> {
         is_mono: false,
         is_small: false,
         is_wrong: false,
+        is_secret: false,
     }
 }
 
@@ -48,6 +50,12 @@ impl<'a> Field<'a> {
     /// Marks a value that cannot be used.
     pub fn wrong(mut self, wrong: bool) -> Self {
         self.is_wrong = wrong;
+        self
+    }
+
+    /// Only shows dots.
+    pub fn secret(mut self) -> Self {
+        self.is_secret = true;
         self
     }
 
@@ -85,6 +93,7 @@ impl<'a> Field<'a> {
             TextEdit::singleline(value)
                 .id(id)
                 .font(font)
+                .password(self.is_secret)
                 .text_color(pal().t0)
                 .hint_text(egui::RichText::new(self.hint).color(pal().t2))
                 .frame(false)

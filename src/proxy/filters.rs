@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use super::hosts;
 use crate::models::{HeaderInjectionRule, InterceptRule};
+use crate::net::hosts;
 use crate::net::message::{header, set_header, Request};
 
 static MATCH_REPLACE_RULES: Mutex<Vec<InterceptRule>> = Mutex::new(Vec::new());

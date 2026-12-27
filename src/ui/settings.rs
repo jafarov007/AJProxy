@@ -22,6 +22,7 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
                 line(ui, space, y),
                 &mut settings.header_injection_rules,
             );
+            y = upstream_proxy(ui, space, line(ui, space, y), &mut settings.upstream_proxy);
             y = noise(ui, space, line(ui, space, y), settings, hidden);
             saved_data(ui, space, line(ui, space, y), settings)
         });
@@ -303,7 +304,7 @@ fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>)
 fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule>) -> f32 {
     let p = pal();
     let hint =
-        "Sets a header on every request whose host contains the given text. Use * for all hosts.";
+        "Sets a header on every request to a host and everything below it. Use * for all hosts.";
     let (mut y, add) = section(ui, space, y, "Added headers", hint, "Add header");
     let mut changed = add;
     let mut remove = None;
@@ -359,6 +360,70 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
         filters::update_header_injection_rules(rules.clone());
     }
     y + 13.0
+}
+
+fn upstream_proxy(ui: &mut Ui, space: Rect, y: f32, proxy: &mut UpstreamProxy) -> f32 {
+    let hint = "Reaches all servers through another proxy, which also looks up their names.";
+    let (mut y, _) = section(ui, space, y, "Upstream proxy", hint, "");
+    let problem = crate::net::upstream::problem().filter(|_| proxy.enabled);
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, width| {
+            toggle(ui, &mut proxy.enabled, false);
+            pick(
+                ui,
+                "upstream_kind",
+                proxy.kind.name(),
+                Some(92.0),
+                false,
+                |ui| {
+                    for (kind, name) in ProxyKind::ALL {
+                        if item(ui, name, proxy.kind == kind) {
+                            proxy.kind = kind;
+                            close_popup(ui);
+                        }
+                    }
+                },
+            );
+            let rest = width - 40.0 - 92.0 - 4.0 * 9.0;
+            let address = field((rest * 0.46).clamp(120.0, 260.0)).mono();
+            let address = address.hint("proxy.example.com:8080");
+            let address = address.wrong(problem.is_some());
+            if address.show(ui, &mut proxy.address).lost_focus() {
+                proxy.take_url_apart();
+            }
+            let login = (rest * 0.27).clamp(80.0, 150.0);
+            field(login).hint("User").show(ui, &mut proxy.user);
+            field(login)
+                .hint("Password")
+                .secret()
+                .show(ui, &mut proxy.password);
+        },
+    );
+    y += ROW;
+    if let Some(problem) = problem {
+        let at = pos2(space.left() + PAD, y);
+        let width = space.width() - 2.0 * PAD;
+        y += paragraph(ui, at, width, &problem, 12.5, pal().chart[3]) + 6.0;
+    }
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, width| {
+            let text = muted(ui, "Not for").rect.width();
+            field((width - text - 9.0).min(400.0))
+                .mono()
+                .hint("No exceptions")
+                .show(ui, &mut proxy.direct_hosts)
+                .on_hover_text("These hosts are reached directly. example.com also stands for everything below it.");
+        },
+    );
+    y + ROW + 13.0
 }
 
 fn check_row(ui: &mut Ui, space: Rect, y: f32, add: impl FnOnce(&mut Ui)) -> f32 {

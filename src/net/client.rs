@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::body::{BodyState, Framing};
-use super::connection::{connect, Offer, Stream};
+use super::connection::{connect_by, Offer, Stream};
 use super::convert;
 use super::http2::{self, Failure, StreamBody};
 use super::http3;
 use super::message::{header_has_token, read_head, status_of, Request, Response};
+use super::upstream::{self, Route};
 use crate::models::Target;
 
 /// Sends requests and reuses connections when the server allows it. Clones
@@ -19,11 +20,14 @@ pub struct Client {
     pool: Arc<Pool>,
 }
 
+/// Connections are only used again for the same way to the same server.
+type Key = (Target, Route);
+
 #[derive(Default)]
 struct Pool {
-    idle: Mutex<Vec<(Target, BufReader<Stream>)>>,
+    idle: Mutex<Vec<(Key, BufReader<Stream>)>>,
     /// Shared, as each connection takes many requests at once.
-    http2: Mutex<HashMap<Target, http2::Connection>>,
+    http2: Mutex<HashMap<Key, http2::Connection>>,
     http3: Mutex<HashMap<Target, http3::Connection>>,
 }
 
@@ -39,7 +43,7 @@ enum Body {
         state: BodyState,
         connection: Option<BufReader<Stream>>,
         /// Where the connection goes once the body is complete.
-        reuse: Option<(Target, Arc<Pool>)>,
+        reuse: Option<(Key, Arc<Pool>)>,
         idle_timeout: Duration,
     },
     Stream {
@@ -59,13 +63,15 @@ impl Client {
     /// Connects and returns whether the server wants to use HTTP/2. The
     /// connection is kept for the first request.
     pub fn prefers_http2(&self, target: &Target) -> io::Result<bool> {
-        let connection = connect(target, self.timeout, Offer::Both)?;
+        let route = upstream::route(target)?;
+        let connection = connect_by(&route, target, self.timeout, Offer::Both)?;
+        let key = (target.clone(), route);
         let is_http2 = connection.get_ref().is_http2();
         if is_http2 {
             let connection = http2::Connection::open(connection.into_inner(), self.timeout)?;
-            lock(&self.pool.http2).insert(target.clone(), connection);
+            lock(&self.pool.http2).insert(key, connection);
         } else {
-            lock(&self.pool.idle).push((target.clone(), connection));
+            lock(&self.pool.idle).push((key, connection));
         }
         Ok(is_http2)
     }
@@ -82,13 +88,14 @@ impl Client {
     fn start_http2(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
         let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
-            let connection = self.http2_connection(target)?;
+            let key = (target.clone(), upstream::route(target)?);
+            let connection = self.http2_connection(&key)?;
             match connection.send(target, request, self.timeout) {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 // Servers close idle connections.
                 Err(Failure::Unused(error)) => {
-                    lock(&self.pool.http2).remove(target);
+                    lock(&self.pool.http2).remove(&key);
                     last_error = Some(error);
                 }
             }
@@ -97,6 +104,12 @@ impl Client {
     }
 
     fn start_http3(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        if upstream::route(target)? != Route::Direct {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the upstream proxy cannot carry HTTP/3, as it uses UDP",
+            ));
+        }
         let mut last_error: Option<io::Error> = None;
         for _ in 0..2 {
             let connection = {
@@ -144,13 +157,14 @@ impl Client {
         })
     }
 
-    fn http2_connection(&self, target: &Target) -> io::Result<http2::Connection> {
+    fn http2_connection(&self, key: &Key) -> io::Result<http2::Connection> {
         // Requests that come at the same time wait for a single connection.
         let mut connections = lock(&self.pool.http2);
-        if let Some(connection) = connections.get(target) {
+        if let Some(connection) = connections.get(key) {
             return Ok(connection.clone());
         }
-        let stream = connect(target, self.timeout, Offer::Http2)?.into_inner();
+        let (target, route) = key;
+        let stream = connect_by(route, target, self.timeout, Offer::Http2)?.into_inner();
         if target.is_tls && !stream.is_http2() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -158,15 +172,20 @@ impl Client {
             ));
         }
         let connection = http2::Connection::open(stream, self.timeout)?;
-        connections.insert(target.clone(), connection.clone());
+        connections.insert(key.clone(), connection.clone());
         Ok(connection)
     }
 
     fn start_http1(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
-        let bytes = request.to_bytes();
+        let route = upstream::route_of_request(target, request)?;
+        let bytes = match &route {
+            Route::Forward(proxy) => proxy.address_request(target, request),
+            _ => request.to_bytes(),
+        };
+        let key = (target.clone(), route);
         let idle = {
             let mut idle = lock(&self.pool.idle);
-            let position = idle.iter().rposition(|(t, _)| t == target);
+            let position = idle.iter().rposition(|(k, _)| *k == key);
             position.map(|position| idle.remove(position).1)
         };
 
@@ -184,7 +203,7 @@ impl Client {
         let (connection, head) = match result {
             Some(found) => found,
             None => {
-                let mut connection = connect(target, self.timeout, Offer::Http1)?;
+                let mut connection = connect_by(&key.1, target, self.timeout, Offer::Http1)?;
                 let head = round_trip(&mut connection, &bytes)?.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -205,7 +224,7 @@ impl Client {
             body: Body::Http1 {
                 state: BodyState::new(framing),
                 connection: Some(connection),
-                reuse: reusable.then(|| (target.clone(), self.pool.clone())),
+                reuse: reusable.then(|| (key, self.pool.clone())),
                 idle_timeout: self.timeout,
             },
             read_timeout: self.timeout,
