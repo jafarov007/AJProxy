@@ -303,10 +303,10 @@ fn a_group_is_only_sent_when_every_tab_is_ready() {
     window.app.repeater_tabs[1].copies = "101".into();
     refuse(&mut window, "Send 1 at once");
     window.app.repeater_tabs[1].copies = "1".into();
-    window.app.settings.out_of_scope.insert(site.url(""));
+    window.app.settings.scope.out_of_scope.insert(site.url(""));
     refuse(&mut window, "Send 2 at once");
     assert!(site.received().is_empty());
-    window.app.settings.out_of_scope.clear();
+    window.app.settings.scope.out_of_scope.clear();
 
     // One that cannot connect keeps all of them back.
     window.app.repeater_tabs[1].target_port = "1".into();

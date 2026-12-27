@@ -199,8 +199,8 @@ pub struct AppSettings {
     pub keep_traffic: bool,
     pub sidebar_collapsed: bool,
     pub appearance: crate::theme::Appearance,
-    /// Origins that the target map leaves out of the scope.
-    pub out_of_scope: std::collections::BTreeSet<String>,
+    #[serde(flatten)]
+    pub scope: super::Scope,
 }
 
 impl Default for AppSettings {
@@ -224,7 +224,7 @@ impl Default for AppSettings {
             keep_traffic: true,
             sidebar_collapsed: false,
             appearance: Default::default(),
-            out_of_scope: Default::default(),
+            scope: Default::default(),
         }
     }
 }

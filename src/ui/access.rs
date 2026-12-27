@@ -30,7 +30,7 @@ pub fn render(
     sessions: &mut SessionsState,
     state: &mut AccessState,
     entries: &[Arc<HttpEntry>],
-    out_of_scope: &BTreeSet<String>,
+    scope: &Scope,
 ) -> Option<(Tool, OutgoingRequest)> {
     if sessions
         .list
@@ -46,7 +46,7 @@ pub fn render(
     }
     let parts = split_y(rect, &[46.0, 0.0], pal().gap);
     pane(ui, parts[0], "access", |ui| {
-        bar(ui, parts[0], sessions, state, entries, out_of_scope)
+        bar(ui, parts[0], sessions, state, entries, scope)
     });
     let rest = parts[1];
     if state.cases.is_empty() {
@@ -76,7 +76,7 @@ fn bar(
     sessions: &mut SessionsState,
     state: &mut AccessState,
     entries: &[Arc<HttpEntry>],
-    out_of_scope: &BTreeSet<String>,
+    scope: &Scope,
 ) {
     let mut end = rect.right();
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
@@ -104,13 +104,13 @@ fn bar(
                 .clicked()
             {
                 let ctx = ui.ctx().clone();
-                state.start(sessions, out_of_scope, move || ctx.request_repaint());
+                state.start(sessions, scope, move || ctx.request_repaint());
             }
         }
         menu(ui, "add_cases", btn("Add").icon(icon::PLUS), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if item_icon(ui, icon::LIST_BULLETS, "One for every path in History", "") {
-                let text = match state.add_from_history(entries, sessions, out_of_scope) {
+                let text = match state.add_from_history(entries, sessions, scope) {
                     0 => "History has nothing new from the hosts of this session".to_string(),
                     count => format!("{} added", plural(count, "request")),
                 };

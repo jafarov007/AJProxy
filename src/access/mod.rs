@@ -5,13 +5,12 @@ mod compare;
 
 pub use compare::{Standard, Verdict};
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::models::Target;
+use crate::models::{Scope, Target};
 use crate::net::message::{remove_header, split_text, Request};
 use crate::net::{Client, Draft, Response};
 use crate::session::{self, Live, Origin, Put, Session, Spot};
@@ -121,7 +120,7 @@ pub struct Plan {
     /// The first one is the owner.
     pub people: Vec<Person>,
     /// Origins that get nothing.
-    pub out_of_scope: BTreeSet<String>,
+    pub scope: Scope,
 }
 
 /// What somebody got.
@@ -208,7 +207,7 @@ fn test(client: &Client, plan: &Plan, case: &Case) -> Row {
         answers: vec![],
         skipped: None,
     };
-    if plan.out_of_scope.contains(&case.target.url()) {
+    if !plan.scope.allows(&case.target) {
         row.skipped = Some("out of scope".into());
         return row;
     }

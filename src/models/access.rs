@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{origin_form, HttpEntry, SessionsState, Target};
+use super::{origin_form, HttpEntry, Scope, SessionsState, Target};
 use crate::access::{Case, Person, Plan, Row, Run};
 use crate::insight::template;
 use crate::net::Draft;
@@ -53,7 +53,7 @@ impl AccessState {
         &mut self,
         entries: &[Arc<HttpEntry>],
         sessions: &SessionsState,
-        out_of_scope: &BTreeSet<String>,
+        scope: &Scope,
     ) -> usize {
         const FILES: [&str; 5] = ["image/", "font/", "video/", "css", "javascript"];
 
@@ -73,8 +73,8 @@ impl AccessState {
             };
             let is_good = (200..400).contains(&entry.status_code);
             let is_file = FILES.iter().any(|kind| entry.content_type.contains(kind));
-            let is_wanted = owner.is_some_and(|owner| owner.fits_host(&target))
-                && !out_of_scope.contains(&target.url());
+            let is_wanted =
+                owner.is_some_and(|owner| owner.fits_host(&target)) && scope.allows(&target);
             if !is_good || is_file || !is_wanted {
                 continue;
             }
@@ -102,7 +102,7 @@ impl AccessState {
     pub fn start(
         &mut self,
         sessions: &SessionsState,
-        out_of_scope: &BTreeSet<String>,
+        scope: &Scope,
         wake: impl Fn() + Clone + Send + 'static,
     ) {
         let people = self.everybody(sessions);
@@ -134,7 +134,7 @@ impl AccessState {
         let plan = Plan {
             cases,
             people: people.iter().map(person).collect(),
-            out_of_scope: out_of_scope.clone(),
+            scope: scope.clone(),
         };
         self.people = people;
         self.run = Some(Run::start(plan, wake));

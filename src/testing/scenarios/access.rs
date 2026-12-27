@@ -215,7 +215,7 @@ fn other_servers_get_nothing() {
     );
 
     let count = site.received().len();
-    window.app.settings.out_of_scope.insert(site.url(""));
+    window.app.settings.scope.out_of_scope.insert(site.url(""));
     run(&mut window);
     assert_eq!(site.received().len(), count);
     window.must_see(&["not sent, out of scope"]);

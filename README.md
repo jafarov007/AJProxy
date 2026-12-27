@@ -174,6 +174,8 @@ The window has a light and a dark look, and can follow the system. The pictures 
   </picture>
 </p>
 
+Its **Scope** menu says which hosts may be tested: all but those that you untick, or only those that you tick or write down, such as `*.example.com`. Repeater, Intruder, the WebSocket tool and the access test send nothing to other hosts. Requests that log a session in still reach the server they were recorded for.
+
 **Decoder** undoes Base64, URL, HTML, hex and JWT step by step, and finds the steps on its own. It explains tokens, checks their signature and calculates hashes.
 
 <p align="center">

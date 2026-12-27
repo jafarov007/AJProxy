@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ pub fn render(
     map: &mut TargetMap,
     entries: &[Arc<HttpEntry>],
     version: u64,
-    out_of_scope: &mut BTreeSet<String>,
+    scope: &mut Scope,
 ) -> Option<Action> {
     // Bodies are read for this, so not after every single request.
     let is_old = map.made_from.is_none_or(|(made_from, at)| {
@@ -52,8 +52,13 @@ pub fn render(
     let targets = map.targets.clone();
     if targets.hosts.is_empty() {
         pane(ui, rect, "map", |ui| {
+            // What may be tested is often known before anything else.
+            let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + 46.0);
+            flow(ui, bar.with_min_x(bar.left() + 18.0), 7.0, |ui| {
+                scope_menu(ui, scope)
+            });
             let hint = "Hosts and paths are collected here as you browse through the proxy.";
-            empty(ui, rect, icon::TREE_STRUCTURE, "No targets yet", hint);
+            empty(ui, rest, icon::TREE_STRUCTURE, "No targets yet", hint);
         });
         return None;
     }
@@ -73,7 +78,7 @@ pub fn render(
     pane(ui, left, "map", |ui| {
         let bar = Rect::from_min_size(left.min, vec2(left.width(), 46.0));
         let tests = targets::tests();
-        toolbar(ui, bar, map, &targets, &tests);
+        toolbar(ui, bar, map, &targets, &tests, scope);
         let head = Rect::from_min_size(pos2(left.left(), bar.bottom()), vec2(left.width(), 27.0));
         let table = Table::new(
             head.x_range(),
@@ -103,7 +108,7 @@ pub fn render(
                 .galley(place.center() - title.size() / 2.0, title, pal().t2);
         }
         let body = Rect::from_min_max(pos2(left.left(), head.bottom()), left.max);
-        action = list(ui, body, &table, map, &targets, &tests, out_of_scope);
+        action = list(ui, body, &table, map, &targets, &tests, scope);
     });
     pane(ui, right, "endpoint", |ui| {
         let selected = map.selected.as_ref();
@@ -122,14 +127,59 @@ pub fn render(
 
 type Tests = std::collections::BTreeMap<String, usize>;
 
-fn toolbar(ui: &mut Ui, rect: Rect, map: &mut TargetMap, targets: &Targets, tests: &Tests) {
+/// Which hosts the tools may send requests to.
+fn scope_menu(ui: &mut Ui, scope: &mut Scope) {
+    let title = match (scope.is_nothing(), scope.only_allowed) {
+        (true, _) => "Scope: nothing yet",
+        (_, true) => "Scope: allowed hosts",
+        _ => "Scope: all hosts",
+    };
+    let hint = "Which hosts Repeater, Intruder and the other tools may send requests to";
+    let is_on = scope.only_allowed;
+    let button = btn(title).caret().on(is_on);
+    menu(ui, "scope", button, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if item(ui, "All hosts but the unticked ones", !is_on) {
+            scope.only_allowed = false;
+        }
+        if item(ui, "Only hosts that I allow", is_on) {
+            scope.only_allowed = true;
+        }
+        if scope.only_allowed {
+            let note = |ui: &mut Ui, text: &str| {
+                ui.horizontal(|ui| {
+                    ui.add_space(9.0);
+                    muted(ui, text);
+                });
+            };
+            note(ui, "Tick them in the list, or write them here:");
+            field(290.0)
+                .mono()
+                .hint("shop.com, *.example.com")
+                .show(ui, &mut scope.allowed_hosts);
+            note(ui, "A host also stands for all below it");
+        }
+    })
+    .on_hover_text(hint);
+}
+
+fn toolbar(
+    ui: &mut Ui,
+    rect: Rect,
+    map: &mut TargetMap,
+    targets: &Targets,
+    tests: &Tests,
+    scope: &mut Scope,
+) {
     let mut left_end = 0.0;
     let space = Rect::from_min_max(rect.min + vec2(18.0, 0.0), rect.max);
     flow(ui, space, 7.0, |ui| {
-        field(260.0)
-            .search()
-            .hint("Search hosts and paths")
-            .show(ui, &mut map.query);
+        let width = (rect.width() - 660.0).clamp(130.0, 260.0);
+        let hint = match width {
+            200.0.. => "Search hosts and paths",
+            _ => "Search",
+        };
+        field(width).search().hint(hint).show(ui, &mut map.query);
         for (on, text) in [
             (&mut map.only_untested, "Not tested yet"),
             (&mut map.only_errors, "Has errors"),
@@ -138,6 +188,7 @@ fn toolbar(ui: &mut Ui, rect: Rect, map: &mut TargetMap, targets: &Targets, test
                 *on = !*on;
             }
         }
+        scope_menu(ui, scope);
         left_end = ui.min_rect().right();
     });
     let space = Rect::from_min_max(
@@ -177,7 +228,7 @@ fn list(
     map: &mut TargetMap,
     targets: &Targets,
     tests: &Tests,
-    out_of_scope: &mut BTreeSet<String>,
+    scope: &mut Scope,
 ) -> Option<Action> {
     let mut action = None;
     let needle = map.query.trim().trim_matches('*').to_lowercase();
@@ -199,7 +250,7 @@ fn list(
         })
         .filter(|(_, endpoints)| !endpoints.is_empty())
         .collect();
-    hosts.sort_by_key(|(host, _)| out_of_scope.contains(&host.origin));
+    hosts.sort_by_key(|(host, _)| !is_in_scope(scope, host));
     if hosts.is_empty() {
         let hint = "Remove a filter or try a shorter search text.";
         empty(ui, rect, icon::FUNNEL, "No target matches", hint);
@@ -213,7 +264,7 @@ fn list(
             let is_open = has_filter || !map.collapsed.contains(&host.origin);
             let line = Rect::from_min_size(pos2(space.left(), y), vec2(space.width(), 34.0));
             y += 34.0;
-            if ui.is_rect_visible(line) && host_row(ui, table, line, host, is_open, out_of_scope) {
+            if ui.is_rect_visible(line) && host_row(ui, table, line, host, is_open, scope) {
                 toggled = Some(host.origin.clone());
             }
             for endpoint in endpoints.into_iter().filter(|_| is_open) {
@@ -248,6 +299,10 @@ fn list(
     action
 }
 
+fn is_in_scope(scope: &Scope, host: &Host) -> bool {
+    Target::from_url(&host.origin).is_none_or(|target| scope.allows(&target))
+}
+
 /// Returns whether the row was clicked.
 fn host_row(
     ui: &mut Ui,
@@ -255,7 +310,7 @@ fn host_row(
     rect: Rect,
     host: &Host,
     is_open: bool,
-    out_of_scope: &mut BTreeSet<String>,
+    scope: &mut Scope,
 ) -> bool {
     let p = pal();
     let response = row(ui, &host.origin, rect, false);
@@ -266,15 +321,15 @@ fn host_row(
     };
     let left = rect.left();
     glyph(ui, pos2(left + 24.5, rect.center().y), caret, 13.0, p.t1);
-    let mut in_scope = !out_of_scope.contains(&host.origin);
+    let mut in_scope = is_in_scope(scope, host);
     let place = Rect::from_min_size(pos2(left + 39.0, rect.top()), vec2(15.0, rect.height()));
     let changed = flow(ui, place, 0.0, |ui| check(ui, &mut in_scope, ""))
-        .on_hover_text("In scope. History can show only these hosts.")
+        .on_hover_text(
+            "In scope. The tools send nothing to other hosts, and History can leave them out.",
+        )
         .changed();
-    if changed && in_scope {
-        out_of_scope.remove(&host.origin);
-    } else if changed {
-        out_of_scope.insert(host.origin.clone());
+    if let (true, Some(target)) = (changed, Target::from_url(&host.origin)) {
+        scope.set(&target, in_scope);
     }
     let color = if in_scope { p.t0 } else { p.t2 };
     let mut place = table.cell(rect, 0);

@@ -20,7 +20,12 @@ use payloads::*;
 use results::*;
 
 /// Returns a request that goes to Repeater.
-pub fn render(ui: &mut Ui, rect: Rect, state: &mut IntruderState) -> Option<OutgoingRequest> {
+pub fn render(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut IntruderState,
+    scope: &Scope,
+) -> Option<OutgoingRequest> {
     let positions = intruder::position_names(&state.template.text);
     let sets = state.payload_sets.len().max(1);
     state.position_set_indices.truncate(positions.len());
@@ -32,13 +37,19 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut IntruderState) -> Option<Outg
     read_files(ui, state);
     collect(ui, state);
     if state.starts_when_read {
-        start(ui, state, &positions);
+        start(ui, state, &positions, scope);
+    }
+    // Somebody may take the host out while the attack runs.
+    let target = state.attack.as_ref().and(state.plan.as_ref());
+    if let Some(reason) = target.and_then(|plan| scope.refusal(&plan.target)) {
+        stop(state);
+        toast_error(ui.ctx(), reason);
     }
 
     let gap = pal().gap;
     let parts = split_y(rect, &[46.0, 0.0], gap);
     pane(ui, parts[0], "attack", |ui| {
-        config_bar(ui, parts[0], state, &positions)
+        config_bar(ui, parts[0], state, &positions, scope)
     });
     let [left, right] = draggable(ui, "intruder", parts[1], false, 396.0, 330.0);
     let [template, payloads_place] = draggable(ui, "intruder_left", left, true, 352.0, 150.0);
@@ -149,9 +160,19 @@ fn plan(ui: &Ui, state: &mut IntruderState) -> Option<Result<Plan, String>> {
     Some(Ok(plan))
 }
 
-fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
-    let plan = plan(ui, state);
+fn stop(state: &mut IntruderState) {
+    state.attack = None;
+    state.took = state.started.map(|started| started.elapsed());
+}
+
+fn start(ui: &Ui, state: &mut IntruderState, positions: &[String], scope: &Scope) {
+    let mut plan = plan(ui, state);
     state.starts_when_read = plan.is_none();
+    if let Some(Ok(ready)) = &plan {
+        if let Some(reason) = scope.refusal(&ready.target) {
+            plan = Some(Err(reason));
+        }
+    }
     match plan {
         None => {}
         Some(Ok(plan)) => {
@@ -181,7 +202,13 @@ fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
     }
 }
 
-fn config_bar(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[String]) {
+fn config_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut IntruderState,
+    positions: &[String],
+    scope: &Scope,
+) {
     let p = pal();
     let mut end = rect.right() - 10.0;
     let done = state.results.len();
@@ -189,8 +216,7 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[S
     flow_right(ui, space, 7.0, |ui| {
         if state.attack.is_some() {
             if ui.add(btn("Stop").icon(icon::STOP).danger()).clicked() {
-                state.attack = None;
-                state.took = state.started.map(|started| started.elapsed());
+                stop(state);
             }
             let elapsed = state.started.map_or(0.0, |s| time_since(s).as_secs_f32());
             if done > 0 {
@@ -204,7 +230,7 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[S
             {
                 // Somebody may have changed the lists since they were read.
                 state.files.check();
-                start(ui, state, positions);
+                start(ui, state, positions, scope);
             }
             if state.starts_when_read {
                 muted(ui, "Reading the list");

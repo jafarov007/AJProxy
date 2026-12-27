@@ -489,21 +489,21 @@ impl AJProxyApp {
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
                 let active = &mut self.active_repeater_tab;
-                let scope = &self.settings.out_of_scope;
+                let scope = &self.settings.scope;
                 let request = repeater::render(ui, rect, tabs, active, scope);
                 if let Some((tool, request)) = request {
                     self.open_in(tool, request);
                 }
             }
             Tab::Intruder => {
-                let request = intruder::render(ui, rect, &mut self.intruder);
+                let request = intruder::render(ui, rect, &mut self.intruder, &self.settings.scope);
                 if let Some(request) = request {
                     self.open_in(Tool::Repeater, request);
                 }
             }
             Tab::Sessions if self.sessions.part == SessionsPart::Access => {
                 let sessions = &mut self.sessions;
-                let scope = &self.settings.out_of_scope;
+                let scope = &self.settings.scope;
                 let request =
                     access::render(ui, rect, sessions, &mut self.access, &self.visible, scope);
                 if let Some((tool, request)) = request {
@@ -540,6 +540,7 @@ impl AJProxyApp {
                 &mut self.active_ws_repeater_tab,
                 &self.ws_connections,
                 &self.ws_frames,
+                &self.settings.scope,
             ),
         }
     }
@@ -583,9 +584,7 @@ impl AJProxyApp {
     }
 
     fn traffic(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.filter_state
-            .out_of_scope
-            .clone_from(&self.settings.out_of_scope);
+        self.filter_state.scope.clone_from(&self.settings.scope);
         let data = traffic::View {
             entries: &self.visible,
             version: self.visible_version,
@@ -624,7 +623,7 @@ impl AJProxyApp {
 
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
-        let scope = &mut self.settings.out_of_scope;
+        let scope = &mut self.settings.scope;
         match target_map::render(ui, rect, map, entries, self.visible_version, scope) {
             Some(target_map::Action::Requests(name, entries)) => {
                 self.filter_state = FilterState {

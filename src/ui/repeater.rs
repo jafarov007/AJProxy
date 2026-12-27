@@ -1,5 +1,4 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::intercept::draft_edit;
@@ -24,7 +23,7 @@ pub fn render(
     rect: Rect,
     tabs: &mut Vec<RepeaterTab>,
     active: &mut usize,
-    out_of_scope: &BTreeSet<String>,
+    scope: &Scope,
 ) -> Option<(Tool, OutgoingRequest)> {
     if tabs.is_empty() {
         tabs.push(RepeaterTab::blank(1));
@@ -37,12 +36,12 @@ pub fn render(
     let mut to = None;
     pane(ui, top, "target", |ui| {
         let (strip, bar) = top.split_top_bottom_at_y(top.top() + 42.0);
-        let end = group_bar(ui, strip, tabs, *active, out_of_scope);
+        let end = group_bar(ui, strip, tabs, *active, scope);
         if let Some(i) = tab_strip(ui, strip.with_max_x(end), tabs, active) {
             to = Some((Tool::Session, outgoing(&tabs[i])));
         }
         hline(ui, bar.x_range(), bar.top());
-        if target_bar(ui, bar, &mut tabs[*active]) {
+        if target_bar(ui, bar, &mut tabs[*active], scope) {
             to = Some((Tool::Intruder, outgoing(&tabs[*active])));
         }
     });
@@ -180,7 +179,7 @@ fn group_bar(
     rect: Rect,
     tabs: &mut [RepeaterTab],
     active: usize,
-    out_of_scope: &BTreeSet<String>,
+    scope: &Scope,
 ) -> f32 {
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     let mut end = right.right();
@@ -188,12 +187,11 @@ fn group_bar(
         let group = || tabs.iter().filter(|tab| tab.in_group);
         let count: usize = group().map(|tab| tab.copies().unwrap_or(0)).sum();
         let is_busy = group().any(|tab| tab.in_flight.is_some());
-        let outside = group().map(|tab| tab.target().url());
-        let outside = outside.into_iter().find(|url| out_of_scope.contains(url));
+        let outside = group().find_map(|tab| scope.refusal(&tab.target()));
         let is_incomplete = |tab: &RepeaterTab| tab.target_host.trim().is_empty();
         let problem = match () {
             () if is_busy => Some("Answers are still coming".to_string()),
-            () if outside.is_some() => outside.map(|url| format!("{url} is out of scope")),
+            () if outside.is_some() => outside,
             () if group().any(is_incomplete) => Some("Enter a host in every tab first".into()),
             () if group().any(|tab| tab.copies().is_none()) => {
                 Some("Each one can be sent 1 to 100 times".into())
@@ -336,7 +334,7 @@ fn tab_strip(
     to_session.filter(|i| *i < tabs.len())
 }
 
-fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
+fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> bool {
     let mut to_intruder = false;
     let session = session::for_request(Origin::Repeater, &tab.target());
     let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max);
@@ -401,7 +399,10 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
             });
             let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if ready && (response.clicked() || shortcut) {
-                send(ui, tab);
+                match scope.refusal(&tab.target()) {
+                    Some(reason) => toast_error(ui.ctx(), reason),
+                    None => send(ui, tab),
+                }
             }
         }
         to_intruder = ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked();

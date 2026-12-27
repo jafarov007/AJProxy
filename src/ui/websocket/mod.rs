@@ -22,6 +22,7 @@ pub fn render(
     active_repeater_tab: &mut usize,
     connections: &[WsConnection],
     frames: &crate::capture::Snapshot<WsFrameEntry>,
+    scope: &Scope,
 ) {
     let to_repeater = match page {
         WsSubTab::History => history::render(ui, rect, page, history_state, connections, frames),
@@ -34,6 +35,7 @@ pub fn render(
                 repeater_tabs,
                 active_repeater_tab,
                 connections,
+                scope,
             );
             None
         }

@@ -232,9 +232,9 @@ impl FilterCriteria {
         };
 
         !(self.hide_zero_size && e.length == 0)
-            && (self.out_of_scope.is_empty() || {
-                let origin = Target::from_url(&e.url).map(|target| target.url());
-                !origin.is_some_and(|origin| self.out_of_scope.contains(&origin))
+            && self.scope.as_ref().is_none_or(|scope| {
+                scope.is_everything()
+                    || Target::from_url(&e.url).is_none_or(|target| scope.allows(&target))
             })
             && self
                 .only
@@ -295,10 +295,7 @@ impl FilterState {
             method_filters: self.method_filters.clone(),
             path_filters: self.path_filters.clone(),
             time: self.time,
-            out_of_scope: match self.only_in_scope {
-                true => self.out_of_scope.clone(),
-                false => Default::default(),
-            },
+            scope: self.only_in_scope.then(|| self.scope.clone()),
             only: self.only.clone(),
             marked: (self.mark_count() > 0).then(|| {
                 marks.find(|mark| {

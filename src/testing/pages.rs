@@ -225,7 +225,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     if is_wanted("07-targetmap") {
         let origin = |host: &str| format!("https://{host}.acme.test");
         camera.app.target_map.collapsed = ["shop", "live", "cdn"].map(origin).into();
-        camera.app.settings.out_of_scope = [origin("cdn")].into();
+        camera.app.settings.scope.out_of_scope = [origin("cdn")].into();
         camera.app.target_map.selected = Some((origin("api"), "/api/orders/{id}".into()));
         for (host, path, count) in [
             ("api", "/api/orders", 2),
@@ -238,7 +238,17 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             (0..count).for_each(|_| crate::targets::note_test(&target, path));
         }
         camera.shoot("07-targetmap", Some(pos2(738.0, 340.0)));
-        camera.app.settings.out_of_scope.clear();
+        camera.app.settings.scope = Scope {
+            only_allowed: true,
+            allowed_hosts: "*.acme.test".into(),
+            out_of_scope: [origin("cdn"), origin("live")].into(),
+            ..Default::default()
+        };
+        camera.settle();
+        camera.click("Scope: allowed hosts");
+        camera.shoot("07-targetmap-scope", None);
+        camera.key(egui::Key::Escape);
+        camera.app.settings.scope = Scope::default();
     }
     camera.app.active_tab = Tab::Repeater;
     if is_wanted("08-repeater") {
