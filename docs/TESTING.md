@@ -62,3 +62,9 @@ On Ubuntu, the boxes need
 sudo apt install bubblewrap weston xwayland xdotool imagemagick tesseract-ocr \
     libnss3-tools dbus curl python3-pil python3-tk
 ```
+
+## Do the tests notice mistakes?
+
+`tools/mistakes.py` puts random mistakes into copies of the program and lists
+those that no test notices. Run it for code that is about to be rewritten, for
+example `tools/mistakes.py src/proxy --minutes 3`, and close the gaps first.
