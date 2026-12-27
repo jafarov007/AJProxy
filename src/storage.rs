@@ -3,10 +3,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -117,7 +118,8 @@ const MAGIC: &[u8; 8] = b"AJPROXY1";
 const MAX_RECORD: u32 = 1 << 30;
 
 enum Job<T> {
-    Append(Arc<T>),
+    Append(Arc<T>, usize),
+    Replace(Vec<Arc<T>>),
     Clear,
 }
 
@@ -127,6 +129,27 @@ pub struct Archive<T> {
     path: PathBuf,
     jobs: Option<Sender<Job<T>>>,
     writer: Option<JoinHandle<()>>,
+    /// The unpacked size of everything in the file, as told by the caller.
+    bytes: AtomicUsize,
+    backlog: Backlog,
+    /// Locked as long as this archive is open.
+    _in_use: File,
+}
+
+/// The size of what still has to be written.
+#[derive(Clone, Default)]
+pub struct Backlog(Arc<AtomicUsize>);
+
+impl Backlog {
+    /// Lets the traffic wait a little when the disk cannot keep up, instead
+    /// of filling the memory.
+    pub fn wait(&self) {
+        const MOST: usize = 64 << 20;
+        let started = Instant::now();
+        while self.0.load(Ordering::Relaxed) > MOST && started.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
@@ -137,8 +160,12 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let mut file =
-            private(OpenOptions::new().read(true).write(true).create(true)).open(&path)?;
+        let open = |path: &Path| private(OpenOptions::new().read(true).write(true).create(true)).open(path);
+        // The file with the records can be replaced, this one stays.
+        let in_use = open(&path.with_extension("lock"))?;
+        lock(&in_use)?;
+        // Earlier versions only lock the records.
+        let mut file = open(&path)?;
         lock(&file)?;
         let content = read_records(&file)?;
         let mut kept = None;
@@ -158,56 +185,97 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
         }
 
         let (jobs, queue) = channel();
-        let writer = std::thread::spawn(move || {
-            let mut out = BufWriter::new(&file);
-            loop {
-                // Write to the disk whenever there is nothing left to do.
-                let job = match queue.try_recv() {
-                    Ok(job) => job,
-                    Err(_) => {
-                        report(out.flush());
-                        match queue.recv() {
-                            Ok(job) => job,
-                            Err(_) => return,
-                        }
-                    }
-                };
-                report(match job {
-                    Job::Append(record) => write_record(&mut out, &*record),
-                    Job::Clear => out.flush().and_then(|_| {
-                        file.set_len(MAGIC.len() as u64)?;
-                        out.seek(SeekFrom::Start(MAGIC.len() as u64)).map(drop)
-                    }),
-                });
-            }
-        });
-        Ok((
-            Self {
-                path,
-                jobs: Some(jobs),
-                writer: Some(writer),
-            },
-            content.records,
-            kept,
-        ))
+        let backlog = Backlog::default();
+        let writer = {
+            let (path, backlog) = (path.clone(), backlog.clone());
+            std::thread::spawn(move || write_jobs(&path, file, &queue, &backlog))
+        };
+        let archive = Self {
+            path,
+            jobs: Some(jobs),
+            writer: Some(writer),
+            bytes: AtomicUsize::new(0),
+            backlog,
+            _in_use: in_use,
+        };
+        Ok((archive, content.records, kept))
     }
 
-    pub fn append(&self, record: Arc<T>) {
+    pub fn append(&self, record: Arc<T>, size: usize) {
+        self.bytes.fetch_add(size, Ordering::Relaxed);
+        self.backlog.0.fetch_add(size, Ordering::Relaxed);
+        self.send(Job::Append(record, size));
+    }
+
+    /// Replaces everything in a single step.
+    pub fn replace(&self, records: Vec<Arc<T>>, size: usize) {
+        self.set_size(size);
+        self.send(Job::Replace(records));
+    }
+
+    /// Tells the size of the records that `open` has returned.
+    pub fn set_size(&self, size: usize) {
+        self.bytes.store(size, Ordering::Relaxed);
+    }
+
+    /// Whether most of the file is no longer needed.
+    pub fn is_bloated(&self, needed: usize) -> bool {
+        self.bytes.load(Ordering::Relaxed) > 2 * needed + (64 << 20)
+    }
+
+    pub fn backlog(&self) -> Backlog {
+        self.backlog.clone()
+    }
+
+    fn send(&self, job: Job<T>) {
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Append(record));
+            let _ = jobs.send(job);
         }
     }
 
     pub fn clear(&self) {
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Clear);
-        }
+        self.set_size(0);
+        self.send(Job::Clear);
     }
 
     pub fn delete(self) {
         let path = self.path.clone();
         drop(self);
+        #[cfg(test)]
+        let _ = fs::remove_file(path.with_extension("lock"));
         let _ = fs::remove_file(path);
+    }
+}
+
+fn write_jobs<T: Serialize>(path: &Path, file: File, queue: &Receiver<Job<T>>, backlog: &Backlog) {
+    let mut out = BufWriter::new(file);
+    loop {
+        // Write to the disk whenever there is nothing left to do.
+        let job = match queue.try_recv() {
+            Ok(job) => job,
+            Err(_) => {
+                report(out.flush());
+                match queue.recv() {
+                    Ok(job) => job,
+                    Err(_) => return,
+                }
+            }
+        };
+        report(match job {
+            Job::Append(record, size) => {
+                let result = write_record(&mut out, &*record);
+                backlog.0.fetch_sub(size, Ordering::Relaxed);
+                result
+            }
+            Job::Replace(records) => out
+                .flush()
+                .and_then(|_| rewrite(path, &records))
+                .map(|file| out = BufWriter::new(file)),
+            Job::Clear => out.flush().and_then(|_| {
+                out.get_ref().set_len(MAGIC.len() as u64)?;
+                out.seek(SeekFrom::Start(MAGIC.len() as u64)).map(drop)
+            }),
+        });
     }
 }
 
@@ -369,10 +437,10 @@ mod tests {
             Archive::<HttpEntry>::open(path.clone()).is_err(),
             "opened twice"
         );
-        archive.append(entry(1));
+        archive.append(entry(1), 1);
         archive.clear();
-        archive.append(entry(2));
-        archive.append(entry(3));
+        archive.append(entry(2), 1);
+        archive.append(entry(3), 1);
         drop(archive);
 
         // The computer went down in the middle of a record.
@@ -380,7 +448,7 @@ mod tests {
         file.write_all(&[200, 0, 0, 0, 1, 2]).unwrap();
         drop(file);
         let (archive, records, _) = Archive::<HttpEntry>::open(path.clone()).unwrap();
-        archive.append(entry(4));
+        archive.append(entry(4), 1);
         drop(archive);
         assert_eq!(records.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(records[0].response_body, [0, 255, 2]);
@@ -415,7 +483,7 @@ mod tests {
 
             let (archive, records, kept) = Archive::<HttpEntry>::open(path.clone()).unwrap();
             assert_eq!(ids(&records), [1, 3, 4], "{what}");
-            archive.append(Arc::new(entry(5)));
+            archive.append(Arc::new(entry(5)), 1);
             drop(archive);
             let kept = kept.unwrap();
             assert_eq!(fs::read(&kept).unwrap(), data, "the original is not there");
@@ -434,6 +502,39 @@ mod tests {
         assert_eq!(ids(&records), [1]);
         fs::remove_file(kept.unwrap()).unwrap();
         archive.delete();
+    }
+
+    #[test]
+    fn old_records_leave_the_file() {
+        let path = temporary("replace");
+        let (archive, ..) = Archive::<u64>::open(path.clone()).unwrap();
+        (0..1000).for_each(|number| archive.append(Arc::new(number), 1 << 20));
+        assert!(archive.is_bloated(400 << 20) && !archive.is_bloated(500 << 20));
+        archive.replace((900..1000).map(Arc::new).collect(), 100 << 20);
+        assert!(!archive.is_bloated(100 << 20));
+        archive.append(Arc::new(1000), 1 << 20);
+        // Also while the file is being replaced.
+        for _ in 0..3 {
+            assert!(Archive::<u64>::open(path.clone()).is_err(), "it is no longer locked");
+        }
+        drop(archive);
+        let (archive, records, _) = Archive::<u64>::open(path).unwrap();
+        assert_eq!(records, (900..=1000).collect::<Vec<_>>());
+        archive.delete();
+    }
+
+    #[test]
+    fn a_slow_disk_lets_the_traffic_wait() {
+        let backlog = Backlog(Arc::new(AtomicUsize::new(100 << 20)));
+        let disk = backlog.clone();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            disk.0.store(0, Ordering::Relaxed);
+        });
+        backlog.wait();
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(2), "{waited:?}");
     }
 
     #[test]
@@ -470,7 +571,7 @@ mod tests {
                 drop(Archive::<u32>::open(path.clone()).unwrap());
             }
         });
-        fs::remove_file(path).unwrap();
+        Archive::<u32>::open(path).unwrap().0.delete();
     }
 
     #[test]
@@ -481,7 +582,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             write_private(path, data)
         };
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         file.save(&1).unwrap();
         file.save(&2).unwrap();
         assert!(started.elapsed() < Duration::from_millis(150));

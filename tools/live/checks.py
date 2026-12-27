@@ -222,6 +222,30 @@ def load(app):
 
 
 @check()
+def speed(app):
+    """The proxy takes little time for a request"""
+    site = subprocess.Popen(["/tmp/in/speed", "serve", "9000"])
+    def ask(way, clients):
+        answer = run("/tmp/in/speed", "ask", "9000", way, str(clients), "3")
+        return [int(number) for number in answer.split()]
+    try:
+        time.sleep(0.5)
+        _, direct, _ = ask("direct", 1)
+        _, median, slowest = ask("8080", 1)
+        rate, _, _ = ask("8080", 16)
+    finally:
+        site.kill()
+    # Far more than fits was recorded, and still everything has a limit.
+    file = CONFIG / "http_history.dat"
+    wait("the file to shrink", lambda: file.stat().st_size < 100 << 20)
+    memory = app.memory()
+    note = f"{median - direct} µs more for a request, {slowest / 1000:.1f} ms at worst, {rate} per second at once, {memory:.0f} MB"
+    # Generous, as this computer may be busy with other things.
+    expect(median - direct < 2000 and slowest < 40_000 and rate > 1500 and memory < 900, note)
+    return note
+
+
+@check()
 def nonsense(app):
     """Nonsense at the port and hundreds of silent connections do no harm"""
     chance = random.Random(7)

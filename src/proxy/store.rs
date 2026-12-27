@@ -3,7 +3,7 @@ use crate::capture::{Log, Snapshot};
 use crate::models::WsRecord;
 use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
 use crate::net::Draft;
-use crate::storage::Archive;
+use crate::storage::{Archive, Backlog};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -169,20 +169,31 @@ pub static PENDING_WS_FRAMES: Mutex<Vec<PendingWsFrame>> = Mutex::new(Vec::new()
 
 /// Notes why a connection ended. The first reason stays.
 pub fn set_closed(id: u32, reason: &str) {
-    let mut closed = None;
-    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
-        let open = connections
-            .iter_mut()
-            .find(|c| c.id == id && c.status == "Active");
-        if let Some(connection) = open {
-            connection.status = reason.to_string();
-            closed = Some(connection.clone());
-        }
+    change_sockets(|connections, _| {
+        let connection = connections.iter_mut().find(|c| c.id == id && c.status == "Active")?;
+        connection.status = reason.to_string();
+        Some(WsRecord::Connection(connection.clone()))
+    });
+}
+
+/// Changes the WebSocket history, and with it the file.
+fn change_sockets(
+    change: impl FnOnce(&mut Vec<WsConnection>, &mut Log<WsFrameEntry>) -> Option<WsRecord>,
+) -> Option<Backlog> {
+    // Always in this order, and together, so that nothing is only shown or
+    // only saved.
+    let archives = ARCHIVES.lock();
+    let mut connections = WS_CONNECTIONS.lock().ok()?;
+    let mut frames = WS_FRAMES.lock().ok()?;
+    let record = change(&mut connections, &mut frames)?;
+    wake_ui();
+    let archive = archives.as_ref().ok()?.sockets.as_ref()?;
+    let size = record_size(&record);
+    archive.append(Arc::new(record), size);
+    if frames.has_dropped() && archive.is_bloated(frames.bytes()) {
+        archive.replace(socket_records(&connections, &frames), frames.bytes());
     }
-    if let Some(connection) = closed {
-        save_socket_record(WsRecord::Connection(connection));
-        wake_ui();
-    }
+    Some(archive.backlog())
 }
 
 /// Releases the threads that wait for a decision about a closed connection.
@@ -193,11 +204,10 @@ pub fn drop_pending_ws_frames(connection_id: u32) {
 }
 
 pub fn push_ws_connection(conn: WsConnection) {
-    save_socket_record(WsRecord::Connection(conn.clone()));
-    if let Ok(mut lock) = WS_CONNECTIONS.lock() {
-        lock.push(conn);
-    }
-    wake_ui();
+    change_sockets(|connections, _| {
+        connections.push(conn.clone());
+        Some(WsRecord::Connection(conn))
+    });
 }
 
 /// Set once by the UI, to be told about new traffic instead of polling.
@@ -238,22 +248,22 @@ pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
             log.push(Arc::new(entry), size);
         }
         if log.has_dropped() {
-            // The file has more than fits, so write the rest anew.
-            traffic.clear();
-            log.entries()
-                .into_iter()
-                .for_each(|entry| traffic.append(entry));
+            // The file has more than fits.
+            traffic.replace(log.entries(), log.bytes());
         } else {
-            current.into_iter().for_each(|entry| traffic.append(entry));
+            traffic.set_size(log.bytes());
+            for entry in current {
+                let size = entry_size(&entry);
+                traffic.append(entry, size);
+            }
         }
     }
     if let (Ok(mut connections), Ok(mut log)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) {
+        let mut current = Vec::new();
         for connection in connections.iter() {
-            sockets.append(Arc::new(WsRecord::Connection(connection.clone())));
+            current.push(WsRecord::Connection(connection.clone()));
         }
-        for frame in log.entries() {
-            sockets.append(Arc::new(WsRecord::Message(frame)));
-        }
+        current.extend(log.entries().into_iter().map(WsRecord::Message));
         for record in records {
             match record {
                 WsRecord::Connection(mut connection) => {
@@ -280,6 +290,15 @@ pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
             connection.message_count = counts.get(&connection.id).copied().unwrap_or(0);
         }
         connections.sort_by_key(|c| c.id);
+        if log.has_dropped() {
+            sockets.replace(socket_records(&connections, &log), log.bytes());
+        } else {
+            sockets.set_size(log.bytes());
+            for record in current {
+                let size = record_size(&record);
+                sockets.append(Arc::new(record), size);
+            }
+        }
     }
     *archives = Archives {
         traffic: Some(traffic),
@@ -300,12 +319,18 @@ pub fn stop_archives(delete: bool) {
     }
 }
 
-fn save_socket_record(record: WsRecord) {
-    if let Ok(archives) = ARCHIVES.lock() {
-        if let Some(sockets) = &archives.sockets {
-            sockets.append(Arc::new(record));
-        }
+fn record_size(record: &WsRecord) -> usize {
+    match record {
+        WsRecord::Connection(_) => 256,
+        WsRecord::Message(frame) => frame_size(frame),
     }
+}
+
+/// Everything about WebSockets that the file has to hold.
+fn socket_records(connections: &[WsConnection], frames: &Log<WsFrameEntry>) -> Vec<Arc<WsRecord>> {
+    let connections = connections.iter().cloned().map(WsRecord::Connection);
+    let frames = frames.entries().into_iter().map(WsRecord::Message);
+    connections.chain(frames).map(Arc::new).collect()
 }
 
 fn entry_size(entry: &HttpEntry) -> usize {
@@ -321,18 +346,18 @@ fn frame_size(frame: &WsFrameEntry) -> usize {
 }
 
 pub fn push_ws_frame(frame: WsFrameEntry) {
-    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
+    let backlog = change_sockets(|connections, frames| {
         if let Some(connection) = connections.iter_mut().find(|c| c.id == frame.connection_id) {
             connection.message_count += 1;
         }
-    }
-    let frame = Arc::new(frame);
-    save_socket_record(WsRecord::Message(frame.clone()));
-    if let Ok(mut frames) = WS_FRAMES.lock() {
+        let frame = Arc::new(frame);
         let size = frame_size(&frame);
-        frames.push(frame, size);
+        frames.push(frame.clone(), size);
+        Some(WsRecord::Message(frame))
+    });
+    if let Some(backlog) = backlog {
+        backlog.wait();
     }
-    wake_ui();
 }
 
 pub fn get_ws_connections() -> Vec<WsConnection> {
@@ -348,20 +373,19 @@ pub fn update_ws_frames(copy: &mut Snapshot<WsFrameEntry>) -> bool {
 
 /// Forgets all messages and closed connections. Open ones stay listed.
 pub fn clear_ws_history() {
-    if let Ok(mut frames) = WS_FRAMES.lock() {
-        frames.clear();
-    }
-    let Ok(mut connections) = WS_CONNECTIONS.lock() else {
+    let archives = ARCHIVES.lock();
+    let (Ok(mut connections), Ok(mut frames)) = (WS_CONNECTIONS.lock(), WS_FRAMES.lock()) else {
         return;
     };
+    frames.clear();
     connections.retain(|c| c.status == "Active");
     connections.iter_mut().for_each(|c| c.message_count = 0);
-    if let Ok(archives) = ARCHIVES.lock() {
-        if let Some(sockets) = &archives.sockets {
-            sockets.clear();
-            for connection in connections.iter() {
-                sockets.append(Arc::new(WsRecord::Connection(connection.clone())));
-            }
+    if let Some(archive) = archives.as_ref().ok().and_then(|a| a.sockets.as_ref()) {
+        archive.clear();
+        for connection in connections.iter() {
+            let record = WsRecord::Connection(connection.clone());
+            let size = record_size(&record);
+            archive.append(Arc::new(record), size);
         }
     }
 }
@@ -397,17 +421,28 @@ pub fn update_header_injection_rules(rules: Vec<HeaderInjectionRule>) {
 
 pub fn push_captured_entry(entry: HttpEntry) {
     let entry = Arc::new(entry);
-    if let Ok(archives) = ARCHIVES.lock() {
-        if let Some(traffic) = &archives.traffic {
-            traffic.append(entry.clone());
+    let size = entry_size(&entry);
+    crate::extensions::captured(&entry);
+    let mut backlog = None;
+    {
+        // Both together, so that nothing is only shown or only saved.
+        let archives = ARCHIVES.lock();
+        let archive = archives.as_ref().ok().and_then(|a| a.traffic.as_ref());
+        if let Some(archive) = archive {
+            archive.append(entry.clone(), size);
+            backlog = Some(archive.backlog());
+        }
+        if let Ok(mut traffic) = TRAFFIC.lock() {
+            traffic.push(entry, size);
+            if let Some(archive) = archive.filter(|a| traffic.has_dropped() && a.is_bloated(traffic.bytes())) {
+                archive.replace(traffic.entries(), traffic.bytes());
+            }
         }
     }
-    crate::extensions::captured(&entry);
-    if let Ok(mut traffic) = TRAFFIC.lock() {
-        let size = entry_size(&entry);
-        traffic.push(entry, size);
-    }
     wake_ui();
+    if let Some(backlog) = backlog {
+        backlog.wait();
+    }
 }
 
 /// Adds traffic of an earlier session under new numbers.
@@ -419,7 +454,7 @@ pub fn import_entries(entries: Vec<HttpEntry>) {
             let size = entry_size(&entry);
             let entry = Arc::new(entry);
             if let Some(archive) = archives.as_ref().ok().and_then(|a| a.traffic.as_ref()) {
-                archive.append(entry.clone());
+                archive.append(entry.clone(), size);
             }
             traffic.push(entry, size);
         }
@@ -432,13 +467,12 @@ pub fn update_captured_entries(copy: &mut Snapshot<HttpEntry>) -> bool {
 }
 
 pub fn clear_captured_entries() {
+    let archives = ARCHIVES.lock();
+    if let Some(archive) = archives.as_ref().ok().and_then(|a| a.traffic.as_ref()) {
+        archive.clear();
+    }
     if let Ok(mut traffic) = TRAFFIC.lock() {
         traffic.clear();
-    }
-    if let Ok(archives) = ARCHIVES.lock() {
-        if let Some(traffic) = &archives.traffic {
-            traffic.clear();
-        }
     }
 }
 

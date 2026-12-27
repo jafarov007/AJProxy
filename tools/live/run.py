@@ -21,7 +21,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 OUT = ROOT / "target/live"
 NEEDED = ["bwrap", "weston", "Xwayland", "xdotool", "import", "convert", "tesseract", "curl", "openssl",
-          "dbus-run-session", "certutil", "update-ca-certificates"]
+          "dbus-run-session", "certutil", "update-ca-certificates", "rustc"]
+# Other boxes would disturb it.
+ALONE = "speed"
 
 
 def names():
@@ -41,6 +43,7 @@ def box(name):
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home",
         "--tmpfs", "/root", "--tmpfs", "/run", "--tmpfs", "/dev/shm",
         "--ro-bind", str(program()), "/tmp/in/ajproxy", "--ro-bind", str(HERE), "/tmp/in/live",
+        "--ro-bind", str(OUT / "speed-tool"), "/tmp/in/speed",
         "--bind", str(out), "/tmp/out", "--ro-bind", str(out / "hosts"), "/etc/hosts",
         "--bind", str(out / "certs"), "/etc/ssl/certs", "--bind", str(out / "own-certs"), "/usr/local/share/ca-certificates",
         "bash", "/tmp/in/live/box.sh", name,
@@ -75,9 +78,13 @@ def main():
     if not checks:
         sys.exit("there is no such check")
     started = time.monotonic()
+    OUT.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["rustc", "-O", "--edition", "2021", "-o", OUT / "speed-tool", ROOT / "tools/speed/main.rs"], check=True)
     # Every box has its own screen, drawn by the processor.
     with ThreadPoolExecutor(max(1, min(5, (os.cpu_count() or 2) // 3))) as pool:
-        results = list(pool.map(box, [name for name, _ in checks]))
+        results = list(pool.map(box, [name for name, _ in checks if name != ALONE]))
+    checks.sort(key=lambda check: check[0] == ALONE)
+    results += [box(name) for name, _ in checks if name == ALONE]
     for (name, title), result in zip(checks, results):
         print(f"{'ok    ' if result['ok'] else 'FAILED'} {title}  ({name}, {result['seconds']} s) {result['note']}")
         if not result["ok"]:
