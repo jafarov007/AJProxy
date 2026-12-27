@@ -443,7 +443,7 @@ pub fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -986,9 +986,15 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
     if opener.clicked() {
         ctx.memory_mut(|m| m.toggle_popup(id));
     }
+    let width_id = id.with("width");
     if !ctx.memory(|m| m.is_popup_open(id)) {
+        ctx.data_mut(|d| d.remove::<f32>(width_id));
         return;
     }
+    let min_width = (min_width - 12.0).max(120.0);
+    // Entries are as wide as the widest one, which the last frame has found.
+    let width = ctx.data(|d| d.get_temp(width_id)).unwrap_or(min_width);
+    ctx.data_mut(|d| d.insert_temp(item_width_id(), width));
     let screen = ctx.screen_rect();
     let below = screen.bottom() - opener.rect.bottom() > 220.0;
     let (pivot, at) = match (below, opener.rect.left() < screen.right() - 300.0) {
@@ -1004,11 +1010,16 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
         .pivot(pivot)
         .show(ctx, |ui| {
             popup_frame().show(ui, |ui| {
-                ui.set_min_width((min_width - 12.0).max(120.0));
+                ui.set_min_width(min_width);
                 ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
-                ScrollArea::vertical().max_height(360.0).show(ui, list);
+                let size = ScrollArea::vertical().max_height(360.0).show(ui, list).content_size;
+                if size.x > width {
+                    ctx.data_mut(|d| d.insert_temp(width_id, size.x));
+                    ctx.request_repaint();
+                }
             });
         });
+    ctx.data_mut(|d| d.remove::<f32>(item_width_id()));
     let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
         && ctx
             .input(|i| i.pointer.interact_pos())
@@ -1016,6 +1027,10 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
     if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         ctx.memory_mut(|m| m.close_popup());
     }
+}
+
+fn item_width_id() -> Id {
+    Id::new("item_width")
 }
 
 pub fn popup_frame() -> egui::Frame {
@@ -1062,7 +1077,8 @@ fn item_with(ui: &mut Ui, icon_left: Option<&str>, text: &str, on: bool, keys: &
     let keys = layout(ui, keys, font(W::Regular, 12.0), p.t2);
     let left = if icon_left.is_some() { 30.0 } else { 9.0 };
     let wanted = left + galley.size().x + 30.0 + keys.size().x;
-    let width = wanted.max(ui.available_width().min(600.0));
+    let room = ui.data(|d| d.get_temp(item_width_id())).unwrap_or(600.0);
+    let width = wanted.max(ui.available_width().min(room));
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
     if response.hovered() || response.has_focus() {
         ui.painter()
@@ -1194,6 +1210,7 @@ pub fn plain_tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: u
 }
 
 /// An entry of a list with two lines and an arrow, for messages on hold.
+#[allow(clippy::too_many_arguments)]
 pub fn held_row(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, on: bool, up: bool, first: &[(&str, W)], second: &str, right: &str) -> Response {
     let p = pal();
     let response = row(ui, id, rect, on);
@@ -1294,7 +1311,7 @@ impl Table {
         }
         let places = ranges(head.x_range(), &widths, 0.0);
         let flexible = widths.iter().position(|w| *w == 0.0).unwrap_or(widths.len());
-        for border in 1..widths.len() {
+        for (border, place) in places.iter().enumerate().skip(1) {
             // The border moves the column on the side away from the one that
             // takes the rest of the space.
             let (column, sign) = if border <= flexible {
@@ -1302,7 +1319,7 @@ impl Table {
             } else {
                 (border, -1.0)
             };
-            let x = places[border].min;
+            let x = place.min;
             let grip = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, head.y_range());
             let grip = ui
                 .interact(grip, id.with(border), Sense::click_and_drag())

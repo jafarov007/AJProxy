@@ -162,6 +162,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     camera.app.filter_state.time = Some((at("14:32:06"), at("14:32:09")));
     if is_wanted("02-history") {
         camera.shoot("02-history", None);
+        camera.click("Export");
+        camera.shoot("02-history-menu", None);
+        camera.key(egui::Key::Escape);
     }
     camera.app.filter_state.time = None;
     camera.app.active_tab = Tab::Intercept;
