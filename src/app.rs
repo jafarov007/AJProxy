@@ -32,6 +32,7 @@ pub struct AJProxyApp {
     pub stats: (Stats, (u64, usize)),
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
+    pub marks: Marks,
     pub detail_view: traffic::DetailView,
     pub intercept_state: InterceptState,
     pub repeater_tabs: Vec<RepeaterTab>,
@@ -88,6 +89,8 @@ impl AJProxyApp {
         holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
         app.follow_keep_traffic(ctx);
+        history::update_captured_entries(&mut app.history);
+        app.marks.keep_only(&app.history.entries);
         app.settings.choose_upstream_proxy();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
@@ -116,6 +119,7 @@ impl AJProxyApp {
             stats: Default::default(),
             selected_entry: None,
             filter_state: FilterState::default(),
+            marks: workspace.marks,
             detail_view: traffic::DetailView::default(),
             intercept_state: InterceptState::default(),
             repeater_tabs: workspace.repeater_tabs,
@@ -183,6 +187,7 @@ impl AJProxyApp {
                 "sockets": self.ws_repeater_tabs,
                 "intruder": self.intruder,
                 "tests": crate::targets::tests(),
+                "marks": self.marks,
             }))?;
         }
         Ok(())
@@ -455,7 +460,7 @@ impl AJProxyApp {
                 return;
             }
             dashboard::Action::OpenFile => {
-                traffic::export::open(ui.ctx());
+                traffic::export::open(ui.ctx(), &mut self.marks);
                 return;
             }
             dashboard::Action::History => {}
@@ -488,6 +493,7 @@ impl AJProxyApp {
             ui,
             rect,
             &data,
+            &mut self.marks,
             &mut self.selected_entry,
             &mut self.filter_state,
             &mut self.detail_view,
@@ -496,6 +502,7 @@ impl AJProxyApp {
             self.selected_entry = None;
             self.filter_state.time = None;
             self.filter_state.only = None;
+            self.marks.clear();
             history::clear_captured_entries();
         }
         if action.open_settings {

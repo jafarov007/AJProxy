@@ -32,7 +32,7 @@ pub use super::icons::icon;
 pub use super::icons::icon_fill;
 pub use super::toast::{copy, toast, toast_error};
 pub use crate::insight::Counts;
-pub use crate::theme::{font, mix, pal, status_class, status_text, W};
+pub use crate::theme::{font, mark_color, mix, pal, status_class, status_text, W};
 
 #[cfg(test)]
 mod tests {

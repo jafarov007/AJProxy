@@ -103,6 +103,35 @@ fn part_work_and_leave() {
     }
 }
 
+#[test]
+#[ignore = "a scenario"]
+fn marks_are_there_after_a_restart() {
+    run_part("part_mark_and_leave");
+    run_part("part_find_the_mark");
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_mark_and_leave() {
+    let site = Site::http();
+    let mut window = Window::open();
+    window.visit(&[site.url("/json"), site.url("/moved")]);
+    window.go("History");
+    window.right_click("/json");
+    window.fill("Note", "look at this again");
+    window.app.close();
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_find_the_mark() {
+    let mut window = Window::open();
+    window.go("History");
+    window.wait_for("look at this again");
+    let id = window.entry("/json").id;
+    assert_eq!(window.app.marks.get(id).unwrap().note, "look at this again");
+}
+
 const KEPT: [&str; 4] = [
     "http_history.dat",
     "websocket_history.dat",

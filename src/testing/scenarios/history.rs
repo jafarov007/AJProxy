@@ -315,3 +315,76 @@ fn long_lists_scroll() {
     window.click("/page/0");
     window.must_see(&["You asked for /page/0"]);
 }
+
+/// Clicks a color in the open menu of a row. They are above the note.
+fn pick_color(window: &mut Window, number: usize) {
+    let note = window.leftmost("Note");
+    window.click_at(pos2(note.x - 12.0 + 30.0 * number as f32, note.y - 32.0));
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn requests_can_have_colors_and_notes() {
+    let (_site, mut window) = with_traffic();
+    window.must_not_see(&["Marks"]);
+    window.right_click("/json");
+    pick_color(&mut window, 1);
+    window.fill("Note", "try another id");
+    window.key(Key::Enter);
+    window.must_not_see(&["Send to Repeater"]);
+    window.must_see(&["try another id"]);
+    window.right_click("/moved");
+    pick_color(&mut window, 4);
+    window.key(Key::Escape);
+    let colors = |window: &Window| {
+        let of = |id| window.app.marks.get(id).and_then(|mark| mark.color);
+        [of(2), of(6), of(7)].map(|color| color.map(|color| color.name()))
+    };
+    assert_eq!(colors(&window), [Some("Orange"), Some("Blue"), None]);
+
+    // Marks can be filtered, and notes are found by the search.
+    window.click(icon::X);
+    window.click("Marks");
+    window.click("Blue");
+    assert_eq!(shown(&window), [6]);
+    window.click("Orange");
+    assert_eq!(shown(&window), [6, 2]);
+    window.click("With a note");
+    assert_eq!(shown(&window), [2]);
+    window.key(Key::Escape);
+    window.click("Clear filters");
+    window.ctrl(Key::F);
+    window.write("ANOTHER id");
+    assert_eq!(shown(&window), [2]);
+    window.click(icon::X);
+
+    // They are in exports, and come back with them.
+    let folder = crate::storage::dir();
+    answer_next(Some(vec![folder.clone()]));
+    window.click("Export");
+    window.click("JSON with full messages");
+
+    // The file has them for the next start.
+    window.wait("the saved marks", |_| {
+        let text = std::fs::read_to_string(folder.join("workspace.json"));
+        text.is_ok_and(|text| text.contains("try another id") && text.contains("blue"))
+    });
+
+    // The same color again removes it.
+    window.right_click("/moved");
+    pick_color(&mut window, 4);
+    window.key(Key::Escape);
+    assert_eq!(colors(&window), [Some("Orange"), None, None]);
+
+    window.click("Clear");
+    window.click("Clear history");
+    assert!(window.app.marks.is_empty());
+    window.go("Dashboard");
+    answer_next(Some(vec![folder.join("ajproxy_history.json")]));
+    window.click("Open earlier traffic");
+    window.go("History");
+    window.wait_for("try another id");
+    let id = window.entry("/moved").id;
+    let mark = window.app.marks.get(id).unwrap();
+    assert_eq!(mark.color, Some(crate::models::MarkColor::Blue));
+}

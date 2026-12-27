@@ -283,7 +283,8 @@ pub fn push_captured_entry(entry: HttpEntry) {
 }
 
 /// Adds traffic of an earlier session under new numbers.
-pub fn import_entries(entries: Vec<HttpEntry>) {
+pub fn import_entries(entries: Vec<HttpEntry>) -> Vec<Arc<HttpEntry>> {
+    let mut added = Vec::with_capacity(entries.len());
     let archives = ARCHIVES.lock();
     if let Ok(mut traffic) = TRAFFIC.lock() {
         for mut entry in entries {
@@ -293,10 +294,12 @@ pub fn import_entries(entries: Vec<HttpEntry>) {
             if let Some(archive) = archives.as_ref().ok().and_then(|a| a.traffic.as_ref()) {
                 archive.append(entry.clone(), size);
             }
-            traffic.push(entry, size);
+            traffic.push(entry.clone(), size);
+            added.push(entry);
         }
     }
     wake_ui();
+    added
 }
 
 pub fn update_captured_entries(copy: &mut Snapshot<HttpEntry>) -> bool {

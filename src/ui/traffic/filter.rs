@@ -10,6 +10,7 @@ pub(super) fn toolbar(
     ui: &mut Ui,
     rect: Rect,
     data: &View,
+    marks: &Marks,
     filter: &mut FilterState,
     action: &mut TrafficAction,
 ) {
@@ -27,7 +28,9 @@ pub(super) fn toolbar(
             }
         });
         let export = btn("Export").icon(icon::EXPORT).enabled(has_entries);
-        menu(ui, "export", export, |ui| export::menu(ui, data.entries));
+        menu(ui, "export", export, |ui| {
+            export::menu(ui, data.entries, marks)
+        });
         ui.add_space(6.0);
         if data.hidden_as_noise > 0 {
             let text = format!("{} hidden as noise", thousands(data.hidden_as_noise));
@@ -51,7 +54,10 @@ pub(super) fn toolbar(
         pos2(right - 8.0, rect.bottom()),
     );
     flow(ui, place, 7.0, |ui| {
-        let width = (place.width() - 500.0).clamp(140.0, 270.0);
+        // Nobody needs to filter by marks that do not exist.
+        let has_marks = !marks.is_empty() || filter.mark_count() > 0;
+        let others = if has_marks { 585.0 } else { 500.0 };
+        let width = (place.width() - others).clamp(140.0, 270.0);
         let search = field(width)
             .search()
             .hint("Search URL, headers and bodies")
@@ -114,6 +120,17 @@ pub(super) fn toolbar(
             let input = &mut filter.new_path_filter_input;
             add_filter(ui, input, &mut filter.path_filters, "/api/", str::to_string);
         });
+        if has_marks {
+            menu(ui, "marks", title("Marks", filter.mark_count()), |ui| {
+                for (color, name) in MarkColor::ALL {
+                    let mut on = filter.mark_filters.contains(&color);
+                    if check(ui, &mut on, name).changed() {
+                        switch(&mut filter.mark_filters, color);
+                    }
+                }
+                check(ui, &mut filter.only_with_note, "With a note");
+            });
+        }
         ui.add_space(6.0);
         check(ui, &mut filter.hide_zero_size, "Hide empty responses");
     });
@@ -175,6 +192,12 @@ pub(super) fn active_filters(ui: &mut Ui, rect: Rect, filter: &mut FilterState) 
                 filter.only = None;
             }
         }
+        filter
+            .mark_filters
+            .retain(|color| !filter_chip(ui, color.name()));
+        if filter.only_with_note && filter_chip(ui, "With a note") {
+            filter.only_with_note = false;
+        }
         if filter.only_in_scope && filter_chip(ui, "In scope") {
             filter.only_in_scope = false;
         }
@@ -185,6 +208,8 @@ pub(super) fn active_filters(ui: &mut Ui, rect: Rect, filter: &mut FilterState) 
             filter.host_filters.clear();
             filter.path_filters.clear();
             filter.only = None;
+            filter.mark_filters.clear();
+            filter.only_with_note = false;
         }
     });
 }
@@ -211,6 +236,7 @@ impl FilterCriteria {
                 .only
                 .as_ref()
                 .is_none_or(|(_, ids)| ids.contains(&e.id))
+            && self.marked.as_ref().is_none_or(|ids| ids.contains(&e.id))
             && self.time.is_none_or(|(from, to)| {
                 millis(&e.timestamp).is_some_and(|at| (from..to).contains(&at))
             })
@@ -225,18 +251,19 @@ impl FilterCriteria {
                 || self.status_classes.contains(&(e.status_code / 100))
                 // A connection that changed to another protocol went well.
                 || (e.status_code / 100 == 1 && self.status_classes.contains(&2)))
-            && [
-                e.url.as_bytes(),
-                e.method.as_bytes(),
-                e.request_headers.as_bytes(),
-            ]
-            .into_iter()
-            .chain([
-                e.response_headers.as_bytes(),
-                &e.request_body,
-                &e.response_body,
-            ])
-            .any(|part| contains(part, &self.search_query))
+            && (self.noted.contains(&e.id)
+                || [
+                    e.url.as_bytes(),
+                    e.method.as_bytes(),
+                    e.request_headers.as_bytes(),
+                ]
+                .into_iter()
+                .chain([
+                    e.response_headers.as_bytes(),
+                    &e.request_body,
+                    &e.response_body,
+                ])
+                .any(|part| contains(part, &self.search_query)))
     }
 }
 
@@ -248,9 +275,14 @@ impl FilterState {
             + self.path_filters.len()
             + usize::from(self.only.is_some())
             + usize::from(self.only_in_scope)
+            + self.mark_count()
     }
 
-    fn criteria(&self) -> FilterCriteria {
+    fn mark_count(&self) -> usize {
+        self.mark_filters.len() + usize::from(self.only_with_note)
+    }
+
+    fn criteria(&self, marks: &Marks) -> FilterCriteria {
         FilterCriteria {
             search_query: self.search_query.clone(),
             status_classes: self.status_classes.clone(),
@@ -264,6 +296,17 @@ impl FilterState {
                 false => Default::default(),
             },
             only: self.only.clone(),
+            marked: (self.mark_count() > 0).then(|| {
+                marks.find(|mark| {
+                    let has_color = mark.color.is_some_and(|c| self.mark_filters.contains(&c));
+                    (self.mark_filters.is_empty() || has_color)
+                        && (!self.only_with_note || !mark.note.trim().is_empty())
+                })
+            }),
+            noted: match self.search_query.is_empty() {
+                true => Default::default(),
+                false => marks.find(|mark| contains(mark.note.as_bytes(), &self.search_query)),
+            },
         }
     }
 
@@ -271,8 +314,9 @@ impl FilterState {
         &mut self,
         entries: &[Arc<HttpEntry>],
         version: u64,
+        marks: &Marks,
     ) -> Arc<Vec<Arc<HttpEntry>>> {
-        let criteria = self.criteria();
+        let criteria = self.criteria(marks);
         let mut cache = std::mem::take(&mut self.shown);
         let shown = cache.get(
             entries,
@@ -339,17 +383,17 @@ mod tests {
     fn filters_combine() {
         let e = entry(1, "POST", "api.example.com", "/login", 401, 0);
         let mut f = FilterState::default();
-        assert!(f.criteria().matches(&e));
+        assert!(f.criteria(&Marks::default()).matches(&e));
         f.host_filters = vec!["EXAMPLE".into()];
         f.status_classes = vec![4];
         f.method_filters = vec!["post".into()];
         f.search_query = "token=abc".into();
-        assert!(f.criteria().matches(&e));
+        assert!(f.criteria(&Marks::default()).matches(&e));
         f.path_filters = vec!["/admin".into()];
-        assert!(!f.criteria().matches(&e));
+        assert!(!f.criteria(&Marks::default()).matches(&e));
         f.path_filters.clear();
         f.hide_zero_size = true;
-        assert!(!f.criteria().matches(&e));
+        assert!(!f.criteria(&Marks::default()).matches(&e));
     }
 
     #[test]

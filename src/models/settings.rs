@@ -231,4 +231,5 @@ pub struct Workspace {
     pub sockets: Vec<super::WsRepeaterTab>,
     pub intruder: IntruderState,
     pub tests: std::collections::BTreeMap<String, usize>,
+    pub marks: super::Marks,
 }

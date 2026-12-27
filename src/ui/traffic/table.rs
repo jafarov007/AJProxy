@@ -40,10 +40,12 @@ pub(super) fn keyboard(
     step != 0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn table(
     ui: &mut Ui,
     rect: Rect,
     shown: &[Arc<HttpEntry>],
+    marks: &mut Marks,
     selected: &mut Option<u32>,
     moved: bool,
     filter: &mut FilterState,
@@ -124,6 +126,12 @@ pub(super) fn table(
             let entry = &shown[i];
             let is_on = *selected == Some(entry.id);
             let response = row(ui, ("row", entry.id), at, is_on);
+            let mark = marks.get(entry.id).cloned().unwrap_or_default();
+            if let Some(color) = mark.color {
+                let stripe = Rect::from_min_size(at.min + vec2(5.0, 6.0), vec2(5.0, ROW - 12.0));
+                ui.painter()
+                    .rect_filled(stripe, Rounding::same(1.5), mark_color(color));
+            }
             let weak = if is_on { p.t0 } else { p.t2 };
             let text = if is_on { p.t0 } else { p.t1 };
             let small = font(W::Regular, 12.5);
@@ -145,7 +153,18 @@ pub(super) fn table(
                 font(W::Regular, 13.0),
                 p.t0,
             );
-            cell(ui, table.cell(at, 3), Align::Min, &entry.path, mono, text);
+            let mut place = table.cell(at, 3);
+            if !mark.note.is_empty() {
+                let room = place.width() * 0.6;
+                let note = layout_cut(ui, &mark.note, small.clone(), p.t0, room);
+                let x = place.right() - note.size().x;
+                let y = place.center().y;
+                glyph(ui, pos2(x - 11.0, y), icon::PENCIL_SIMPLE, 12.0, weak);
+                let top = y - note.size().y / 2.0;
+                ui.painter().galley(pos2(x, top), note, p.t0);
+                place.max.x = x - 26.0;
+            }
+            cell(ui, place, Align::Min, &entry.path, mono, text);
             status(ui, table.cell(at, 4), entry.status_code);
             cell(
                 ui,
@@ -185,10 +204,14 @@ pub(super) fn table(
                 *selected = Some(entry.id);
             }
             let response = match entry.error.as_str() {
+                "" if !mark.note.is_empty() => response.on_hover_text(&mark.note),
                 "" => response,
                 error => response.on_hover_text(error),
             };
-            response.context_menu(|ui| row_menu(ui, entry, action));
+            response.context_menu(|ui| {
+                row_menu(ui, entry, action);
+                mark_menu(ui, entry, mark, marks);
+            });
         },
     );
     if seen != in_view && seen.1 > 0 {
@@ -282,6 +305,35 @@ fn row_menu(ui: &mut Ui, entry: &HttpEntry, action: &mut TrafficAction) {
         if item_icon(ui, icon::COPY, label, "") {
             copy(ui, text(entry), label.trim_start_matches("Copy "));
         }
+    }
+}
+
+/// Colors to choose from, and a field for the note.
+fn mark_menu(ui: &mut Ui, entry: &HttpEntry, mut mark: Mark, marks: &mut Marks) {
+    let before = mark.clone();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (color, name) in MarkColor::ALL {
+            let is_on = mark.color == Some(color);
+            if swatch(ui, mark_color(color), is_on)
+                .on_hover_text(name)
+                .clicked()
+            {
+                mark.color = (!is_on).then_some(color);
+            }
+        }
+    });
+    ui.add_space(2.0);
+    let note = field(200.0).icon(icon::PENCIL_SIMPLE).hint("Note");
+    let response = note.show(ui, &mut mark.note);
+    let is_done = ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape));
+    if response.lost_focus() && is_done {
+        ui.close_menu();
+    }
+    if mark != before {
+        marks.set(entry, mark);
     }
 }
 
