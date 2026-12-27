@@ -133,8 +133,15 @@ fn reading_copying_and_comparing() {
     assert_eq!(window.app.selected_entry, Some(3));
 
     window.click("Compare");
-    window.must_see(&["Only differences", "HTTP/1.1 200 OK"]);
+    window.must_see(&["HTTP/1.1 200 OK", "Response 3"]);
     window.go("History");
+    window.click("/json");
+    window.click("Compare");
+    window.must_see(&["Only differences"]);
+    let (first, second) = (window.leftmost("Response 3"), window.leftmost("Response 2"));
+    assert!(first.x < second.x, "the first one belongs to the left");
+    window.go("History");
+    window.click("/api/orders/7");
     window.ctrl(Key::R);
     window.must_see(&["Update Content-Length", "GET /api/orders/7 HTTP/1.1"]);
     window.go("History");

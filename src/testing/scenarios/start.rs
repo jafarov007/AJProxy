@@ -37,7 +37,14 @@ fn work(window: &mut Window) {
     window.go("Settings");
     window.click("Light");
     window.click("Add header");
+    window.fill_last("Header", "X-Kept");
     window.fill("Value", "kept-value");
+    window.click("Add rule");
+    window.fill("Find", "curl/");
+    window.fill("Replace with", "kept-rule/");
+    window.go("Extensions");
+    let row = window.topmost("Always load anew");
+    window.click_at(egui::pos2(window.leftmost("On").x, row.y));
     window.wait("everything", |w| w.app.ws_frames.entries.len() == 3 && w.app.history.entries.len() == 3);
 }
 
@@ -55,7 +62,13 @@ fn check_all_is_there(window: &mut Window) {
     window.go("Intruder");
     window.must_see(&["POST /kept-attack"]);
     window.go("Settings");
-    window.must_see(&["kept-value"]);
+    window.must_see(&["kept-value", "kept-rule/"]);
+    // It is not only shown, it also works.
+    let site = Site::http();
+    window.curl(&["-H", "If-None-Match: x", &site.url("/after-start")]);
+    let head = site.wait_for("/after-start").head;
+    assert!(head.contains("X-Kept: kept-value") && head.contains("User-Agent: kept-rule/"), "{head}");
+    assert!(!head.contains("If-None-Match"), "{head}");
 }
 
 #[test]
