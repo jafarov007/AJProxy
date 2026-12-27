@@ -127,7 +127,8 @@ mod tests {
     use crate::net::http2::Connection;
     use std::net::TcpListener;
 
-    const TIMEOUT: Duration = Duration::from_secs(5);
+    // Long, as megabytes are sent here and the computer may be busy.
+    const TIMEOUT: Duration = Duration::from_secs(60);
 
     fn listen() -> (TcpListener, Target) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

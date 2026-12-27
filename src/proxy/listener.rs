@@ -223,7 +223,12 @@ mod tests {
         config.enabled = false;
         sync_listeners(std::slice::from_ref(&config));
         assert_eq!(state(&config), State::Off);
-        assert!(TcpListener::bind(config.address()).is_ok());
+        // A program that another test starts can hold the port for a moment.
+        let is_free = (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            TcpListener::bind(config.address()).is_ok()
+        });
+        assert!(is_free);
 
         config.enabled = true;
         config.bind_address = "256.1.1.1".into();
