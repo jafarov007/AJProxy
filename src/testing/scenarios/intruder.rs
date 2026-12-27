@@ -420,3 +420,60 @@ fn payloads_can_be_changed_before_they_are_sent() {
     window.go("Intruder");
     window.must_see(&["Uppercase", "is sent as 9E9962D184"]);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn parts_of_the_answers_get_columns() {
+    let site = Site::http();
+    let mut window = Window::open();
+    let template = "GET /api/orders/§x§ HTTP/1.1\r\nHost: {host}\r\n\r\n";
+    open(&mut window, &site, template, &["10\n9\n100"]);
+    run(&mut window, 3);
+    window.click_at(window.topmost("9"));
+    window.click("Take value");
+    window.must_see(&["Mark a value in the response first"]);
+
+    // A marked value becomes a rule, which also works for the other answers.
+    window.mark("129.95");
+    window.click("Take value");
+    window.must_see(&["total is a column now", "Values, 1"]);
+    assert_eq!(window.column("total"), ["129.95"; 3]);
+    // Marking only a part of a value makes a pattern of it.
+    window.mark("pen");
+    window.click("Take value");
+    window.must_see(&["Values, 2"]);
+    window.click(icon::X);
+    assert_eq!(window.column("status"), ["pen"; 3]);
+
+    // Rules can be written, and mistakes in them do no harm.
+    window.click("Values, 2");
+    window.click_nth(icon::X, 1);
+    window.must_see(&["Values, 1"]);
+    window.click("Add value");
+    window.fill("Name", "order");
+    window.fill("id=(\\d+)", "(");
+    window.fill("(", "\"id\":\"(\\d+)");
+    window.key(Key::Escape);
+    let mut ids = window.column("order");
+    ids.sort();
+    assert_eq!(ids, ["10", "100", "9"]);
+    window.click("order");
+    assert_eq!(window.column("order"), ["9", "10", "100"], "by number");
+    window.click(icon::COPY);
+    let copied = window.copied.clone();
+    assert!(
+        copied.starts_with(
+            "#\tPosition 1\ttotal\torder\tStatus\tSize\tMilliseconds\n2\t9\t129.95\t9\t200\t"
+        ),
+        "{copied}"
+    );
+
+    // The next attack has them from the start, and so has the next session.
+    run(&mut window, 3);
+    assert_eq!(window.column("total"), ["129.95"; 3]);
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Intruder");
+    window.must_see(&["Values, 2"]);
+}

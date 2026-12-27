@@ -346,6 +346,7 @@ mod tests {
                 template: Default::default(),
                 payloads: sizes.map(set).to_vec(),
                 url_encode: false,
+                finders: vec![],
             };
             let grid = Grid::new(&plan);
             assert_eq!((grid.columns, grid.rows), (columns, rows));

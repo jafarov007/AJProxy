@@ -116,6 +116,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Puts text around payloads, encodes or hashes them before they are sent
 - Parallel requests with an adjustable delay
 - Draws every combination as a cell, and groups answers that look the same, so that the odd ones stand out
+- Takes values such as tokens or ids out of the answers, by pattern, JSON path, header or cookie, and lists them in columns
 - Filters results by status, such as `200,3xx`, or by text, and shows the complete response
 
 ### WebSocket

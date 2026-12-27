@@ -339,7 +339,7 @@ impl FilterState {
     pub fn sort_entries(&self, entries: &mut [Arc<HttpEntry>]) {
         entries.sort_by(|a, b| {
             let order = match self.sort {
-                SortColumn::Id | SortColumn::Rarity => a.id.cmp(&b.id),
+                SortColumn::Id | SortColumn::Rarity | SortColumn::Value(_) => a.id.cmp(&b.id),
                 SortColumn::Method => a.method.cmp(&b.method),
                 SortColumn::Host => a.host.cmp(&b.host),
                 SortColumn::Path => a.path.cmp(&b.path),

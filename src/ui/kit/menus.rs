@@ -83,7 +83,7 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
     };
     let area = egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .constrain(true)
+        .constrain_to(screen.shrink(8.0))
         .fixed_pos(at)
         .pivot(pivot)
         .show(ctx, |ui| {

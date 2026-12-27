@@ -5,6 +5,7 @@ mod changes;
 mod codec;
 mod comparer;
 mod extensions;
+mod extract;
 mod har;
 mod insight;
 mod intruder;

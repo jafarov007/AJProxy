@@ -267,6 +267,16 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         ];
         camera.shoot("09-intruder-steps", None);
         camera.app.intruder.payload_sets[0].changes.clear();
+        camera.app.intruder.rules = vec![crate::extract::Rule {
+            name: "error".into(),
+            place: crate::extract::Place::Json,
+            what: "error".into(),
+        }];
+        camera.settle();
+        camera.click("Values, 1");
+        camera.shoot("09-intruder-values", None);
+        camera.key(egui::Key::Escape);
+        camera.app.intruder.rules.clear();
         camera.app.intruder.is_open = true;
         camera.app.intruder.attack = None;
         camera.shoot("09-intruder-detail", Some(pos2(730.0, 280.0)));

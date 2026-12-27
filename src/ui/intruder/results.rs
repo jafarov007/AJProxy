@@ -1,6 +1,7 @@
 //! The table of answers, and one of them in full.
 
 use super::*;
+use crate::extract::{Place, Rule};
 use crate::net::Draft;
 
 pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
@@ -12,6 +13,7 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
             SortColumn::Status => "By status",
             SortColumn::Size => "By size",
             SortColumn::Time => "By time",
+            SortColumn::Value(_) => "By value",
             _ => "In order",
         };
         menu(ui, "sort", btn(title).small().caret(), |ui| {
@@ -28,11 +30,19 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
                 }
             }
         });
+        if ui
+            .add(icon_btn(icon::COPY).small().ghost())
+            .on_hover_text("Copy this table for a spreadsheet")
+            .clicked()
+        {
+            copy(ui, as_table(state), "Table");
+        }
         field(if is_wide { 150.0 } else { 110.0 })
             .search()
             .small()
             .hint("Payload or size")
             .show(ui, &mut state.search_filter);
+        values_menu(ui, state);
         if is_wide {
             for (text, hint, value) in [
                 ("Hide", "404,5xx", &mut state.ignore_status_code),
@@ -54,6 +64,9 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
         hidden: state.hidden.clone(),
     };
     let is_running = state.attack.is_some();
+    if !state.results.take_values(&state.rules) {
+        ui.ctx().request_repaint();
+    }
     let order = (state.sort, state.sort_ascending);
     let plan = state.plan.as_deref();
     let view = &mut state.view;
@@ -73,15 +86,26 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
             130.0
         }
     }));
+    widths.push(0.0);
+    let rules = &state.rules;
+    widths.extend(rules.iter().map(|_| if is_narrow { 74.0 } else { 130.0 }));
     widths.extend(match is_narrow {
-        true => [0.0, 56.0, 54.0, 70.0],
-        false => [0.0, 80.0, 100.0, 100.0],
+        true => [56.0, 54.0, 70.0],
+        false => [80.0, 100.0, 100.0],
     });
     let (head, body) = rest.split_top_bottom_at_y(rest.top() + 27.0);
     let table = Table::resizable(ui, "intruder", head, &widths);
-    let count = names.len();
+    let first_value = names.len() + 1;
+    let count = names.len() + rules.len();
     let titles = std::iter::once(("#", Some(SortColumn::Id)))
         .chain(names.iter().map(|name| (name.as_str(), None)))
+        .chain(rules.iter().enumerate().map(|(i, rule)| {
+            let name = match rule.name.as_str() {
+                "" => "Value",
+                name => name,
+            };
+            (name, Some(SortColumn::Value(i)))
+        }))
         .chain([
             ("Status", Some(SortColumn::Status)),
             (">Size", Some(SortColumn::Size)),
@@ -148,6 +172,12 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
                     p.t0,
                 );
             }
+            for (i, value) in result.values.iter().enumerate() {
+                let text = value.as_deref().unwrap_or("");
+                let text = text.lines().next().unwrap_or("");
+                let place = table.cell(at, first_value + i);
+                cell(ui, place, Align::Min, text, mono.clone(), p.t0);
+            }
             status(ui, table.cell(at, count + 1), result.status_code);
             cell(
                 ui,
@@ -171,6 +201,84 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
         state.selected = clicked;
         state.is_open = true;
     }
+}
+
+/// The rules that take values out of the answers.
+fn values_menu(ui: &mut Ui, state: &mut IntruderState) {
+    let p = pal();
+    let title = match state.rules.len() {
+        0 => "Values".to_string(),
+        count => format!("Values, {count}"),
+    };
+    let button = menu(ui, "values", btn(title).small().caret(), |ui| {
+        let width = 560.0;
+        ui.set_min_width(width);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let mut removed = None;
+        for (i, rule) in state.rules.iter_mut().enumerate() {
+            let (line, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            let problem = rule.finder().err();
+            flow(ui, line, 7.0, |ui| {
+                field(96.0).small().hint("Name").show(ui, &mut rule.name);
+                ui.push_id(i, |ui| seg(ui, &mut rule.place, &Place::ALL, true));
+                let what = field((line.right() - ui.min_rect().right() - 40.0).max(60.0))
+                    .mono()
+                    .small()
+                    .hint(rule.place.example())
+                    .wrong(problem.is_some() && !rule.what.is_empty())
+                    .show(ui, &mut rule.what);
+                if let Some(problem) = problem {
+                    what.on_hover_text(problem);
+                }
+                let button = ui.add(icon_btn(icon::X).small().ghost());
+                if button.on_hover_text("Remove this value").clicked() {
+                    removed = Some(i);
+                }
+            });
+        }
+        if let Some(i) = removed {
+            state.rules.remove(i);
+        }
+        let (line, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+        flow(ui, line, 9.0, |ui| {
+            if ui.add(btn("Add value").icon(icon::PLUS).small()).clicked() {
+                state.rules.push(Rule::default());
+            }
+            let hint = "Or mark it in a response and press Take value.";
+            ui.label(
+                egui::RichText::new(hint)
+                    .font(font(W::Regular, 12.0))
+                    .color(p.t2),
+            );
+        });
+    });
+    button.on_hover_text("Shows a part of every answer in a column of its own");
+}
+
+/// What is shown, for a spreadsheet.
+fn as_table(state: &IntruderState) -> String {
+    let clean = |text: &str| text.replace(['\t', '\r', '\n'], " ");
+    let mut out = vec!["#".to_string()];
+    out.extend(state.columns.iter().map(|name| clean(name)));
+    out.extend(state.rules.iter().map(|rule| clean(&rule.name)));
+    out.extend(["Status", "Size", "Milliseconds"].map(String::from));
+    let mut lines = vec![out.join("\t")];
+    let shown = state.view.shown.iter().map(|place| &state.results[*place]);
+    lines.extend(shown.map(|result| {
+        let mut out = vec![result.id.to_string()];
+        let payloads = match &state.plan {
+            Some(plan) => plan.payloads_of(result.id - 1),
+            None => vec![],
+        };
+        out.extend(payloads.iter().map(|p| clean(p.as_deref().unwrap_or(""))));
+        let values = (0..state.rules.len()).map(|i| result.values.get(i));
+        out.extend(values.map(|v| clean(v.and_then(|v| v.as_deref()).unwrap_or(""))));
+        out.push(result.status_code.to_string());
+        out.push(result.length.to_string());
+        out.push(result.duration_ms.to_string());
+        out.join("\t")
+    }));
+    lines.join("\n")
 }
 
 pub(super) fn detail(
@@ -197,6 +305,7 @@ pub(super) fn detail(
         Tone::Response
     };
     let mut to_repeater = false;
+    let mut takes_value = false;
     let is_narrow = rect.width() < 400.0;
     let title = match is_narrow {
         true => result.id.to_string(),
@@ -215,6 +324,11 @@ pub(super) fn detail(
             .icon(icon::REPEAT)
             .small();
         to_repeater = ui.add(button).on_hover_text("Open in Repeater").clicked();
+        if !state.show_request && !is_narrow {
+            let button = ui.add(btn("Take value").small());
+            let hint = "Mark a value in the response first. It then has a column in the results.";
+            takes_value = button.on_hover_text(hint).clicked();
+        }
         let sides = [(true, "Request"), (false, "Response")];
         seg(ui, &mut state.show_request, &sides, true);
     });
@@ -227,7 +341,17 @@ pub(super) fn detail(
             empty(ui, rest, icon::WARNING, "The request failed", error);
         }
         Some(Ok(_)) if !state.show_request => {
-            crate::ui::traffic::message(ui, rest, "intruder_detail", &text);
+            let marked = crate::ui::traffic::message(ui, rest, "intruder_detail", &text);
+            if takes_value {
+                let rule = marked.and_then(|m| Rule::for_selection(&m.text, m.range));
+                match rule {
+                    Some(rule) => {
+                        toast(ui.ctx(), format!("{} is a column now", rule.name));
+                        state.rules.push(rule);
+                    }
+                    None => toast(ui.ctx(), "Mark a value in the response first"),
+                }
+            }
         }
         _ => {
             code_view(

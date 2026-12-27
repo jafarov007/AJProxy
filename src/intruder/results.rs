@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use super::{Outcome, Plan};
+use super::{Outcome, Plan, Values};
+use crate::extract::{find_all, Finder, Rule};
 use crate::models::SortColumn;
 use crate::net::Response;
 
@@ -17,8 +18,33 @@ pub struct AttackResult {
     pub status_code: u16,
     pub length: usize,
     pub duration_ms: u64,
+    pub values: Values,
+    /// The rules that the values belong to, see [`Results::take_values`].
+    version: u32,
     /// Nothing if there was no space for it.
     pub response: Option<Box<Result<Response, String>>>,
+}
+
+#[cfg(test)]
+impl AttackResult {
+    /// With a size that has nothing to do with the response.
+    pub fn pretended(
+        id: usize,
+        status_code: u16,
+        length: usize,
+        duration_ms: u64,
+        response: Response,
+    ) -> Self {
+        Self {
+            id,
+            status_code,
+            length,
+            duration_ms,
+            values: Values::default(),
+            version: 0,
+            response: Some(Box::new(Ok(response))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -30,9 +56,60 @@ pub struct Results {
     pub groups: Groups,
     /// Bytes held by stored responses.
     stored: usize,
+    rules: Vec<Rule>,
+    finders: Vec<Option<Finder>>,
+    /// Counts how often the rules changed.
+    version: u32,
+    /// How many results have the values of the present rules.
+    extracted: usize,
+}
+
+/// `None` for rules that cannot be used.
+pub fn finders(rules: &[Rule]) -> Vec<Option<Finder>> {
+    rules.iter().map(|rule| rule.finder().ok()).collect()
 }
 
 impl Results {
+    /// For an attack whose plan has these rules.
+    pub fn new(rules: &[Rule]) -> Self {
+        Self {
+            rules: rules.to_vec(),
+            finders: finders(rules),
+            ..Default::default()
+        }
+    }
+
+    /// Takes values out of the stored responses after the rules changed, a
+    /// part at a time. Returns whether everything is done.
+    pub fn take_values(&mut self, rules: &[Rule]) -> bool {
+        const PATIENCE: Duration = Duration::from_millis(8);
+
+        if self.rules != rules {
+            let is_other = |(a, b): (&Rule, &Rule)| (a.place, &a.what) != (b.place, &b.what);
+            if self.rules.len() != rules.len() || self.rules.iter().zip(rules).any(is_other) {
+                self.finders = finders(rules);
+                self.version += 1;
+                self.extracted = 0;
+            }
+            self.rules = rules.to_vec();
+        }
+        let started = Instant::now();
+        while let Some(result) = self.list.get_mut(self.extracted) {
+            if result.version != self.version {
+                result.values = match result.response.as_deref() {
+                    Some(Ok(response)) => find_all(&self.finders, response),
+                    _ => Values::default(),
+                };
+                result.version = self.version;
+                if started.elapsed() > PATIENCE {
+                    return false;
+                }
+            }
+            self.extracted += 1;
+        }
+        true
+    }
+
     pub fn add(&mut self, outcome: Outcome) {
         let (status_code, length, held) = match &outcome.result {
             Ok(response) => (
@@ -51,6 +128,9 @@ impl Results {
             status_code,
             length,
             duration_ms: outcome.duration.as_millis() as u64,
+            values: outcome.values,
+            // The attack started with the first rules.
+            version: 0,
             response: has_space.then(|| Box::new(outcome.result)),
         });
     }
@@ -154,12 +234,23 @@ pub struct Query {
     pub hidden: HashSet<Key>,
 }
 
+/// Numbers by size, then texts, then answers without the value.
+fn order_of(value: Option<&str>) -> (u8, i128, String) {
+    match value.map(|value| (value, value.parse())) {
+        Some((_, Ok(number))) => (0, number, String::new()),
+        Some((text, Err(_))) => (1, 0, text.to_lowercase()),
+        None => (2, 0, String::new()),
+    }
+}
+
 /// The results that match, in order. Only what is new is checked, and never
 /// so much at once that the window would stop.
 #[derive(Default)]
 pub struct View {
     query: Query,
     mixed: Vec<u16>,
+    /// The rules and how many results have their values.
+    values: (u32, usize),
     sort: (SortColumn, bool),
     /// How many results were checked.
     checked: usize,
@@ -185,7 +276,14 @@ impl View {
         const PATIENCE: Duration = Duration::from_millis(8);
 
         let mixed = results.groups.mixed();
-        let is_new = self.query != *query || self.mixed != mixed || self.checked > results.len();
+        // Values may be there now that were not when a result was checked.
+        let values = (results.version, results.extracted);
+        let has_values = self.values.0 != values.0 || self.values.1 < self.checked;
+        let is_new = self.query != *query
+            || self.mixed != mixed
+            || self.checked > results.len()
+            || has_values && self.values != values;
+        self.values = values;
         if is_new {
             (self.query, self.mixed) = (query.clone(), mixed);
             self.checked = 0;
@@ -228,6 +326,22 @@ impl View {
 
     fn sort(&mut self, results: &Results) {
         let (column, ascending) = self.sort;
+        if let SortColumn::Value(rule) = column {
+            self.shown.sort_by_cached_key(|place| {
+                let result = &results[*place];
+                let value = result.values.get(rule).and_then(|value| value.as_deref());
+                (order_of(value), result.id)
+            });
+        } else {
+            self.sort_by_number(results);
+        }
+        if !ascending {
+            self.shown.reverse();
+        }
+    }
+
+    fn sort_by_number(&mut self, results: &Results) {
+        let column = self.sort.0;
         self.shown.sort_by_cached_key(|place| {
             let result = &results[*place];
             let key = match column {
@@ -239,9 +353,6 @@ impl View {
             };
             (key, result.id)
         });
-        if !ascending {
-            self.shown.reverse();
-        }
     }
 }
 
@@ -257,6 +368,11 @@ fn matches(
         let mut payloads = payloads.iter().flatten();
         payloads.any(|payload| payload.to_lowercase().contains(text))
             || result.length.to_string().contains(text)
+            || result
+                .values
+                .iter()
+                .flatten()
+                .any(|value| value.to_lowercase().contains(text))
     };
     (query.status.trim().is_empty() || matches_status(&query.status, result.status_code))
         && !matches_status(&query.hidden_status, result.status_code)
@@ -291,6 +407,8 @@ mod tests {
                 status_code,
                 length,
                 duration_ms: 1,
+                values: Values::default(),
+                version: 0,
                 response: None,
             });
         }
@@ -351,6 +469,8 @@ mod tests {
             status_code: 500,
             length: 0,
             duration_ms: 9,
+            values: Values::default(),
+            version: 0,
             response: None,
         });
         assert!(view.update(&all, None, &query, (SortColumn::Time, false), false));
@@ -381,6 +501,7 @@ mod tests {
             results.add(Outcome {
                 index,
                 path: String::new(),
+                values: Values::default(),
                 result: Ok(Response {
                     head: "HTTP/1.1 200 OK".into(),
                     body: body.clone(),
@@ -391,6 +512,55 @@ mod tests {
         assert_eq!(results.find(3).unwrap().length, body.len());
         let kept = |id| results.find(id).unwrap().response.is_some();
         assert_eq!([kept(1), kept(2), kept(3)], [true, false, false]);
+    }
+
+    #[test]
+    fn values_follow_the_rules() {
+        let rule = |what: &str| Rule {
+            what: what.into(),
+            ..Default::default()
+        };
+        let outcome = |index: usize, values: Values| Outcome {
+            index,
+            path: String::new(),
+            values,
+            result: Ok(Response {
+                head: "HTTP/1.1 200 OK".into(),
+                body: format!("a{index} b{}", 10 - index).into_bytes(),
+            }),
+            duration: Duration::ZERO,
+        };
+        let first = [rule(r"a(\d+)")];
+        let mut all = Results::new(&first);
+        for index in [0, 1, 2] {
+            all.add(outcome(index, [Some("found before".into())].into()));
+        }
+        assert!(all.take_values(&first));
+        let values = |all: &Results| -> Vec<String> {
+            let texts = (1..=3).map(|id| all.find(id).unwrap().values.iter().flatten());
+            texts
+                .map(|v| v.map(|v| &**v).collect::<Vec<_>>().join(" "))
+                .collect()
+        };
+        assert_eq!(values(&all), ["found before"; 3], "nothing is done twice");
+        let second = [rule(r"a(\d+)"), rule("("), rule(r"b(\d+)")];
+        assert!(all.take_values(&second));
+        assert_eq!(values(&all), ["0 10", "1 9", "2 8"]);
+        // What arrives for the old rules gets the new values, too.
+        all.add(outcome(3, [Some("old".into())].into()));
+        assert!(all.take_values(&second));
+        assert_eq!(all.find(4).unwrap().values.len(), 3);
+
+        let mut view = View::default();
+        let mut query = Query::default();
+        view.update(&all, None, &query, (SortColumn::Value(2), true), false);
+        assert_eq!(ids(&view, &all), [4, 3, 2, 1], "7, 8, 9, 10");
+        query.text = "9".into();
+        view.update(&all, None, &query, (SortColumn::Id, true), false);
+        assert_eq!(ids(&view, &all), [2]);
+        all.take_values(&first);
+        view.update(&all, None, &query, (SortColumn::Id, true), false);
+        assert_eq!(ids(&view, &all), [0; 0]);
     }
 
     #[test]

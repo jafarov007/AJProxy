@@ -57,6 +57,8 @@ pub struct IntruderState {
     pub position_set_indices: Vec<usize>,
     pub attack_type: crate::intruder::AttackType,
     pub url_encode: bool,
+    /// What to take out of the answers, one column each.
+    pub rules: Vec<crate::extract::Rule>,
     pub delay_seconds: f32,
     pub parallel: usize,
     #[serde(skip)]
@@ -121,6 +123,7 @@ impl Default for IntruderState {
             position_set_indices: Vec::new(),
             attack_type: Default::default(),
             url_encode: true,
+            rules: vec![],
             delay_seconds: 0.0,
             parallel: 5,
             attack: None,

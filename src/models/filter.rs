@@ -6,6 +6,8 @@ pub enum SortColumn {
     Id,
     /// How rarely an answer came.
     Rarity,
+    /// A value that a rule takes out of the answers.
+    Value(usize),
     Method,
     Host,
     Path,

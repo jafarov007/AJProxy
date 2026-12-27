@@ -661,6 +661,7 @@ pub fn attack(state: &mut IntruderState) {
             .map(|set| Payloads::from_text(&set.payloads_text))
             .collect(),
         url_encode: true,
+        finders: vec![],
     };
     state.total = plan.len();
     for index in 0..295 {
@@ -672,17 +673,12 @@ pub fn attack(state: &mut IntruderState) {
             (21, 6) => (200, 1126, 91),
             _ => (401, 198, 31 + (index as u64 * 7) % 14),
         };
-        state.results.push(AttackResult {
-            id: index + 1,
-            status_code: status,
-            length,
-            duration_ms,
-            response: Some(Box::new(Ok(crate::net::Response {
-                head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
-                body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#
-                    .to_vec(),
-            }))),
-        });
+        let response = crate::net::Response {
+            head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
+            body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#.to_vec(),
+        };
+        let result = AttackResult::pretended(index + 1, status, length, duration_ms, response);
+        state.results.push(result);
     }
     state.results.groups.order();
     state.columns = vec!["username".into(), "password".into()];

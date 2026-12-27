@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Stroke,
 
 use super::kit::*;
 use super::syntax::Language;
-use crate::intruder::{self, Attack, AttackType, Groups, Key, Plan, Query};
+use crate::intruder::{self, Attack, AttackType, Groups, Key, Plan, Query, Results};
 use crate::models::*;
 use crate::net::message::message_text;
 use crate::targets;
@@ -141,6 +141,7 @@ fn plan(ui: &Ui, state: &mut IntruderState) -> Option<Result<Plan, String>> {
         template: state.template.clone(),
         payloads,
         url_encode: state.url_encode,
+        finders: intruder::finders(&state.rules),
     };
     if plan.len() == 0 {
         return Some(Err("Add payloads for the marked positions first".into()));
@@ -155,7 +156,7 @@ fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
         None => {}
         Some(Ok(plan)) => {
             let delay = Duration::from_secs_f32(state.delay_seconds);
-            state.results = Default::default();
+            state.results = Results::new(&state.rules);
             state.hidden.clear();
             state.selected = None;
             state.took = None;

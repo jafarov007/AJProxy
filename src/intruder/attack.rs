@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::markers::fill;
 use super::payloads::Payloads;
+use crate::extract::{find_all, Finder};
 use crate::models::Target;
 use crate::net::message::{header, split_text, Request};
 use crate::net::{Client, Draft, Response};
@@ -25,7 +26,6 @@ pub enum AttackType {
 }
 
 /// Everything needed to build the requests of an attack.
-#[derive(Clone)]
 pub struct Plan {
     pub kind: AttackType,
     pub target: Target,
@@ -33,6 +33,8 @@ pub struct Plan {
     /// The payloads of each position.
     pub payloads: Vec<Payloads>,
     pub url_encode: bool,
+    /// What to take out of the answers.
+    pub finders: Vec<Option<Finder>>,
 }
 
 impl Plan {
@@ -138,10 +140,15 @@ fn url_encode(text: &str) -> String {
     out
 }
 
+/// By rule. Without a place for each if there was no response.
+pub type Values = Box<[Option<Box<str>>]>;
+
 pub struct Outcome {
     pub index: usize,
     /// The path that was asked for.
     pub path: String,
+    /// What the rules found in the response.
+    pub values: Values,
     pub result: Result<Response, String>,
     pub duration: Duration,
 }
@@ -242,6 +249,10 @@ fn work(
         let outcome = Outcome {
             index,
             path: request.target().to_string(),
+            values: match &result {
+                Ok(response) => find_all(&plan.finders, response),
+                Err(_) => Values::default(),
+            },
             result,
             duration: started.elapsed(),
         };
@@ -283,6 +294,7 @@ mod tests {
                 .map(|set| Payloads::from_text(&set.join("\n")))
                 .collect(),
             url_encode: true,
+            finders: vec![],
         }
     }
 
