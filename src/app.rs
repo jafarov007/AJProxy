@@ -684,11 +684,40 @@ impl AJProxyApp {
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
         let scope = &mut self.settings.scope;
-        let version = self.visible_version;
-        match target_map::render(ui, rect, map, entries, version, scope, &mut self.apis) {
+        let traffic = target_map::Traffic {
+            entries,
+            connections: &self.ws_connections,
+            frames: &self.ws_frames.entries,
+            version: (self.visible_version << 32) ^ self.ws_frames.version,
+        };
+        match target_map::render(ui, rect, map, &traffic, scope, &mut self.apis) {
             Some(target_map::Action::Open(tool, requests)) => {
                 for request in requests {
-                    self.open_in(tool, request);
+                    let asked = graphql::read_draft(&request.draft.text);
+                    let kind = asked.first().and_then(|part| part.operation.kind);
+                    if tool == Tool::Repeater && kind == Some(graphql::Kind::Subscription) {
+                        self.ask_over_socket(&request);
+                    } else {
+                        self.open_in(tool, request);
+                    }
+                }
+            }
+            Some(target_map::Action::ShowMessage(id)) => {
+                let frames = &self.ws_frames.entries;
+                let Some(frame) = frames.iter().find(|frame| frame.id == id) else {
+                    return;
+                };
+                self.ws_history_state.search_query.clear();
+                self.ws_history_state.filter_opcode = None;
+                self.ws_history_state.selected_connection_id = Some(frame.connection_id);
+                self.ws_history_state.selected_frame_id = Some(id);
+                self.ws_sub_tab = WsSubTab::History;
+                self.active_tab = Tab::WebSockets;
+            }
+            Some(target_map::Action::OpenMessage(id)) => {
+                let frames = &self.ws_frames.entries;
+                if let Some(tab) = websocket::tab_of(id, &self.ws_connections, frames) {
+                    self.open_socket(tab);
                 }
             }
             Some(target_map::Action::Requests(name, entries)) => {
@@ -709,6 +738,19 @@ impl AJProxyApp {
             }
             None => {}
         }
+    }
+
+    fn ask_over_socket(&mut self, request: &OutgoingRequest) {
+        let (connections, frames) = (&self.ws_connections, &self.ws_frames.entries);
+        let tab = websocket::tab_asking(&request.url(), request.body(), connections, frames);
+        self.open_socket(tab);
+    }
+
+    fn open_socket(&mut self, tab: WsRepeaterTab) {
+        self.ws_repeater_tabs.push(tab);
+        self.active_ws_repeater_tab = self.ws_repeater_tabs.len() - 1;
+        self.ws_sub_tab = WsSubTab::Repeater;
+        self.active_tab = Tab::WebSockets;
     }
 
     fn show_entry(&mut self, id: u32) {

@@ -6,8 +6,9 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use super::dialog;
 use super::kit::*;
+use super::syntax::Language;
 use super::target_map::{page_switch, Action, Part};
-use crate::graphql::Kind;
+use crate::graphql::{socket, Kind};
 use crate::models::*;
 use crate::openapi::{self, Api, Operation};
 use crate::targets::Targets;
@@ -385,7 +386,7 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
             selected = Some(index);
         }
         response.context_menu(|ui| {
-            for (glyph, text, tool) in TOOLS {
+            for (glyph, text, tool) in TOOLS.into_iter().take(tools_for(operation)) {
                 if item_icon(ui, glyph, text, "") {
                     let request = state.request(index);
                     action = request.map(|request| Action::Open(tool, vec![request]));
@@ -410,6 +411,14 @@ const TOOLS: [(&str, &str, Tool); 3] = [
 
 const SOCKET: &str = "WebSocket";
 
+/// Only Repeater has WebSockets.
+fn tools_for(operation: &Operation) -> usize {
+    match needs(operation) {
+        SOCKET => 1,
+        _ => TOOLS.len(),
+    }
+}
+
 fn needs(operation: &Operation) -> &str {
     match &operation.call {
         Some(call) if call.kind == Kind::Subscription => SOCKET,
@@ -428,6 +437,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
         return None;
     };
     let mut action = None;
+    let is_socket = needs(operation) == SOCKET;
     let request = state.request(at);
     let left = rect.left() + 18.0;
     let width = rect.width() - 36.0;
@@ -445,8 +455,9 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
         count => format!("Seen {} times in the captured traffic", thousands(count)),
     };
     let needs = match operation.login.as_str() {
-        _ if needs(operation) == SOCKET => {
-            ". Most servers send these over a WebSocket, and refuse this request".to_string()
+        _ if is_socket => {
+            ". It goes over a WebSocket. If a page has one, Repeater connects in the same way"
+                .to_string()
         }
         "" => String::new(),
         login => format!(". It needs a login: {login}. A session can put it in"),
@@ -455,10 +466,10 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
     y += paragraph(ui, pos2(left, y), width, &note, 12.5, p.t2) + 11.0;
     let bar = Rect::from_min_size(pos2(left, y), vec2(width, 26.0));
     flow(ui, bar, 7.0, |ui| {
-        for ((glyph, hint, tool), title) in
-            TOOLS
-                .into_iter()
-                .zip(["Repeater", "Intruder", "Access test"])
+        for ((glyph, hint, tool), title) in TOOLS
+            .into_iter()
+            .zip(["Repeater", "Intruder", "Access test"])
+            .take(tools_for(operation))
         {
             let button = btn(title).icon(glyph).small().enabled(request.is_some());
             if ui.add(button).on_hover_text(hint).clicked() {
@@ -471,11 +482,17 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
     let rest = header(
         ui,
         rect.with_min_y(bar.bottom() + 14.0),
-        "Request",
+        if is_socket { "Message" } else { "Request" },
         Tone::Request,
         |_| {},
     );
     match &request {
+        Some(request) if is_socket => {
+            let message = socket::ask(request.body(), false);
+            let text = socket::readable(&message).unwrap_or(message);
+            let notes = Notes::default();
+            code_view(ui, rest, "described", &text, Language::GraphQl, &notes);
+        }
         Some(request) => {
             super::traffic::message(ui, rest, "described", &request.draft.text);
         }

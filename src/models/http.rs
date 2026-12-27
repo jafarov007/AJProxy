@@ -78,6 +78,19 @@ fn body_as_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Ve
     Vec::deserialize(deserializer)
 }
 
+impl OutgoingRequest {
+    pub fn body(&self) -> &str {
+        crate::net::message::split_text(&self.draft.text).1
+    }
+
+    /// With the path, but without its query.
+    pub fn url(&self) -> String {
+        let path = self.draft.text.split(' ').nth(1).unwrap_or_default();
+        let path = path.split('?').next().unwrap_or_default();
+        format!("{}{path}", self.target.url())
+    }
+}
+
 /// How a message is shown to edit it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]
 pub enum MessageView {

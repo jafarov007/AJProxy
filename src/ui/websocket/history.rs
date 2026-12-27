@@ -40,7 +40,7 @@ pub fn render(
     let [left, rest] = draggable(ui, "ws_connections", parts[1], false, 226.0, 170.0);
     let mut to_repeater = None;
     pane(ui, left, "connections", |ui| {
-        to_repeater = connection_list(ui, left, state, connections);
+        to_repeater = connection_list(ui, left, state, connections, &history.entries);
     });
     let selected = history
         .entries
@@ -207,6 +207,8 @@ fn facts(frames: &[Arc<WsFrameEntry>], only: Option<u32>) -> HashMap<u64, WsFact
     }
 
     let mut last: HashMap<u32, Last> = HashMap::new();
+    let mut links = socket::Links::default();
+    let mut questions = HashMap::new();
     let mut facts = HashMap::new();
     let frames = frames
         .iter()
@@ -216,10 +218,23 @@ fn facts(frames: &[Arc<WsFrameEntry>], only: Option<u32>) -> HashMap<u64, WsFact
         let last = last.entry(frame.connection_id).or_default();
         let side = usize::from(frame.direction == WsDirection::ServerToClient);
         let kind = usize::from(matches!(frame.opcode, WsOpcode::Ping | WsOpcode::Pong));
+        let link = links.next(frame);
+        let mut cause = last.messages[1 - side][kind];
+        if let Some(link) = &link {
+            if link.message.asks() {
+                questions.insert(frame.id, time);
+            }
+            // Many can be open at once, so the last one is often another.
+            let question = link.question.filter(|_| side == 1);
+            cause = question
+                .and_then(|id| Some((id, *questions.get(&id)?)))
+                .or(cause);
+        }
         let fact = WsFact {
             number: index + 1,
             gap: last.time.map(|before| (time - before).max(0)),
-            cause: last.messages[1 - side][kind].map(|(id, at)| (id, (time - at).max(0))),
+            cause: cause.map(|(id, at)| (id, (time - at).max(0))),
+            link,
         };
         facts.insert(frame.id, fact);
         last.time = Some(time);
@@ -250,6 +265,7 @@ fn connection_list(
     rect: Rect,
     state: &mut WsHistoryState,
     connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
 ) -> Option<WsRepeaterTab> {
     let p = pal();
     let rest = header(ui, rect, "Connections", Tone::Plain, |ui| {
@@ -280,7 +296,7 @@ fn connection_list(
             let connection = &connections[connections.len() - 1 - i];
             let is_on = state.selected_connection_id == Some(connection.id);
             let is_open = connection.status == "Active";
-            let is_own = connection.client_addr == super::repeater::CLIENT;
+            let is_own = connection.client_addr == WS_REPEATER;
             let response = row(ui, ("connection", connection.id), at, is_on);
             let is_hovered = ui.rect_contains_pointer(at);
             if i > 0 {
@@ -365,7 +381,7 @@ fn connection_list(
             }
             response.context_menu(|ui| {
                 if item_icon(ui, icon::REPEAT, "Open in Repeater", "") {
-                    to_repeater = Some(tab_for(connection, WsOpcode::Text, String::new()));
+                    to_repeater = Some(tab_for(connection, WsOpcode::Text, String::new(), frames));
                 }
                 if item_icon(ui, icon::COPY, "Copy address", "") {
                     copy(ui, websocket_url(&connection.url), "Address");
@@ -380,11 +396,6 @@ fn connection_list(
         },
     );
     to_repeater
-}
-
-/// Several lines would not fit into the list.
-fn preview(frame: &WsFrameEntry) -> String {
-    frame.payload.chars().take(300).collect()
 }
 
 fn messages(
@@ -524,14 +535,7 @@ fn messages(
             pos2(left + text, at.top()),
             pos2(size.left() - 12.0, at.bottom()),
         );
-        cell(
-            ui,
-            place,
-            Align::Min,
-            &preview(frame),
-            font(W::Mono, 12.5),
-            color,
-        );
+        message_cell(ui, place, frame, fact.link.as_ref(), color);
         if response.clicked() {
             state.selected_frame_id = (!is_on).then_some(frame.id);
         }
@@ -543,28 +547,39 @@ fn messages(
     });
 }
 
+/// The query in a message, the way people write it.
+fn question_in(frame: &WsFrameEntry) -> Option<String> {
+    let asks = frame.graphql().is_some_and(|message| message.asks());
+    asks.then(|| socket::readable(&frame.payload)).flatten()
+}
+
 /// Shows a payload as high as it is, and returns that height.
 fn payload(ui: &mut Ui, rect: Rect, id: &str, frame: &WsFrameEntry, view: PayloadView) -> f32 {
-    if view == PayloadView::Hex || (view == PayloadView::Json && frame.opcode == WsOpcode::Binary) {
+    let is_shown_as_text = view == PayloadView::Text || frame.opcode != WsOpcode::Binary;
+    if view == PayloadView::Hex || !is_shown_as_text {
         let height = hex_height(ui, rect.width(), frame.payload_bytes.len()).min(rect.height());
         let place = Rect::from_min_size(rect.min, vec2(rect.width(), height));
         hex_edit(ui, place, id, &mut frame.payload_bytes.clone(), false);
         return height;
     }
-    let text = match view {
-        PayloadView::Json => readable(&frame.payload),
-        _ => frame.payload.clone(),
+    let (text, language) = match view {
+        PayloadView::GraphQl => match question_in(frame) {
+            Some(text) => (text, Language::GraphQl),
+            None => (readable(&frame.payload), Language::Body),
+        },
+        PayloadView::Json => (readable(&frame.payload), Language::Body),
+        _ => (frame.payload.clone(), Language::Body),
     };
     let height = match text.len() {
         0..=20_000 => {
             let width = rect.width() - 68.0;
-            let galley = syntax::layouter(ui, &text, Language::Body, width);
+            let galley = syntax::layouter(ui, &text, language, width);
             (galley.size().y + 16.0).min(rect.height())
         }
         _ => rect.height(),
     };
     let place = Rect::from_min_size(rect.min, vec2(rect.width(), height));
-    code_view(ui, place, id, &text, Language::Body, &Notes::default());
+    code_view(ui, place, id, &text, language, &Notes::default());
     height
 }
 
@@ -594,6 +609,9 @@ fn message(
         if button.on_hover_text("Copy message").clicked() {
             let text = match state.payload_view {
                 PayloadView::Text => frame.payload.clone(),
+                PayloadView::GraphQl => {
+                    question_in(frame).unwrap_or_else(|| readable(&frame.payload))
+                }
                 PayloadView::Json => readable(&frame.payload),
                 PayloadView::Hex => hex::encode(&frame.payload_bytes),
             };
@@ -601,26 +619,37 @@ fn message(
         }
         if let Some(connection) = connection {
             let button = ui.add(btn("Repeater").icon(icon::REPEAT).small());
-            if button
-                .on_hover_text("Edit it and send it over a new connection")
-                .clicked()
-            {
-                to_repeater = Some(tab_for(
-                    connection,
-                    frame.opcode.clone(),
-                    frame.payload.clone(),
-                ));
+            // Nobody sends answers, but what they answer.
+            let question = fact.link.as_ref().and_then(|link| link.question);
+            let question = question.and_then(|id| frames.iter().find(|f| f.id == id));
+            let hint = match question {
+                Some(_) => "Edit what it answers and send it over a new connection",
+                None => "Edit it and send it over a new connection",
+            };
+            if button.on_hover_text(hint).clicked() {
+                let source = question.map_or(frame, |question| question);
+                let (opcode, payload) = (source.opcode.clone(), source.payload.clone());
+                to_repeater = Some(tab_for(connection, opcode, payload, frames));
             }
         }
     });
     let line = Rect::from_min_size(rest.min + vec2(18.0, 10.0), vec2(rest.width() - 28.0, 25.0));
     flow(ui, line, 0.0, |ui| {
-        let views = [
+        let mut views = vec![
             (PayloadView::Text, "Text"),
             (PayloadView::Json, "JSON"),
             (PayloadView::Hex, "Hex"),
         ];
-        seg(ui, &mut state.payload_view, &views, true);
+        let mut view = state.payload_view;
+        if frame.graphql().is_some_and(|message| message.asks()) {
+            views.insert(2, (PayloadView::GraphQl, "GraphQL"));
+        } else if view == PayloadView::GraphQl {
+            // The choice stays for the next message.
+            view = PayloadView::Json;
+        }
+        if seg(ui, &mut view, &views, true) {
+            state.payload_view = view;
+        }
     });
     let place = rest.with_min_y(rest.top() + 38.5);
     let cause = fact
@@ -650,7 +679,12 @@ fn message(
     let go = ui
         .interact(line, ui.id().with("cause"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("The last message of the other side. Click to select it.");
+        .on_hover_text(
+            match fact.link.is_some_and(|link| link.question.is_some()) {
+                true => "What this belongs to. Click to select it.",
+                false => "The last message of the other side. Click to select it.",
+            },
+        );
     if go.clicked() {
         state.selected_frame_id = Some(cause.id);
     }
@@ -692,6 +726,7 @@ fn message(
                 connection,
                 cause.opcode.clone(),
                 cause.payload.clone(),
+                frames,
             ));
         }
     });
@@ -812,7 +847,8 @@ mod tests {
             WsFact {
                 number: 1,
                 gap: None,
-                cause: None
+                cause: None,
+                link: None,
             }
         );
         assert_eq!(fact(3).cause, Some((frames[2].id, 1000)));

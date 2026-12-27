@@ -81,7 +81,7 @@ pub fn switch_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
         for connection in connections.iter().filter(|c| c.status == "Active") {
             let mut record = connection.clone();
             record.status = "Went on in another project".into();
-            sockets.append(Arc::new(WsRecord::Connection(record)), 256);
+            append(sockets, [WsRecord::Connection(record)]);
         }
     }
     // This waits until everything is written.
@@ -156,10 +156,7 @@ fn load_sockets(
     connections: &mut Vec<WsConnection>,
     log: &mut Log<WsFrameEntry>,
 ) {
-    let mut current = Vec::new();
-    for connection in connections.iter() {
-        current.push(WsRecord::Connection(connection.clone()));
-    }
+    let mut current: Vec<_> = connections.iter().flat_map(connection_records).collect();
     current.extend(log.entries().into_iter().map(WsRecord::Message));
 
     // Connections that are still open keep their numbers, as their threads
@@ -168,6 +165,7 @@ fn load_sockets(
     for record in &records {
         match record {
             WsRecord::Connection(c) => NEXT_WS_CONN_ID.fetch_max(c.id + 1, Ordering::SeqCst),
+            WsRecord::Request(id, _) => NEXT_WS_CONN_ID.fetch_max(id + 1, Ordering::SeqCst),
             WsRecord::Message(f) => NEXT_WS_FRAME_ID.fetch_max(f.id as u32 + 1, Ordering::SeqCst),
         };
     }
@@ -184,8 +182,20 @@ fn load_sockets(
                     connection.status = "Closed when AJProxy ended".into();
                 }
                 connection.message_count = 0;
-                connections.retain(|c| c.id != connection.id);
-                connections.push(connection);
+                // It is there twice, when it opens and when it closes.
+                match connections.iter_mut().find(|c| c.id == connection.id) {
+                    Some(known) => {
+                        connection.request = known.request.clone();
+                        *known = connection;
+                    }
+                    None => connections.push(connection),
+                }
+            }
+            WsRecord::Request(id, request) => {
+                let id = number(id);
+                if let Some(connection) = connections.iter_mut().find(|c| c.id == id) {
+                    connection.request = request;
+                }
             }
             WsRecord::Message(mut frame) => {
                 let id = number(frame.connection_id);
@@ -209,10 +219,7 @@ fn load_sockets(
         archive.replace(socket_records(connections, log), log.bytes());
     } else {
         archive.set_size(log.bytes());
-        for record in current {
-            let size = record_size(&record);
-            archive.append(Arc::new(record), size);
-        }
+        append(archive, current);
     }
 }
 
@@ -239,12 +246,26 @@ fn record_size(record: &WsRecord) -> usize {
     match record {
         WsRecord::Connection(_) => 256,
         WsRecord::Message(frame) => frame_size(frame),
+        WsRecord::Request(_, head) => head.len() + 64,
     }
+}
+
+fn append(archive: &Archive<WsRecord>, records: impl IntoIterator<Item = WsRecord>) {
+    for record in records {
+        let size = record_size(&record);
+        archive.append(Arc::new(record), size);
+    }
+}
+
+fn connection_records(connection: &WsConnection) -> impl Iterator<Item = WsRecord> {
+    let request = connection.request.clone();
+    let request = (!request.is_empty()).then(|| WsRecord::Request(connection.id, request));
+    std::iter::once(WsRecord::Connection(connection.clone())).chain(request)
 }
 
 /// Everything about WebSockets that the file has to hold.
 fn socket_records(connections: &[WsConnection], frames: &Log<WsFrameEntry>) -> Vec<Arc<WsRecord>> {
-    let connections = connections.iter().cloned().map(WsRecord::Connection);
+    let connections = connections.iter().flat_map(connection_records);
     let frames = frames.entries().into_iter().map(WsRecord::Message);
     connections.chain(frames).map(Arc::new).collect()
 }
@@ -269,7 +290,7 @@ pub fn push_ws_frame(frame: WsFrameEntry) {
         let frame = Arc::new(frame);
         let size = frame_size(&frame);
         frames.push(frame.clone(), size);
-        Some(WsRecord::Message(frame))
+        vec![WsRecord::Message(frame)]
     });
     if let Some(backlog) = backlog {
         backlog.wait();
@@ -296,39 +317,38 @@ pub fn clear_ws_history() {
     forget_sockets(&mut connections, &mut frames);
     if let Some(archive) = archives.as_ref().ok().and_then(|a| a.sockets.as_ref()) {
         archive.clear();
-        for connection in connections.iter() {
-            let record = WsRecord::Connection(connection.clone());
-            let size = record_size(&record);
-            archive.append(Arc::new(record), size);
-        }
+        append(archive, connections.iter().flat_map(connection_records));
     }
 }
 
 /// Notes why a connection ended. The first reason stays.
 pub fn set_closed(id: u32, reason: &str) {
     change_sockets(|connections, _| {
-        let connection = connections
-            .iter_mut()
-            .find(|c| c.id == id && c.status == "Active")?;
+        let mut open = connections.iter_mut().filter(|c| c.status == "Active");
+        let Some(connection) = open.find(|c| c.id == id) else {
+            return vec![];
+        };
         connection.status = reason.to_string();
-        Some(WsRecord::Connection(connection.clone()))
+        vec![WsRecord::Connection(connection.clone())]
     });
 }
 
 /// Changes the WebSocket history, and with it the file.
 fn change_sockets(
-    change: impl FnOnce(&mut Vec<WsConnection>, &mut Log<WsFrameEntry>) -> Option<WsRecord>,
+    change: impl FnOnce(&mut Vec<WsConnection>, &mut Log<WsFrameEntry>) -> Vec<WsRecord>,
 ) -> Option<Backlog> {
     // Always in this order, and together, so that nothing is only shown or
     // only saved.
     let archives = ARCHIVES.lock();
     let mut connections = WS_CONNECTIONS.lock().ok()?;
     let mut frames = WS_FRAMES.lock().ok()?;
-    let record = change(&mut connections, &mut frames)?;
+    let records = change(&mut connections, &mut frames);
+    if records.is_empty() {
+        return None;
+    }
     wake_ui();
     let archive = archives.as_ref().ok()?.sockets.as_ref()?;
-    let size = record_size(&record);
-    archive.append(Arc::new(record), size);
+    append(archive, records);
     if frames.has_dropped() && archive.is_bloated(frames.bytes()) {
         archive.replace(socket_records(&connections, &frames), frames.bytes());
     }
@@ -337,8 +357,9 @@ fn change_sockets(
 
 pub fn push_ws_connection(conn: WsConnection) {
     change_sockets(|connections, _| {
-        connections.push(conn.clone());
-        Some(WsRecord::Connection(conn))
+        let records = connection_records(&conn).collect();
+        connections.push(conn);
+        records
     });
 }
 

@@ -158,6 +158,11 @@ pub struct Socket {
 
 impl Socket {
     pub fn open(window: &Window, site: &Site, path: &str) -> Self {
+        Self::open_with(window, site, path, "")
+    }
+
+    /// With more lines in the request, which end with a line break.
+    pub fn open_with(window: &Window, site: &Site, path: &str, more: &str) -> Self {
         let mut tcp = TcpStream::connect(("127.0.0.1", window.port())).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let host = site.host();
@@ -181,7 +186,7 @@ impl Socket {
         let head = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+             Sec-WebSocket-Extensions: permessage-deflate\r\n{more}\r\n"
         );
         stream.get_mut().write_all(head.as_bytes()).unwrap();
         let head = read_head(&mut stream).unwrap().unwrap();

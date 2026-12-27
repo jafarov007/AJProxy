@@ -4,7 +4,13 @@
 
 use serde_json::{json, Value};
 
-use crate::net::message::Request;
+use std::io::{self, BufReader, Write};
+
+use super::site::{frame, upgrade};
+use crate::graphql::socket::{NEW, OLD};
+use crate::net::connection::Stream;
+use crate::net::message::{header, Request};
+use crate::proxy::websocket::protocol::read_ws_frame;
 
 /// `user` is who is logged in.
 pub fn answer(user: Option<&str>, request: &Request) -> String {
@@ -25,6 +31,88 @@ pub fn answer(user: Option<&str>, request: &Request) -> String {
         one => of_one(user, one),
     }
     .to_string()
+}
+
+/// The same over a WebSocket, in the new way or the old one. As real servers
+/// do, it hangs up on those who ask before they have said who they are.
+pub fn talk(client: &mut BufReader<Stream>, request: &Request) -> io::Result<()> {
+    let offer = header(&request.head, "sec-websocket-protocol").unwrap_or_default();
+    let is_new = offer.split(',').any(|name| name.trim() == NEW);
+    let name = if is_new { NEW } else { OLD };
+    upgrade(
+        client,
+        request,
+        &format!("Sec-WebSocket-Protocol: {name}\r\n"),
+    )?;
+    let say = |client: &mut BufReader<Stream>, message: Value| {
+        let frame = frame(1, message.to_string());
+        client.get_mut().write_all(&frame.to_bytes())?;
+        client.get_mut().flush()
+    };
+    let hang_up = |client: &mut BufReader<Stream>, code: u16, reason: &str| {
+        let payload = [&code.to_be_bytes()[..], reason.as_bytes()].concat();
+        client.get_mut().write_all(&frame(8, payload).to_bytes())
+    };
+    let mut user = None;
+    let mut pings = 0;
+    loop {
+        let received = read_ws_frame(client)?;
+        if received.opcode_u8 != 1 {
+            return Ok(());
+        }
+        let message: Value = serde_json::from_slice(&received.payload).unwrap_or_default();
+        let id = &message["id"];
+        match message["type"].as_str().unwrap_or_default() {
+            "connection_init" => {
+                let token = message["payload"]["token"].as_str().unwrap_or_default();
+                if user.is_some() {
+                    return hang_up(client, 4429, "Too many initialisation requests");
+                }
+                if !matches!(token, "ada" | "bob") {
+                    return hang_up(client, 4403, "Forbidden");
+                }
+                user = Some(token.to_string());
+                // Long enough for a client that does not wait.
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let tcp = client.get_ref().tcp();
+                tcp.set_nonblocking(true)?;
+                let is_early = tcp.peek(&mut [0]).is_ok_and(|len| len > 0);
+                tcp.set_nonblocking(false)?;
+                if is_early || !client.buffer().is_empty() {
+                    return hang_up(client, 4401, "Unauthorized");
+                }
+                say(client, json!({ "type": "connection_ack" }))?;
+                match is_new {
+                    true => say(client, json!({ "type": "ping" }))?,
+                    false => say(client, json!({ "type": "ka" }))?,
+                }
+            }
+            "pong" => pings += 1,
+            "complete" | "stop" => {}
+            kind if (kind == "subscribe") == is_new && matches!(kind, "subscribe" | "start") => {
+                if user.is_none() {
+                    return hang_up(client, 4401, "Unauthorized");
+                }
+                let answer = of_one(user.as_deref(), &message["payload"]);
+                let failed = answer["errors"].is_array();
+                let mut answer = match failed {
+                    true if is_new => {
+                        json!({ "id": id, "type": "error", "payload": answer["errors"] })
+                    }
+                    _ => {
+                        let kind = if is_new { "next" } else { "data" };
+                        json!({ "id": id, "type": kind, "payload": answer })
+                    }
+                };
+                answer["pongs"] = pings.into();
+                say(client, answer)?;
+                if !(failed && is_new) {
+                    say(client, json!({ "id": id, "type": "complete" }))?;
+                }
+            }
+            _ => return hang_up(client, 4400, "Invalid message"),
+        }
+    }
 }
 
 fn refusal(field: &str) -> Value {
@@ -65,7 +153,7 @@ fn schema() -> Value {
     json!({ "data": { "__schema": {
         "queryType": { "name": "Query" },
         "mutationType": { "name": "Change" },
-        "subscriptionType": null,
+        "subscriptionType": { "name": "Live" },
         "types": [
             { "kind": "OBJECT", "name": "Query", "fields": [
                 field("order", "One order", json!([id]), order.clone()),
@@ -73,7 +161,10 @@ fn schema() -> Value {
                 field("news", "", json!([]), json!({ "kind": "LIST", "ofType": named("String") })),
             ] },
             { "kind": "OBJECT", "name": "Change", "fields": [
-                field("refund", "Give the money back", json!([id, amount]), order),
+                field("refund", "Give the money back", json!([id, amount]), order.clone()),
+            ] },
+            { "kind": "OBJECT", "name": "Live", "fields": [
+                field("orderChanged", "Every new status of an order", json!([id]), order.clone()),
             ] },
             { "kind": "OBJECT", "name": "Order", "fields": [
                 field("id", "", json!([]), needed("ID")),

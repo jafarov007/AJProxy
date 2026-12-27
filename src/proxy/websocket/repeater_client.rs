@@ -9,10 +9,11 @@ use std::time::Duration;
 use base64::Engine;
 
 use super::protocol::{read_ws_frame, WsRawFrame};
+use crate::graphql::socket;
 use crate::models::{Target, WsDirection, WsFrameEntry, WsOpcode};
 use crate::net::connection::{connect, Offer};
 use crate::net::duplex::{split, Reader, Writer};
-use crate::net::message::{read_head, status_of};
+use crate::net::message::{header, headers, read_head, status_of};
 
 pub enum Event {
     Connected,
@@ -27,20 +28,50 @@ pub struct Socket {
     writer: Arc<OnceLock<Arc<Writer>>>,
 }
 
+/// How to open a connection.
+#[derive(Default)]
+pub struct Opening {
+    pub url: String,
+    /// Lines of the request, in place of the usual ones or besides them.
+    pub headers: String,
+    /// Whether the first message is a greeting in GraphQL. Servers hang up
+    /// when anything else comes before they have accepted that.
+    pub is_greeted: bool,
+}
+
+/// How long a server may take to accept a greeting.
+const PATIENCE: Duration = Duration::from_secs(10);
+
 impl Socket {
     /// Connects in the background. Frames sent meanwhile wait.
-    pub fn open(url: String, on_event: impl Fn(Event) + Send + 'static) -> Self {
+    pub fn open(opening: Opening, on_event: impl Fn(Event) + Send + 'static) -> Self {
         let (frames, queue) = channel();
+        let (accept, accepted) = channel();
+        let accepted = opening.is_greeted.then_some(accepted);
+        let speaks_graphql = opening.is_greeted || socket::is_offered(&head_of(&opening.headers));
         let writer = Arc::new(OnceLock::new());
         let slot = writer.clone();
         thread::spawn(move || {
-            let reason = match handshake(&url) {
+            let reason = match handshake(&opening) {
                 Ok((reader, writer)) => {
                     let _ = slot.set(writer.clone());
                     on_event(Event::Connected);
                     let for_sending = writer.clone();
-                    thread::spawn(move || send_frames(queue, &for_sending));
-                    let error = receive(reader, &writer, &on_event);
+                    thread::spawn(move || send_frames(queue, accepted, &for_sending));
+                    let on_frame = |frame: WsFrameEntry| {
+                        let message = frame.graphql().filter(|_| speaks_graphql);
+                        match message.map(|message| message.kind) {
+                            Some(socket::ACCEPTED) => drop(accept.send(())),
+                            // Like the pings of WebSockets themselves.
+                            Some("ping") => {
+                                let pong = br#"{"type":"pong"}"#.to_vec();
+                                let _ = send(&writer, WsOpcode::Text, pong);
+                            }
+                            _ => {}
+                        }
+                        on_event(Event::Frame(frame));
+                    };
+                    let error = receive(reader, &writer, &on_frame);
                     writer.close();
                     error.map_or("Connection closed".to_string(), |e| describe(&e))
                 }
@@ -71,7 +102,32 @@ fn describe(error: &io::Error) -> String {
     }
 }
 
-fn handshake(url: &str) -> io::Result<(Reader, Arc<Writer>)> {
+fn head_of(headers: &str) -> String {
+    format!("GET / HTTP/1.1\n{headers}")
+}
+
+/// The headers of a captured request that a new connection should have, too.
+pub fn own_headers(head: &str) -> String {
+    const MADE_ANEW: [&str; 6] = [
+        "host",
+        "upgrade",
+        "connection",
+        "sec-websocket-key",
+        "sec-websocket-version",
+        "sec-websocket-extensions",
+    ];
+    let own = headers(head).filter(|(name, _)| {
+        let name = name.to_ascii_lowercase();
+        !MADE_ANEW.contains(&name.as_str()) && !name.starts_with("proxy-")
+    });
+    let lines: Vec<String> = own
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    lines.join("\n")
+}
+
+fn handshake(opening: &Opening) -> io::Result<(Reader, Arc<Writer>)> {
+    let url = &opening.url;
     let http_url = match url.trim().strip_prefix("ws") {
         Some(rest) => format!("http{rest}"),
         None => url.trim().to_string(),
@@ -86,10 +142,28 @@ fn handshake(url: &str) -> io::Result<(Reader, Arc<Writer>)> {
     let mut key = [0; 16];
     openssl::rand::rand_bytes(&mut key)?;
     let key = base64::engine::general_purpose::STANDARD.encode(key);
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-         Origin: {scheme}://{host}\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    );
+    let own = head_of(&opening.headers);
+    let mut request = format!("GET {path} HTTP/1.1\r\n");
+    for (name, value) in [
+        ("Host", host),
+        ("Upgrade", "websocket"),
+        ("Connection", "Upgrade"),
+        ("Origin", &format!("{scheme}://{host}")),
+        ("Sec-WebSocket-Key", &key),
+        ("Sec-WebSocket-Version", "13"),
+    ] {
+        if header(&own, name).is_none() {
+            request += &format!("{name}: {value}\r\n");
+        }
+    }
+    let lines = opening.headers.lines().map(str::trim);
+    for line in lines.filter(|line| !line.is_empty()) {
+        if !line.contains(':') {
+            return Err(invalid(format!("the header \"{line}\" has no colon")));
+        }
+        request += &format!("{line}\r\n");
+    }
+    request += "\r\n";
 
     let mut connection = connect(&target, Duration::from_secs(15), Offer::Http1)?;
     io::Write::write_all(connection.get_mut(), request.as_bytes())?;
@@ -101,10 +175,18 @@ fn handshake(url: &str) -> io::Result<(Reader, Arc<Writer>)> {
     split(connection)
 }
 
-fn send_frames(queue: Receiver<(WsOpcode, Vec<u8>)>, writer: &Writer) {
+/// With `accepted` everything after the first message waits for that.
+fn send_frames(
+    queue: Receiver<(WsOpcode, Vec<u8>)>,
+    mut accepted: Option<Receiver<()>>,
+    writer: &Writer,
+) {
     for (opcode, payload) in queue {
         if send(writer, opcode, payload).is_err() {
             return;
+        }
+        if let Some(accepted) = accepted.take() {
+            let _ = accepted.recv_timeout(PATIENCE);
         }
     }
 }
@@ -124,17 +206,17 @@ fn send(writer: &Writer, opcode: WsOpcode, payload: Vec<u8>) -> io::Result<()> {
 
 /// Reports frames until the connection ends. Pings are answered, or servers
 /// would drop the connection after a while.
-fn receive(mut reader: Reader, writer: &Writer, on_event: &impl Fn(Event)) -> Option<io::Error> {
+fn receive(
+    mut reader: Reader,
+    writer: &Writer,
+    on_frame: &impl Fn(WsFrameEntry),
+) -> Option<io::Error> {
     loop {
         let frame = match read_ws_frame(&mut reader) {
             Ok(frame) => frame,
             Err(error) => return Some(error),
         };
-        on_event(Event::Frame(WsFrameEntry::new(
-            0,
-            WsDirection::ServerToClient,
-            &frame,
-        )));
+        on_frame(WsFrameEntry::new(0, WsDirection::ServerToClient, &frame));
         match frame.to_opcode() {
             WsOpcode::Ping => {
                 let _ = send(writer, WsOpcode::Pong, frame.payload);
@@ -152,7 +234,6 @@ fn receive(mut reader: Reader, writer: &Writer, on_event: &impl Fn(Event)) -> Op
 mod tests {
     use super::*;
     use crate::net::connection::Stream;
-    use crate::net::message::header;
     use std::io::{BufReader, Write};
     use std::net::TcpListener;
 
@@ -166,6 +247,10 @@ mod tests {
             let expected = format!("127.0.0.1:{port}");
             assert_eq!(header(&head, "host"), Some(expected.as_str()));
             assert!(head.starts_with("GET /a?b=c HTTP/1.1\r\n"));
+            // Own ones take the place of the usual ones.
+            assert_eq!(header(&head, "cookie"), Some("a=b"));
+            assert_eq!(header(&head, "origin"), Some("https://evil.test"));
+            assert_eq!(head.to_lowercase().matches("origin:").count(), 1);
             // The first frame arrives together with the head.
             let ping = WsRawFrame {
                 fin: true,
@@ -193,7 +278,12 @@ mod tests {
             );
         });
         let (sender, events) = channel();
-        let socket = Socket::open(format!("ws://127.0.0.1:{port}/a?b=c"), move |event| {
+        let opening = Opening {
+            url: format!("ws://127.0.0.1:{port}/a?b=c"),
+            headers: "Cookie: a=b\n\norigin: https://evil.test\n".into(),
+            is_greeted: false,
+        };
+        let socket = Socket::open(opening, move |event| {
             let _ = sender.send(event);
         });
         assert!(socket.send(WsOpcode::Text, b"hi".to_vec()));
@@ -202,5 +292,45 @@ mod tests {
         assert!(matches!(next(), Event::Frame(f) if f.opcode == WsOpcode::Ping));
         assert!(matches!(next(), Event::Closed(_)));
         server.join().unwrap();
+    }
+
+    /// Speaks with the servers of others: `SERVERS="new=ws://… old=ws://…"`.
+    #[test]
+    #[ignore = "needs servers of others"]
+    fn other_graphql_servers() {
+        for server in std::env::var("SERVERS").unwrap().split(' ') {
+            let (way, url) = server.split_once('=').unwrap();
+            let is_old = way == "old";
+            let name = if is_old { socket::OLD } else { socket::NEW };
+            for (token, is_let_in) in [("x", true), ("y", false)] {
+                let (sender, events) = channel();
+                let opening = Opening {
+                    url: url.into(),
+                    headers: format!("Sec-WebSocket-Protocol: {name}"),
+                    is_greeted: true,
+                };
+                let client = Socket::open(opening, move |event| {
+                    let _ = sender.send(event);
+                });
+                let init =
+                    format!(r#"{{"type":"connection_init","payload":{{"token":"{token}"}}}}"#);
+                client.send(WsOpcode::Text, init.into_bytes());
+                let body = r#"{"query":"subscription C($to: Int!) { count(to: $to) }","variables":{"to":3}}"#;
+                client.send(WsOpcode::Text, socket::ask(body, is_old).into_bytes());
+                let mut kinds = vec![];
+                while let Ok(Event::Connected | Event::Frame(_)) = events
+                    .recv_timeout(Duration::from_secs(2))
+                    .inspect(|event| {
+                        if let Event::Frame(frame) = event {
+                            println!("{way} {token}: {}", frame.payload);
+                            kinds.extend(frame.graphql().map(|message| message.kind));
+                        }
+                    })
+                {}
+                let answers = kinds.iter().filter(|kind| ["next", "data"].contains(kind));
+                assert_eq!(answers.count(), if is_let_in { 3 } else { 0 }, "{kinds:?}");
+                assert_eq!(kinds.contains(&"complete"), is_let_in);
+            }
+        }
     }
 }

@@ -1,6 +1,6 @@
 use egui::{pos2, vec2, Align, Rect, Ui};
 
-use super::graphql::{self, view_switch};
+use super::graphql::{self, view_switch, Source};
 use super::hex::hex_edit;
 use super::kit::*;
 use super::syntax::Language;
@@ -226,7 +226,7 @@ fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptSta
         false => ("Response", Tone::Response),
     };
     let rest = header(ui, rest, title, tone, |ui| {
-        view_switch(ui, &mut state.view, &draft);
+        view_switch(ui, &mut state.view, &draft.text, Source::Request);
         if !changes.is_empty() {
             label(ui, count_changes(&changes), W::Semi, 12.5, tone.color());
         } else if is_edited {
@@ -271,7 +271,8 @@ pub fn draft_edit(
     view: MessageView,
     notes: &Notes,
 ) {
-    if view == MessageView::GraphQl && graphql::edit(ui, rect, id, draft) {
+    if view == MessageView::GraphQl && graphql::edit(ui, rect, id, &mut draft.text, Source::Request)
+    {
         return;
     }
     if view == MessageView::Hex {

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use super::MessageView;
 use crate::codec::json;
+use crate::graphql::socket;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +89,9 @@ pub struct WsFrameEntry {
     pub payload: String,
     pub payload_bytes: Vec<u8>,
     pub is_final: bool,
+    /// What it says in GraphQL, once somebody has asked for it.
+    #[serde(skip)]
+    pub graphql: OnceLock<Option<Arc<socket::Message>>>,
 }
 
 impl WsFrameEntry {
@@ -110,11 +115,12 @@ impl WsFrameEntry {
             payload,
             payload_bytes: frame.payload.clone(),
             is_final: true,
+            graphql: OnceLock::new(),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WsConnection {
     pub id: u32,
     pub url: String,
@@ -124,14 +130,23 @@ pub struct WsConnection {
     pub connected_at: String,
     pub status: String, // "Active", "Closed"
     pub message_count: usize,
+    /// The head of the request that opened it. The file has it in a record of
+    /// its own, and exports do not have it, as it can hold a login.
+    #[serde(skip)]
+    pub request: Arc<str>,
 }
+
+/// What the history shows as the client of connections of the Repeater.
+pub const WS_REPEATER: &str = "Repeater";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PayloadView {
     Text,
     /// Text for anything that is not JSON.
-    #[default]
     Json,
+    /// JSON for anything that asks for nothing in GraphQL.
+    #[default]
+    GraphQl,
     Hex,
 }
 
@@ -147,6 +162,8 @@ pub struct WsFact {
     pub gap: Option<i64>,
     /// The last message of the other side, with the milliseconds since then.
     pub cause: Option<(u64, i64)>,
+    /// What it means in GraphQL. The cause is the question then.
+    pub link: Option<socket::Link>,
 }
 
 /// Facts by message, with the version and the connection they belong to.
@@ -179,7 +196,7 @@ pub struct WsInterceptState {
     pub selected_frame_id: Option<u64>,
     /// Only messages that differ from what arrived.
     pub edits: HashMap<u64, WsDraft>,
-    pub as_hex: bool,
+    pub view: MessageView,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,6 +227,14 @@ pub struct WsRepeaterTab {
     /// JSON is sent without the line breaks that make it easy to edit.
     #[serde(default = "yes")]
     pub one_line: bool,
+    /// Lines that are sent when the connection opens.
+    #[serde(default)]
+    pub headers: String,
+    /// A message that goes out before all others, if there is one.
+    #[serde(default)]
+    pub opening: String,
+    #[serde(skip)]
+    pub view: MessageView,
     #[serde(skip)]
     pub log: Vec<WsLogLine>,
     #[serde(skip)]
@@ -237,6 +262,8 @@ pub enum WsRecord {
     /// Written when a connection opens and again when it closes.
     Connection(WsConnection),
     Message(Arc<WsFrameEntry>),
+    /// The head of the request that opened the connection with this number.
+    Request(u32, Arc<str>),
 }
 
 impl WsRepeaterTab {
@@ -252,6 +279,9 @@ impl WsRepeaterTab {
             },
             send_opcode,
             one_line: true,
+            headers: String::new(),
+            opening: String::new(),
+            view: MessageView::Text,
             log: vec![],
             state: WsState::Closed,
             connection_id: 0,

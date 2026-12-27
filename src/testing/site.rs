@@ -490,7 +490,7 @@ async fn talk(
 
 // ── WebSockets ────────────────────────────────────────────────────
 
-fn frame(opcode: u8, payload: impl Into<Vec<u8>>) -> WsRawFrame {
+pub fn frame(opcode: u8, payload: impl Into<Vec<u8>>) -> WsRawFrame {
     WsRawFrame {
         fin: true,
         reserved: 0,
@@ -502,20 +502,35 @@ fn frame(opcode: u8, payload: impl Into<Vec<u8>>) -> WsRawFrame {
 
 /// Greets, repeats what it gets, and does some things on request.
 fn serve_socket(client: &mut BufReader<Stream>, request: &Request) -> io::Result<()> {
+    if crate::graphql::socket::is_offered(&request.head) {
+        return super::orders_graphql::talk(client, request);
+    }
+    upgrade(client, request, "")?;
+    let send = |client: &mut BufReader<Stream>, frame: WsRawFrame| {
+        client.get_mut().write_all(&frame.to_bytes())?;
+        client.get_mut().flush()
+    };
+    send(client, frame(1, r#"{"type":"welcome","version":3}"#))?;
+    talk_back(client, send)
+}
+
+/// Agrees to speak WebSocket, with the lines `more` in the answer.
+pub fn upgrade(client: &mut BufReader<Stream>, request: &Request, more: &str) -> io::Result<()> {
     use base64::Engine;
     let key = header(&request.head, "sec-websocket-key").unwrap_or_default();
     let digest =
         openssl::sha::sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
     let accept = base64::engine::general_purpose::STANDARD.encode(digest);
     let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{more}\r\n"
     );
-    client.get_mut().write_all(head.as_bytes())?;
-    let send = |client: &mut BufReader<Stream>, frame: WsRawFrame| {
-        client.get_mut().write_all(&frame.to_bytes())?;
-        client.get_mut().flush()
-    };
-    send(client, frame(1, r#"{"type":"welcome","version":3}"#))?;
+    client.get_mut().write_all(head.as_bytes())
+}
+
+fn talk_back(
+    client: &mut BufReader<Stream>,
+    send: impl Fn(&mut BufReader<Stream>, WsRawFrame) -> io::Result<()>,
+) -> io::Result<()> {
     loop {
         let received = read_ws_frame(client)?;
         assert!(

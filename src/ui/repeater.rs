@@ -1,7 +1,7 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
 use std::sync::Arc;
 
-use super::graphql::view_switch;
+use super::graphql::{view_switch, Source};
 use super::intercept::draft_edit;
 use super::kit::*;
 use super::syntax::Language;
@@ -683,7 +683,7 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         if button.on_hover_text("Copy request").clicked() {
             copy(ui, tab.draft.text.clone(), "Request");
         }
-        view_switch(ui, &mut tab.view, &tab.draft);
+        view_switch(ui, &mut tab.view, &tab.draft.text, Source::Request);
         if tab.view == MessageView::GraphQl && ui.available_width() > 90.0 {
             let hint = "Opens a tab with the question for everything that this server can do. It goes out when you send it.";
             let button = btn("Get schema").small().ghost();
