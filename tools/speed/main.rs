@@ -73,13 +73,24 @@ fn main() {
         return serve(number(1));
     }
     let (server, clients, seconds) = (number(1), number(3), number(4));
-    let port = if args[2] == "direct" { server } else { number(2) };
+    let port = if args[2] == "direct" {
+        server
+    } else {
+        number(2)
+    };
     let until = Instant::now() + Duration::from_secs(seconds.into());
     let clients: Vec<_> = (0..clients)
         .map(|_| std::thread::spawn(move || ask(server, port, until)))
         .collect();
-    let mut times: Vec<u128> = clients.into_iter().flat_map(|c| c.join().unwrap()).collect();
+    let mut times: Vec<u128> = clients
+        .into_iter()
+        .flat_map(|c| c.join().unwrap())
+        .collect();
     times.sort_unstable();
     let rate = times.len() / usize::from(seconds);
-    println!("{rate} {} {}", times[times.len() / 2], times[times.len() * 99 / 100]);
+    println!(
+        "{rate} {} {}",
+        times[times.len() / 2],
+        times[times.len() * 99 / 100]
+    );
 }

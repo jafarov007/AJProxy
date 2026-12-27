@@ -21,7 +21,10 @@ fn a_request_waits_until_it_is_forwarded() {
     window.wait_for("Request to 127.0.0.1");
     window.must_see(&["Intercept on, 1 held", "POST to 127.0.0.1", "amount=5"]);
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(site.received().is_empty(), "it must not reach the server yet");
+    assert!(
+        site.received().is_empty(),
+        "it must not reach the server yet"
+    );
     window.click("Forward");
     let answer = client.join().unwrap();
     assert_eq!(answer.status, 200, "{answer:?}");
@@ -33,7 +36,13 @@ fn a_request_waits_until_it_is_forwarded() {
 #[ignore = "a scenario"]
 fn edits_reach_the_server() {
     let (site, mut window) = holding();
-    let client = window.curl_later(&["-d", "amount=5", "-H", "X-Role: user", &site.url("/echo/pay")]);
+    let client = window.curl_later(&[
+        "-d",
+        "amount=5",
+        "-H",
+        "X-Role: user",
+        &site.url("/echo/pay"),
+    ]);
     window.wait_for("amount=5");
     window.edit("X-Role: user", "X-Role: admin");
     window.edit("amount=5", "amount=5000");
@@ -43,7 +52,11 @@ fn edits_reach_the_server() {
     let request = site.wait_for("/echo/pay");
     assert_eq!(request.body, b"amount=5000");
     assert!(request.head.contains("X-Role: admin"), "{}", request.head);
-    assert!(request.head.contains("Content-Length: 11"), "{}", request.head);
+    assert!(
+        request.head.contains("Content-Length: 11"),
+        "{}",
+        request.head
+    );
     // The history shows what the server got.
     window.go("History");
     window.wait_for("/echo/pay");
@@ -67,7 +80,10 @@ fn edits_can_be_undone_and_requests_dropped() {
     window.wait_for("GET to 127.0.0.1");
     window.click("Drop");
     let answer = client.join().unwrap();
-    assert!(answer.text().contains("Dropped in AJProxy Intercept"), "{answer:?}");
+    assert!(
+        answer.text().contains("Dropped in AJProxy Intercept"),
+        "{answer:?}"
+    );
     assert!(site.received_at("/second").is_empty());
 }
 
@@ -83,14 +99,20 @@ fn answers_can_be_held_and_changed() {
     window.click("Forward");
     let answer = client.join().unwrap();
     assert!(answer.text().contains(r#""status":"free""#), "{answer:?}");
-    assert_eq!(answer.header("content-length"), Some(answer.body.len().to_string().as_str()));
+    assert_eq!(
+        answer.header("content-length"),
+        Some(answer.body.len().to_string().as_str())
+    );
     // Packed answers are unpacked for editing.
     let client = window.curl_later(&["--compressed", &site.url("/gzip")]);
     window.wait_for("The same text, packed.");
     window.edit("The same text, packed.", "Another text.");
     window.click("Forward");
     let answer = client.join().unwrap();
-    assert!(answer.text().starts_with("Another text. The same text"), "{answer:?}");
+    assert!(
+        answer.text().starts_with("Another text. The same text"),
+        "{answer:?}"
+    );
 }
 
 #[test]
@@ -106,7 +128,9 @@ fn several_are_released_at_once() {
     window.click("/b");
     window.must_see(&["GET http://127.0.0.1"]);
     window.click("Forward all");
-    assert!(clients.into_iter().all(|client| client.join().unwrap().status == 200));
+    assert!(clients
+        .into_iter()
+        .all(|client| client.join().unwrap().status == 200));
     let clients = hold(&mut window, ["/d", "/e", "/f"]);
     window.click("Drop all");
     for client in clients {
@@ -115,7 +139,9 @@ fn several_are_released_at_once() {
     // Turning it off lets everything go.
     let clients = hold(&mut window, ["/g", "/h", "/i"]);
     window.click("Intercept on, 3 held");
-    assert!(clients.into_iter().all(|client| client.join().unwrap().status == 200));
+    assert!(clients
+        .into_iter()
+        .all(|client| client.join().unwrap().status == 200));
     window.wait_for("Intercept is off");
     assert_eq!(site.received().len(), 6);
 }
@@ -128,7 +154,13 @@ fn bytes_can_be_changed_as_hex() {
     std::fs::write(&path, [0u8, 1, 2, 255]).unwrap();
     let file = format!("@{}", path.display());
     let url = site.url("/bytes");
-    let client = window.curl_later(&["-H", "Content-Type: application/octet-stream", "--data-binary", &file, &url]);
+    let client = window.curl_later(&[
+        "-H",
+        "Content-Type: application/octet-stream",
+        "--data-binary",
+        &file,
+        &url,
+    ]);
     window.wait_for("Binary body");
     window.click("Hex");
     window.click("ff");

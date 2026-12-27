@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Align, CursorIcon, Rect, Rounding, ScrollArea, Sense, TextEdit, TextFormat, Ui};
+use egui::{
+    pos2, vec2, Align, CursorIcon, Rect, Rounding, ScrollArea, Sense, TextEdit, TextFormat, Ui,
+};
 
 use super::kit::*;
 use super::syntax::Language;
@@ -20,7 +22,9 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut DecoderState, entries: &[Arc<
     let results = run(state);
     let gap = pal().gap;
     let parts = split_y(rect, &[70.0, 0.0], gap);
-    pane(ui, parts[0], "steps", |ui| steps(ui, parts[0], state, &results));
+    pane(ui, parts[0], "steps", |ui| {
+        steps(ui, parts[0], state, &results)
+    });
     // The steps may be others now.
     let results = run(state);
 
@@ -37,12 +41,19 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut DecoderState, entries: &[Arc<
         0 | 1 => Some(state.input.as_bytes()),
         n => results[n - 2].as_deref().ok(),
     };
-    let is_token_step = shown > 0 && !state.is_encoding && state.steps[shown - 1] == EncodingType::JWT;
-    let token = if is_token_step { before } else { result.as_deref().ok() }
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| jwt::parse(text).ok());
+    let is_token_step =
+        shown > 0 && !state.is_encoding && state.steps[shown - 1] == EncodingType::JWT;
+    let token = if is_token_step {
+        before
+    } else {
+        result.as_deref().ok()
+    }
+    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    .and_then(|text| jwt::parse(text).ok());
 
-    pane(ui, left, "input", |ui| input(ui, left, state, token.as_ref(), &result));
+    pane(ui, left, "input", |ui| {
+        input(ui, left, state, token.as_ref(), &result)
+    });
     pane(ui, top, "output", |ui| {
         let opened = token.as_ref().filter(|_| is_token_step);
         output(ui, top, state, &result, opened);
@@ -77,7 +88,11 @@ fn as_text(bytes: &[u8]) -> String {
     }
 }
 
-fn describe(kind: EncodingType, result: Option<&Result<Vec<u8>, String>>, is_encoding: bool) -> String {
+fn describe(
+    kind: EncodingType,
+    result: Option<&Result<Vec<u8>, String>>,
+    is_encoding: bool,
+) -> String {
     let Some(result) = result else {
         return "not reached".into();
     };
@@ -91,7 +106,11 @@ fn describe(kind: EncodingType, result: Option<&Result<Vec<u8>, String>>, is_enc
         return "3 parts".into();
     }
     let count = text.chars().count();
-    let start: String = text.chars().take(9).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let start: String = text
+        .chars()
+        .take(9)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let more = if count > 9 { "…" } else { "" };
     format!("{start}{more}, {} characters", thousands(count))
 }
@@ -125,11 +144,15 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
         end = ui.min_rect().left();
     });
 
-    let space = Rect::from_min_max(pos2(rect.left() + 18.0, rect.top()), pos2(end - 12.0, rect.bottom()));
+    let space = Rect::from_min_max(
+        pos2(rect.left() + 18.0, rect.top()),
+        pos2(end - 12.0, rect.bottom()),
+    );
     let mut remove = None;
     place(ui, space, "chain", |ui| {
         ScrollArea::horizontal().id_source("chain").show(ui, |ui| {
-            let line = Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), rect.height()));
+            let line =
+                Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), rect.height()));
             let mut row = ui.child_ui(line, egui::Layout::left_to_right(Align::Center));
             row.spacing_mut().item_spacing = vec2(9.0, 0.0);
             let count = format!("{} characters", thousands(state.input.chars().count()));
@@ -140,7 +163,11 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
             for (i, kind) in state.steps.iter().enumerate() {
                 glyph_label(&mut row, icon::ARROW_RIGHT, 13.0, p.t1);
                 let result = results.get(i);
-                let way = if state.is_encoding { "encode" } else { "decode" };
+                let way = if state.is_encoding {
+                    "encode"
+                } else {
+                    "decode"
+                };
                 let name = match kind.is_hash() {
                     true => kind.name().to_string(),
                     false => format!("{} {way}", kind.name()),
@@ -159,20 +186,25 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
                 });
             }
             glyph_label(&mut row, icon::ARROW_RIGHT, 13.0, p.t1);
-            menu(&mut row, "add_step", btn("Add step").icon(icon::PLUS).caret(), |ui| {
-                for kind in EncodingType::ALL {
-                    let name = match (kind.is_hash(), state.is_encoding) {
-                        (true, _) => format!("{} hash", kind.name()),
-                        (false, true) => format!("{} encode", kind.name()),
-                        (false, false) => format!("{} decode", kind.name()),
-                    };
-                    if item(ui, &name, false) {
-                        state.steps.push(kind);
-                        state.is_manual = true;
-                        state.selected = None;
+            menu(
+                &mut row,
+                "add_step",
+                btn("Add step").icon(icon::PLUS).caret(),
+                |ui| {
+                    for kind in EncodingType::ALL {
+                        let name = match (kind.is_hash(), state.is_encoding) {
+                            (true, _) => format!("{} hash", kind.name()),
+                            (false, true) => format!("{} encode", kind.name()),
+                            (false, false) => format!("{} decode", kind.name()),
+                        };
+                        if item(ui, &name, false) {
+                            state.steps.push(kind);
+                            state.is_manual = true;
+                            state.selected = None;
+                        }
                     }
-                }
-            });
+                },
+            );
             let used = row.min_rect();
             ui.allocate_rect(used, Sense::hover());
         });
@@ -190,24 +222,36 @@ fn step(ui: &mut Ui, name: &str, info: &str, is_on: bool, failed: bool) -> egui:
         true => (p.t0, p.on, mix(p.t0, p.on, 0.75)),
         false => (p.raise, p.t0, p.t2),
     };
-    let weak = if failed && !is_on { status_text(500) } else { weak };
+    let weak = if failed && !is_on {
+        status_text(500)
+    } else {
+        weak
+    };
     let name = layout(ui, name, font(W::Semi, 13.0), color);
     let info = layout(ui, info, font(W::Regular, 12.0), weak);
     let size = vec2(name.size().x.max(info.size().x) + 26.0, 50.0);
     let (at, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if response.hovered() && !is_on { mix(fill, p.t0, 0.06) } else { fill };
+    let fill = if response.hovered() && !is_on {
+        mix(fill, p.t0, 0.06)
+    } else {
+        fill
+    };
     ui.painter().rect_filled(at, Rounding::same(p.radius), fill);
     let y = |center: f32, height: f32| at.top() + center - height / 2.0;
     let (name_y, info_y) = (y(16.8, name.size().y), y(34.0, info.size().y));
-    ui.painter().galley(pos2(at.left() + 13.0, name_y), name, color);
-    ui.painter().galley(pos2(at.left() + 13.0, info_y), info, weak);
+    ui.painter()
+        .galley(pos2(at.left() + 13.0, name_y), name, color);
+    ui.painter()
+        .galley(pos2(at.left() + 13.0, info_y), info, weak);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Decoding becomes encoding with the steps in the other order.
 fn turn_around(state: &mut DecoderState) {
     state.steps.reverse();
-    state.steps.retain(|kind| !kind.is_hash() || state.is_encoding);
+    state
+        .steps
+        .retain(|kind| !kind.is_hash() || state.is_encoding);
     if state.is_encoding && state.steps.is_empty() {
         state.steps.push(EncodingType::Base64);
     }
@@ -215,12 +259,21 @@ fn turn_around(state: &mut DecoderState) {
     state.selected = None;
 }
 
-fn input(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: Option<&jwt::Token>, result: &Result<Vec<u8>, String>) {
+fn input(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut DecoderState,
+    token: Option<&jwt::Token>,
+    result: &Result<Vec<u8>, String>,
+) {
     let mut swap = false;
     let rest = header(ui, rect, "Input", Tone::Request, |ui| {
         let button = ui.add(icon_btn(icon::ARROWS_LEFT_RIGHT).small().ghost());
         swap = button.on_hover_text("Use the output as input").clicked();
-        muted(ui, format!("{} characters", thousands(state.input.chars().count())));
+        muted(
+            ui,
+            format!("{} characters", thousands(state.input.chars().count())),
+        );
     });
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         let mut job = token.map_or_else(|| plain(text, pal().t0), |token| colored(text, token));
@@ -238,9 +291,15 @@ fn input(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: Option<&jwt::
                     pos2(rest.right() - 18.0, f32::INFINITY),
                 );
                 let mut child = ui.child_ui(inner, *ui.layout());
-                let hint = layout(ui, "Paste something encoded", font(W::Regular, 13.0), pal().t2);
+                let hint = layout(
+                    ui,
+                    "Paste something encoded",
+                    font(W::Regular, 13.0),
+                    pal().t2,
+                );
                 if state.input.is_empty() {
-                    ui.painter().galley(inner.min + vec2(0.0, 2.0), hint, pal().t2);
+                    ui.painter()
+                        .galley(inner.min + vec2(0.0, 2.0), hint, pal().t2);
                 }
                 let edit = TextEdit::multiline(&mut state.input)
                     .id_source("decoder_input")
@@ -250,14 +309,20 @@ fn input(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: Option<&jwt::
                     .desired_width(inner.width())
                     .min_size(vec2(0.0, rest.height() - 16.0));
                 child.add(edit);
-                let used = Rect::from_min_max(ui.max_rect().min, child.min_rect().max + vec2(0.0, 8.0));
+                let used =
+                    Rect::from_min_max(ui.max_rect().min, child.min_rect().max + vec2(0.0, 8.0));
                 ui.allocate_rect(used, Sense::hover());
             });
     });
     if let (true, Ok(bytes)) = (swap, result) {
         state.input = match String::from_utf8(bytes.clone()) {
             Ok(text) => text,
-            Err(_) => return toast_error(ui.ctx(), "The output is binary and cannot be edited as text"),
+            Err(_) => {
+                return toast_error(
+                    ui.ctx(),
+                    "The output is binary and cannot be edited as text",
+                )
+            }
         };
         state.selected = None;
         if !state.is_encoding {
@@ -302,10 +367,21 @@ fn colored(text: &str, token: &jwt::Token) -> LayoutJob {
     job
 }
 
-fn output(ui: &mut Ui, rect: Rect, state: &mut DecoderState, result: &Result<Vec<u8>, String>, token: Option<&jwt::Token>) {
+fn output(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut DecoderState,
+    result: &Result<Vec<u8>, String>,
+    token: Option<&jwt::Token>,
+) {
     let p = pal();
-    let text = result.as_ref().map(|bytes| as_text(bytes)).unwrap_or_default();
-    let is_text = result.as_ref().is_ok_and(|bytes| std::str::from_utf8(bytes).is_ok());
+    let text = result
+        .as_ref()
+        .map(|bytes| as_text(bytes))
+        .unwrap_or_default();
+    let is_text = result
+        .as_ref()
+        .is_ok_and(|bytes| std::str::from_utf8(bytes).is_ok());
     let steps = state.selected.unwrap_or(usize::MAX).min(state.steps.len());
     let mut edit = false;
     let rest = header(ui, rect, "Output", Tone::Response, |ui| {
@@ -319,7 +395,11 @@ fn output(ui: &mut Ui, rect: Rect, state: &mut DecoderState, result: &Result<Vec
         let can_turn = !state.is_encoding && is_text && steps > 0;
         if can_turn {
             edit = ui
-                .add(btn("Edit and encode again").icon(icon::PENCIL_SIMPLE).small())
+                .add(
+                    btn("Edit and encode again")
+                        .icon(icon::PENCIL_SIMPLE)
+                        .small(),
+                )
                 .on_hover_text("Turns the steps around, so that you get it back in the same form")
                 .clicked();
         }
@@ -336,14 +416,31 @@ fn output(ui: &mut Ui, rect: Rect, state: &mut DecoderState, result: &Result<Vec
     }
     if state.input.is_empty() {
         let hint = "AJProxy finds out how it was encoded and undoes every step.";
-        return empty(ui, rest, icon::BRACKETS_CURLY, "Paste something on the left", hint);
+        return empty(
+            ui,
+            rest,
+            icon::BRACKETS_CURLY,
+            "Paste something on the left",
+            hint,
+        );
     }
     let Some(token) = token else {
         let pretty = json::indent(&text).filter(|_| !state.is_encoding);
         let is_json = pretty.is_some();
-        let language = if is_json { Language::Body } else { Language::Plain };
+        let language = if is_json {
+            Language::Body
+        } else {
+            Language::Plain
+        };
         let shown = pretty.as_deref().unwrap_or(&text);
-        code_view(ui, rest, "decoder_output", shown, language, &Notes::default());
+        code_view(
+            ui,
+            rest,
+            "decoder_output",
+            shown,
+            language,
+            &Notes::default(),
+        );
         return;
     };
     for (left, width, title, color, json_text) in [
@@ -368,12 +465,23 @@ fn fact(name: &str, value: impl Into<String>, note: impl Into<String>) -> Fact {
 
 fn table(ui: &mut Ui, space: Rect, facts: &[Fact]) -> f32 {
     let p = pal();
-    let widths = if space.width() < 620.0 { [110.0, 0.0, 170.0] } else { [130.0, 210.0, 0.0] };
+    let widths = if space.width() < 620.0 {
+        [110.0, 0.0, 170.0]
+    } else {
+        [130.0, 210.0, 0.0]
+    };
     let table = Table::new(space.x_range(), &widths);
     let mut y = space.top();
     for (name, value, note) in facts {
         let line = Rect::from_min_size(pos2(space.left(), y), vec2(space.width(), 33.0));
-        cell(ui, table.cell(line, 0), Align::Min, name, font(W::Regular, 12.5), p.t2);
+        cell(
+            ui,
+            table.cell(line, 0),
+            Align::Min,
+            name,
+            font(W::Regular, 12.5),
+            p.t2,
+        );
         let mut place = table.cell(line, 1);
         if note.is_empty() {
             place.max.x = line.right() - 18.0;
@@ -387,7 +495,14 @@ fn table(ui: &mut Ui, space: Rect, facts: &[Fact]) -> f32 {
         {
             copy(ui, value.clone(), name);
         }
-        cell(ui, table.cell(line, 2), Align::Min, note, font(W::Regular, 12.5), p.t2);
+        cell(
+            ui,
+            table.cell(line, 2),
+            Align::Min,
+            note,
+            font(W::Regular, 12.5),
+            p.t2,
+        );
         y += 33.0;
     }
     y
@@ -441,12 +556,18 @@ fn claims(token: &jwt::Token, seen: Option<&str>) -> Vec<Fact> {
     let as_text = |value: serde_json::Value| match value {
         serde_json::Value::String(text) => text,
         serde_json::Value::Array(items) => {
-            let text = |item: &serde_json::Value| item.as_str().map_or(item.to_string(), String::from);
+            let text =
+                |item: &serde_json::Value| item.as_str().map_or(item.to_string(), String::from);
             items.iter().map(text).collect::<Vec<_>>().join(", ")
         }
         other => other.to_string(),
     };
-    for (key, name) in [("iat", "Issued"), ("nbf", "Valid from"), ("exp", "Expires"), ("auth_time", "Signed in")] {
+    for (key, name) in [
+        ("iat", "Issued"),
+        ("nbf", "Valid from"),
+        ("exp", "Expires"),
+        ("auth_time", "Signed in"),
+    ] {
         let time = claims.get(key).and_then(|v| v.as_f64());
         let Some(time) = time.and_then(|t| local_time(t as i64)) else {
             continue;
@@ -478,7 +599,11 @@ fn claims(token: &jwt::Token, seen: Option<&str>) -> Vec<Fact> {
             facts.push(fact(name, value, key));
         }
     }
-    facts.extend(claims.into_iter().map(|(key, value)| (key, as_text(value), String::new())));
+    facts.extend(
+        claims
+            .into_iter()
+            .map(|(key, value)| (key, as_text(value), String::new())),
+    );
     let header: serde_json::Map<_, _> = serde_json::from_str(&token.header).unwrap_or_default();
     for (key, value) in header {
         if key != "alg" && key != "typ" {
@@ -509,7 +634,13 @@ fn first_seen(token: &jwt::Token, entries: &[Arc<HttpEntry>]) -> Option<String> 
     })
 }
 
-fn token_facts(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: &jwt::Token, entries: &[Arc<HttpEntry>]) {
+fn token_facts(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut DecoderState,
+    token: &jwt::Token,
+    entries: &[Arc<HttpEntry>],
+) {
     let p = pal();
     let hash = egui::util::hash(&token.parts);
     if state.seen.as_ref().map(|(old, _)| *old) != Some(hash) {
@@ -520,22 +651,38 @@ fn token_facts(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: &jwt::T
     let rest = header(ui, rect, "What it says", Tone::Plain, |_| {});
     scroll(ui, "token_facts", rest, |ui, space| {
         let y = table(ui, space, &facts);
-        let line = Rect::from_min_size(pos2(space.left() + 18.0, y + 12.0), vec2(space.width() - 28.0, 30.0));
+        let line = Rect::from_min_size(
+            pos2(space.left() + 18.0, y + 12.0),
+            vec2(space.width() - 28.0, 30.0),
+        );
         flow(ui, line, 9.0, |ui| {
             label(ui, "Signature", W::Semi, 13.0, status_text(0));
             if token.parts[2].is_empty() {
-                muted(ui, "is missing. A server that accepts this token does not check it.");
+                muted(
+                    ui,
+                    "is missing. A server that accepts this token does not check it.",
+                );
                 return;
             }
             let key = egui::util::hash((&token.parts, &state.secret));
-            match state.checked.as_ref().filter(|(checked, _)| *checked == key) {
+            match state
+                .checked
+                .as_ref()
+                .filter(|(checked, _)| *checked == key)
+            {
                 None => muted(ui, "not checked"),
                 Some((_, Ok(true))) => label(ui, "correct", W::Semi, 12.0, p.ok),
-                Some((_, Ok(false))) => label(ui, "does not match", W::Semi, 12.0, status_text(500)),
+                Some((_, Ok(false))) => {
+                    label(ui, "does not match", W::Semi, 12.0, status_text(500))
+                }
                 Some((_, Err(error))) => label(ui, error, W::Regular, 12.0, status_text(500)),
             };
             let is_shared = token.algorithm().starts_with("HS");
-            let hint = if is_shared { "Secret to check it with" } else { "Public key (PEM)" };
+            let hint = if is_shared {
+                "Secret to check it with"
+            } else {
+                "Public key (PEM)"
+            };
             let response = field(230.0)
                 .icon(icon::KEY)
                 .hint(hint)
@@ -556,11 +703,18 @@ fn token_facts(ui: &mut Ui, rect: Rect, state: &mut DecoderState, token: &jwt::T
 }
 
 fn with_line_breaks(pem: &str) -> String {
-    let mut parts = pem.split("-----").map(str::trim).filter(|part| !part.is_empty());
+    let mut parts = pem
+        .split("-----")
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
     match (parts.next(), parts.next(), parts.next()) {
         (Some(begin), Some(body), Some(end)) => {
             let body: String = body.split_whitespace().collect();
-            let lines: Vec<_> = body.as_bytes().chunks(64).map(String::from_utf8_lossy).collect();
+            let lines: Vec<_> = body
+                .as_bytes()
+                .chunks(64)
+                .map(String::from_utf8_lossy)
+                .collect();
             format!("-----{begin}-----\n{}\n-----{end}-----\n", lines.join("\n"))
         }
         _ => pem.to_string(),
@@ -592,13 +746,21 @@ fn describe_bytes(bytes: &[u8]) -> Vec<Fact> {
                 facts.push(fact("Keys", keys, ""));
             }
             serde_json::Value::Array(items) => {
-                facts.push(fact("Kind", "JSON list", plural(items.len(), "entry").replace("entrys", "entries")));
+                facts.push(fact(
+                    "Kind",
+                    "JSON list",
+                    plural(items.len(), "entry").replace("entrys", "entries"),
+                ));
             }
             serde_json::Value::Number(number) => {
                 facts.push(fact("Kind", "Number", ""));
                 let number = number.as_f64().unwrap_or(0.0);
                 // Times between 2001 and 2100, in seconds or milliseconds.
-                let seconds = if number > 1e12 { number / 1000.0 } else { number };
+                let seconds = if number > 1e12 {
+                    number / 1000.0
+                } else {
+                    number
+                };
                 if (1e9..4.1e9).contains(&seconds) {
                     if let Some(time) = local_time(seconds as i64) {
                         let note = distance(&time);
@@ -633,7 +795,9 @@ fn facts(ui: &mut Ui, rect: Rect, bytes: &[u8]) {
         return;
     }
     let facts = describe_bytes(bytes);
-    scroll(ui, "facts", rest, |ui, space| table(ui, space, &facts) + 12.0);
+    scroll(ui, "facts", rest, |ui, space| {
+        table(ui, space, &facts) + 12.0
+    });
 }
 
 #[cfg(test)]
@@ -642,7 +806,10 @@ mod tests {
 
     #[test]
     fn keys_get_their_line_breaks_back() {
-        let pem = format!("-----BEGIN PUBLIC KEY-----\n{}\nabc\n-----END PUBLIC KEY-----\n", "A".repeat(64));
+        let pem = format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\nabc\n-----END PUBLIC KEY-----\n",
+            "A".repeat(64)
+        );
         assert_eq!(with_line_breaks(&pem.replace('\n', "")), pem);
         assert_eq!(with_line_breaks("secret"), "secret");
     }
@@ -651,7 +818,10 @@ mod tests {
     fn results_are_explained() {
         let kind = |text: &[u8]| describe_bytes(text)[0].1.clone();
         assert_eq!(kind(b"{\"a\":1}"), "JSON object");
-        assert_eq!(kind(b"85e116c92d51a1a2c5947d4eeaa7afb8"), "Looks like MD5 or NTLM");
+        assert_eq!(
+            kind(b"85e116c92d51a1a2c5947d4eeaa7afb8"),
+            "Looks like MD5 or NTLM"
+        );
         assert_eq!(kind(b"a=1&b=2"), "Parameters");
         assert_eq!(kind(b"\x89PNG\xff"), "PNG image");
         assert_eq!(describe_bytes(b"1798371127")[1].0, "As a time");

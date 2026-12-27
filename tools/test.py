@@ -28,6 +28,10 @@ def run(*command, **env):
 
 
 def linter():
+    for package in ("Cargo.toml", "tools/raster/Cargo.toml"):
+        ok, text = run("cargo", "fmt", "--manifest-path", package, "--", "--check")
+        if not ok:
+            return False, f"run: cargo fmt --manifest-path {package}\n" + text[:1500]
     ok, text = run("cargo", "clippy", "--all-targets", "--", "-D", "warnings")
     return ok, "no warnings" if ok else text[-3000:]
 

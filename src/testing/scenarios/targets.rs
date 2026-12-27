@@ -6,7 +6,9 @@ use crate::ui::kit::icon;
 fn map() -> (Site, Site, Window) {
     let (first, second) = (Site::http(), Site::http());
     let mut window = Window::open();
-    window.visit(&["/", "/api/orders/1?sort=up", "/api/orders/2", "/status/500"].map(|p| first.url(p)));
+    window.visit(
+        &["/", "/api/orders/1?sort=up", "/api/orders/2", "/status/500"].map(|p| first.url(p)),
+    );
     window.visit(&[second.url("/json")]);
     window.go("Target map");
     window.wait_for("2 hosts, 4 endpoints, 0 tested");
@@ -18,7 +20,13 @@ fn map() -> (Site, Site, Window) {
 fn paths_are_collected_and_filtered() {
     let (first, second, mut window) = map();
     // Numbers in paths are one endpoint.
-    window.must_see(&["/api/orders/{id}", "/status/{id}", "/json", &first.url(""), &second.url("")]);
+    window.must_see(&[
+        "/api/orders/{id}",
+        "/status/{id}",
+        "/json",
+        &first.url(""),
+        &second.url(""),
+    ]);
     window.fill("Search hosts and paths", "orders");
     window.must_not_see(&["/json"]);
     window.click(icon::X);
@@ -47,7 +55,11 @@ fn endpoints_lead_to_requests_and_tools() {
     window.go("Target map");
     window.wait_for("4 endpoints, 1 tested");
     window.click("Not tested yet");
-    assert_eq!(window.find_all("/api/orders/{id}").len(), 1, "only the title of its details is left");
+    assert_eq!(
+        window.find_all("/api/orders/{id}").len(),
+        1,
+        "only the title of its details is left"
+    );
     window.click("Not tested yet");
     window.click("Intruder");
     window.must_see(&["Request template", "/api/orders/"]);

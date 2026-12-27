@@ -100,7 +100,13 @@ fn draw(ui: &mut Ui, toast: &Toast) {
         let text = ui.fonts(|f| f.layout(toast.text.clone(), font, p.t0, 400.0));
         let size = vec2(text.size().x + 41.0, text.size().y.max(18.0) + 10.0);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        glyph_fill(ui, pos2(rect.left() + 14.0, rect.top() + 14.0), glyph, 18.0, color);
+        glyph_fill(
+            ui,
+            pos2(rect.left() + 14.0, rect.top() + 14.0),
+            glyph,
+            18.0,
+            color,
+        );
         let place = Rect::from_min_size(rect.min + vec2(31.0, 0.0), size);
         let y = place.center().y - text.size().y / 2.0;
         ui.painter().galley(pos2(place.left(), y), text, p.t0);

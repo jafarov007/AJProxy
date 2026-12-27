@@ -46,35 +46,65 @@ pub fn hex_edit(ui: &mut Ui, rect: Rect, id: &str, bytes: &mut Vec<u8>, editable
     let text_x = hex_at(per_row) + digit;
     let area = Rect::from_min_max(pos2(rect.left(), rect.top() + 8.0), rect.max);
     // One more place at the end to add bytes.
-    let count = (bytes.len() + usize::from(editable)).div_ceil(per_row).max(1);
+    let count = (bytes.len() + usize::from(editable))
+        .div_ceil(per_row)
+        .max(1);
     let show = (cursor != before).then_some(cursor.at / per_row);
-    let offset = rows_to(ui, &format!("{id:?}"), area, ROW, count, show, |ui, row, line| {
-        let start = row * per_row;
-        let part = &bytes[start.min(bytes.len())..(start + per_row).min(bytes.len())];
-        let painter = ui.painter().clone();
-        let draw = |x: f32, text: String, color| {
-            let galley = painter.layout_no_wrap(text, mono.clone(), color);
-            painter.galley(pos2(x, line.center().y - galley.size().y / 2.0), galley, color);
-        };
-        if has_focus && cursor.at / per_row == row {
-            let i = cursor.at % per_row;
-            let mark = |x: f32, width: f32| Rect::from_min_size(pos2(x - 1.0, line.top() + 1.0), vec2(width + 2.0, ROW - 2.0));
-            let (own, other) = (mark(hex_at(i), digit * 2.0), mark(text_x + i as f32 * digit, digit));
-            let (own, other) = if cursor.in_text { (other, own) } else { (own, other) };
-            painter.rect_filled(other, Rounding::same(2.0), p.raise);
-            painter.rect_filled(own, Rounding::same(2.0), p.sel);
-            let line = egui::Stroke::new(1.0_f32, p.res);
-            painter.rect_stroke(own, Rounding::same(2.0), line);
-        }
-        draw(left, format!("{start:06x}"), p.t2);
-        for (i, byte) in part.iter().enumerate() {
-            let color = if *byte == 0 { p.t2 } else { p.t0 };
-            draw(hex_at(i), format!("{byte:02x}"), color);
-            let is_text = byte.is_ascii_graphic() || *byte == b' ';
-            let (letter, color) = if is_text { (*byte as char, p.t1) } else { ('.', p.t2) };
-            draw(text_x + i as f32 * digit, letter.to_string(), color);
-        }
-    });
+    let offset = rows_to(
+        ui,
+        &format!("{id:?}"),
+        area,
+        ROW,
+        count,
+        show,
+        |ui, row, line| {
+            let start = row * per_row;
+            let part = &bytes[start.min(bytes.len())..(start + per_row).min(bytes.len())];
+            let painter = ui.painter().clone();
+            let draw = |x: f32, text: String, color| {
+                let galley = painter.layout_no_wrap(text, mono.clone(), color);
+                painter.galley(
+                    pos2(x, line.center().y - galley.size().y / 2.0),
+                    galley,
+                    color,
+                );
+            };
+            if has_focus && cursor.at / per_row == row {
+                let i = cursor.at % per_row;
+                let mark = |x: f32, width: f32| {
+                    Rect::from_min_size(
+                        pos2(x - 1.0, line.top() + 1.0),
+                        vec2(width + 2.0, ROW - 2.0),
+                    )
+                };
+                let (own, other) = (
+                    mark(hex_at(i), digit * 2.0),
+                    mark(text_x + i as f32 * digit, digit),
+                );
+                let (own, other) = if cursor.in_text {
+                    (other, own)
+                } else {
+                    (own, other)
+                };
+                painter.rect_filled(other, Rounding::same(2.0), p.raise);
+                painter.rect_filled(own, Rounding::same(2.0), p.sel);
+                let line = egui::Stroke::new(1.0_f32, p.res);
+                painter.rect_stroke(own, Rounding::same(2.0), line);
+            }
+            draw(left, format!("{start:06x}"), p.t2);
+            for (i, byte) in part.iter().enumerate() {
+                let color = if *byte == 0 { p.t2 } else { p.t0 };
+                draw(hex_at(i), format!("{byte:02x}"), color);
+                let is_text = byte.is_ascii_graphic() || *byte == b' ';
+                let (letter, color) = if is_text {
+                    (*byte as char, p.t1)
+                } else {
+                    ('.', p.t2)
+                };
+                draw(text_x + i as f32 * digit, letter.to_string(), color);
+            }
+        },
+    );
     if focus.clicked() && editable {
         focus.request_focus();
         let clicked = |at: Pos2| {
@@ -82,7 +112,10 @@ pub fn hex_edit(ui: &mut Ui, rect: Rect, id: &str, bytes: &mut Vec<u8>, editable
             let in_text = at.x >= text_x - digit;
             let column = match in_text {
                 true => ((at.x - text_x) / digit).max(0.0) as usize,
-                false => (0..per_row).rev().find(|i| at.x >= hex_at(*i) - digit / 2.0).unwrap_or(0),
+                false => (0..per_row)
+                    .rev()
+                    .find(|i| at.x >= hex_at(*i) - digit / 2.0)
+                    .unwrap_or(0),
             };
             Cursor {
                 at: (row * per_row + column.min(per_row - 1)).min(bytes.len()),
@@ -95,7 +128,11 @@ pub fn hex_edit(ui: &mut Ui, rect: Rect, id: &str, bytes: &mut Vec<u8>, editable
         }
     }
     if bytes.is_empty() && !has_focus {
-        let hint = if editable { "No bytes. Click here and type." } else { "No bytes." };
+        let hint = if editable {
+            "No bytes. Click here and type."
+        } else {
+            "No bytes."
+        };
         let line = Rect::from_min_size(pos2(hex_x, area.top()), vec2(300.0, ROW));
         cell(ui, line, Align::Min, hint, font(W::Regular, 13.0), p.t2);
     }
@@ -123,7 +160,9 @@ fn keys(ui: &mut Ui, bytes: &mut Vec<u8>, cursor: &mut Cursor, per_row: usize) -
                 ui.output_mut(|o| o.copied_text = hex::encode(&bytes));
                 false
             }
-            Event::Key { key, pressed: true, .. } => press(bytes, cursor, key, per_row),
+            Event::Key {
+                key, pressed: true, ..
+            } => press(bytes, cursor, key, per_row),
             _ => false,
         };
     }
@@ -216,7 +255,10 @@ mod tests {
     #[test]
     fn digits_replace_and_append() {
         let mut bytes = vec![0x11, 0x22];
-        let mut cursor = Cursor { at: 1, ..Default::default() };
+        let mut cursor = Cursor {
+            at: 1,
+            ..Default::default()
+        };
         assert!(type_text(&mut bytes, &mut cursor, "f"));
         assert_eq!(bytes, [0x11, 0xf2]);
         type_text(&mut bytes, &mut cursor, "0aB");
@@ -234,7 +276,10 @@ mod tests {
     #[test]
     fn bytes_can_be_inserted_and_removed() {
         let mut bytes = b"abc".to_vec();
-        let mut cursor = Cursor { at: 1, ..Default::default() };
+        let mut cursor = Cursor {
+            at: 1,
+            ..Default::default()
+        };
         press(&mut bytes, &mut cursor, Key::Delete, 16);
         assert_eq!(bytes, b"ac");
         press(&mut bytes, &mut cursor, Key::Backspace, 16);

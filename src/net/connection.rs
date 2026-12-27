@@ -216,11 +216,7 @@ fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStrea
         .use_server_name_indication(!is_ip)
         .verify_hostname(false)
         .connect(host, Wire::new(stream))
-        .map_err(|error| {
-            io::Error::other(
-                format!("TLS handshake failed: {error}"),
-            )
-        })
+        .map_err(|error| io::Error::other(format!("TLS handshake failed: {error}")))
 }
 
 #[cfg(all(test, unix))]
@@ -242,7 +238,8 @@ mod tests {
         let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let mut far = listener.accept().unwrap().0;
         // With a time limit, the system does not go on by itself.
-        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
         let reader = std::thread::spawn(move || Wire::new(near).read(&mut [0; 4]));
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(5));

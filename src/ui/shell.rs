@@ -17,7 +17,12 @@ struct Item {
     label: &'static str,
 }
 
-const fn item(tab: Tab, icon: &'static str, icon_active: &'static str, label: &'static str) -> Item {
+const fn item(
+    tab: Tab,
+    icon: &'static str,
+    icon_active: &'static str,
+    label: &'static str,
+) -> Item {
     Item {
         tab,
         icon,
@@ -28,20 +33,65 @@ const fn item(tab: Tab, icon: &'static str, icon_active: &'static str, label: &'
 
 const PAGES: [Item; 9] = [
     item(Tab::Dashboard, icon::GAUGE, icon_fill::GAUGE, "Dashboard"),
-    item(Tab::Traffic, icon::LIST_BULLETS, icon_fill::LIST_BULLETS, "History"),
-    item(Tab::Intercept, icon::HAND_PALM, icon_fill::HAND_PALM, "Intercept"),
-    item(Tab::WebSockets, icon::PLUGS_CONNECTED, icon_fill::PLUGS_CONNECTED, "WebSockets"),
-    item(Tab::SiteMap, icon::TREE_STRUCTURE, icon_fill::TREE_STRUCTURE, "Target map"),
+    item(
+        Tab::Traffic,
+        icon::LIST_BULLETS,
+        icon_fill::LIST_BULLETS,
+        "History",
+    ),
+    item(
+        Tab::Intercept,
+        icon::HAND_PALM,
+        icon_fill::HAND_PALM,
+        "Intercept",
+    ),
+    item(
+        Tab::WebSockets,
+        icon::PLUGS_CONNECTED,
+        icon_fill::PLUGS_CONNECTED,
+        "WebSockets",
+    ),
+    item(
+        Tab::SiteMap,
+        icon::TREE_STRUCTURE,
+        icon_fill::TREE_STRUCTURE,
+        "Target map",
+    ),
     item(Tab::Repeater, icon::REPEAT, icon_fill::REPEAT, "Repeater"),
-    item(Tab::BruteForce, icon::CROSSHAIR, icon_fill::CROSSHAIR, "Intruder"),
-    item(Tab::Decoder, icon::BRACKETS_CURLY, icon_fill::BRACKETS_CURLY, "Decoder"),
-    item(Tab::Comparer, icon::GIT_DIFF, icon_fill::GIT_DIFF, "Comparer"),
+    item(
+        Tab::BruteForce,
+        icon::CROSSHAIR,
+        icon_fill::CROSSHAIR,
+        "Intruder",
+    ),
+    item(
+        Tab::Decoder,
+        icon::BRACKETS_CURLY,
+        icon_fill::BRACKETS_CURLY,
+        "Decoder",
+    ),
+    item(
+        Tab::Comparer,
+        icon::GIT_DIFF,
+        icon_fill::GIT_DIFF,
+        "Comparer",
+    ),
 ];
 /// The pages after this many are tools.
 const TOOLS: usize = 5;
 const BOTTOM: [Item; 2] = [
-    item(Tab::Modules, icon::PUZZLE_PIECE, icon_fill::PUZZLE_PIECE, "Extensions"),
-    item(Tab::Settings, icon::GEAR_SIX, icon_fill::GEAR_SIX, "Settings"),
+    item(
+        Tab::Modules,
+        icon::PUZZLE_PIECE,
+        icon_fill::PUZZLE_PIECE,
+        "Extensions",
+    ),
+    item(
+        Tab::Settings,
+        icon::GEAR_SIX,
+        icon_fill::GEAR_SIX,
+        "Settings",
+    ),
 ];
 
 pub const RAIL: f32 = 76.0;
@@ -72,19 +122,34 @@ pub fn logo(ui: &Ui, rect: Rect) {
     // Drawn anew for each size, as egui keeps only one image per name.
     let size = (rect.width() * ui.ctx().pixels_per_point()).round();
     let uri = format!("bytes://logo-{name}-{size}.svg");
-    let source = source.replacen("<svg ", &format!("<svg width=\"{size}\" height=\"{size}\" "), 1);
+    let source = source.replacen(
+        "<svg ",
+        &format!("<svg width=\"{size}\" height=\"{size}\" "),
+        1,
+    );
     egui::Image::from_bytes(uri, source.into_bytes())
         .fit_to_original_size(1.0)
         .paint_at(ui, rect);
 }
 
-pub fn rail(ui: &mut Ui, rect: Rect, active: &mut Tab, narrow: &mut bool, held: usize, held_frames: usize) {
+pub fn rail(
+    ui: &mut Ui,
+    rect: Rect,
+    active: &mut Tab,
+    narrow: &mut bool,
+    held: usize,
+    held_frames: usize,
+) {
     if pal().gap == 0.0 {
         vline(ui, rect.right() - 1.0, rect.y_range());
     }
     let background = ui.interact(rect, ui.id().with("rail"), Sense::click());
     background.context_menu(|ui| {
-        let text = if *narrow { "Show the names" } else { "Hide the names" };
+        let text = if *narrow {
+            "Show the names"
+        } else {
+            "Hide the names"
+        };
         if item_icon(ui, icon::SIDEBAR_SIMPLE, text, "Ctrl+B") {
             *narrow = !*narrow;
         }
@@ -138,7 +203,14 @@ pub fn rail(ui: &mut Ui, rect: Rect, active: &mut Tab, narrow: &mut bool, held: 
     }
 }
 
-fn nav(ui: &mut Ui, rect: Rect, item: &Item, is_active: bool, narrow: bool, count: usize) -> egui::Response {
+fn nav(
+    ui: &mut Ui,
+    rect: Rect,
+    item: &Item,
+    is_active: bool,
+    narrow: bool,
+    count: usize,
+) -> egui::Response {
     let p = pal();
     let response = ui
         .interact(rect, ui.id().with(item.label), Sense::click())
@@ -165,7 +237,11 @@ fn nav(ui: &mut Ui, rect: Rect, item: &Item, is_active: bool, narrow: bool, coun
     };
     let at = pos2(
         rect.center().x,
-        if narrow { rect.center().y } else { rect.top() + 15.0 },
+        if narrow {
+            rect.center().y
+        } else {
+            rect.top() + 15.0
+        },
     );
     if is_active {
         glyph_fill(ui, at, item.icon_active, 19.0, color);
@@ -179,7 +255,11 @@ fn nav(ui: &mut Ui, rect: Rect, item: &Item, is_active: bool, narrow: bool, coun
         ui.painter().galley(at, text, color);
     }
     if count > 0 {
-        let text = if count > 99 { "99+".into() } else { count.to_string() };
+        let text = if count > 99 {
+            "99+".into()
+        } else {
+            count.to_string()
+        };
         let text = layout(ui, text, font(W::Bold, 10.5), p.on);
         let width = (text.size().x + 8.0).max(17.0);
         let badge = Rect::from_min_size(
@@ -215,9 +295,19 @@ pub fn top_bar(
     }
     let left = rect.left() + if p.is_light { 4.0 } else { 18.0 };
     let place = Rect::from_min_max(pos2(left, rect.top()), rect.max);
-    cell(ui, place, Align::Min, title(tab), font(W::Title, 18.0), p.t0);
+    cell(
+        ui,
+        place,
+        Align::Min,
+        title(tab),
+        font(W::Title, 18.0),
+        p.t0,
+    );
 
-    let controls = Rect::from_min_max(pos2(left + 170.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+    let controls = Rect::from_min_max(
+        pos2(left + 170.0, rect.top()),
+        pos2(rect.right() - 12.0, rect.bottom()),
+    );
     flow_right(ui, controls, 10.0, |ui| {
         let port = settings.main_listener().map_or(8080, |l| l.bind_port);
         let open = ui
@@ -255,18 +345,31 @@ fn intercept_chip(ui: &mut Ui, intercept: &mut InterceptState, held: usize) {
     let text = match (intercept.enabled, held) {
         (false, _) => layout(ui, "Intercept off", font(W::Regular, 13.0), p.t1),
         (true, 0) => layout(ui, "Intercept on", font(W::Semi, 13.0), p.req),
-        (true, n) => layout(ui, format!("Intercept on, {n} held"), font(W::Semi, 13.0), p.req),
+        (true, n) => layout(
+            ui,
+            format!("Intercept on, {n} held"),
+            font(W::Semi, 13.0),
+            p.req,
+        ),
     };
     let (rect, response) = chip(ui, 40.0 + text.size().x, true);
     let y = rect.center().y;
     let color = p.t1;
-    ui.painter()
-        .galley(pos2(rect.left() + 40.0, y - text.size().y / 2.0), text, color);
+    ui.painter().galley(
+        pos2(rect.left() + 40.0, y - text.size().y / 2.0),
+        text,
+        color,
+    );
     let mut on = intercept.enabled;
-    place(ui, Rect::from_min_size(pos2(rect.left(), y - 12.0), vec2(34.0, 24.0)), "toggle", |ui| {
-        ui.set_enabled(true);
-        toggle(ui, &mut on, true)
-    });
+    place(
+        ui,
+        Rect::from_min_size(pos2(rect.left(), y - 12.0), vec2(34.0, 24.0)),
+        "toggle",
+        |ui| {
+            ui.set_enabled(true);
+            toggle(ui, &mut on, true)
+        },
+    );
     if response.clicked() {
         on = !on;
     }
@@ -343,8 +446,11 @@ fn listener_chip(ui: &mut Ui, settings: &AppSettings) -> egui::Response {
     let y = rect.center().y;
     ui.painter()
         .circle_filled(pos2(rect.left() + 4.0, y), 4.0, color);
-    ui.painter()
-        .galley(pos2(rect.left() + 16.0, y - text.size().y / 2.0), text, p.t0);
+    ui.painter().galley(
+        pos2(rect.left() + 16.0, y - text.size().y / 2.0),
+        text,
+        p.t0,
+    );
     response.on_hover_text(hint)
 }
 

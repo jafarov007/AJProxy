@@ -58,15 +58,42 @@ pub fn render(
         return None;
     }
     let mut action = None;
-    let [left, right] = draggable(ui, "target_map", rect, false, if rect.width() < 1150.0 { -290.0 } else { -322.0 }, 280.0);
+    let [left, right] = draggable(
+        ui,
+        "target_map",
+        rect,
+        false,
+        if rect.width() < 1150.0 {
+            -290.0
+        } else {
+            -322.0
+        },
+        280.0,
+    );
     pane(ui, left, "map", |ui| {
         let bar = Rect::from_min_size(left.min, vec2(left.width(), 46.0));
         let tests = targets::tests();
         toolbar(ui, bar, map, &targets, &tests);
         let head = Rect::from_min_size(pos2(left.left(), bar.bottom()), vec2(left.width(), 27.0));
-        let table = Table::new(head.x_range(), if left.width() < 900.0 { &NARROW } else { &COLUMNS });
+        let table = Table::new(
+            head.x_range(),
+            if left.width() < 900.0 {
+                &NARROW
+            } else {
+                &COLUMNS
+            },
+        );
         let titles = [
-            "Host and path", ">Requests", "", "", "", "", "", ">Inputs", ">Tests sent", ">Last seen",
+            "Host and path",
+            ">Requests",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ">Inputs",
+            ">Tests sent",
+            ">Last seen",
         ];
         table.head(ui, head, &titles);
         for (i, method) in METHODS.iter().enumerate() {
@@ -113,7 +140,10 @@ fn toolbar(ui: &mut Ui, rect: Rect, map: &mut TargetMap, targets: &Targets, test
         }
         left_end = ui.min_rect().right();
     });
-    let space = Rect::from_min_max(pos2(left_end, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
+    let space = Rect::from_min_max(
+        pos2(left_end, rect.top()),
+        pos2(rect.right() - 10.0, rect.bottom()),
+    );
     flow_right(ui, space, 7.0, |ui| {
         if ui.add(btn("Collapse all")).clicked() {
             map.collapsed = targets.hosts.iter().map(|h| h.origin.clone()).collect();
@@ -201,7 +231,8 @@ fn list(
                 if response.clicked() {
                     selected = Some((host.origin.clone(), endpoint.path.clone()));
                 }
-                action = endpoint_row(ui, table, line, host, endpoint, is_on, sent).or(action.take());
+                action =
+                    endpoint_row(ui, table, line, host, endpoint, is_on, sent).or(action.take());
             }
         }
         y + 8.0
@@ -218,10 +249,21 @@ fn list(
 }
 
 /// Returns whether the row was clicked.
-fn host_row(ui: &mut Ui, table: &Table, rect: Rect, host: &Host, is_open: bool, out_of_scope: &mut BTreeSet<String>) -> bool {
+fn host_row(
+    ui: &mut Ui,
+    table: &Table,
+    rect: Rect,
+    host: &Host,
+    is_open: bool,
+    out_of_scope: &mut BTreeSet<String>,
+) -> bool {
     let p = pal();
     let response = row(ui, &host.origin, rect, false);
-    let caret = if is_open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    let caret = if is_open {
+        icon::CARET_DOWN
+    } else {
+        icon::CARET_RIGHT
+    };
     let left = rect.left();
     glyph(ui, pos2(left + 24.5, rect.center().y), caret, 13.0, p.t1);
     let mut in_scope = !out_of_scope.contains(&host.origin);
@@ -237,25 +279,68 @@ fn host_row(ui: &mut Ui, table: &Table, rect: Rect, host: &Host, is_open: bool, 
     let color = if in_scope { p.t0 } else { p.t2 };
     let mut place = table.cell(rect, 0);
     place.min.x = left + 62.0;
-    let name = cell(ui, place, Align::Min, &host.name, font(W::Semi, 13.0), color);
+    let name = cell(
+        ui,
+        place,
+        Align::Min,
+        &host.name,
+        font(W::Semi, 13.0),
+        color,
+    );
     if !in_scope {
         place.min.x = name.right() + 8.0;
-        cell(ui, place, Align::Min, "out of scope", font(W::Regular, 12.0), p.t2);
+        cell(
+            ui,
+            place,
+            Align::Min,
+            "out of scope",
+            font(W::Regular, 12.0),
+            p.t2,
+        );
     }
     let count = thousands(host.requests);
-    cell(ui, table.cell(rect, 1), Align::Max, &count, font(W::Regular, 13.0), color);
+    cell(
+        ui,
+        table.cell(rect, 1),
+        Align::Max,
+        &count,
+        font(W::Regular, 13.0),
+        color,
+    );
     response.clicked()
 }
 
-fn endpoint_row(ui: &mut Ui, table: &Table, rect: Rect, host: &Host, endpoint: &Endpoint, is_on: bool, sent: usize) -> Option<Action> {
+fn endpoint_row(
+    ui: &mut Ui,
+    table: &Table,
+    rect: Rect,
+    host: &Host,
+    endpoint: &Endpoint,
+    is_on: bool,
+    sent: usize,
+) -> Option<Action> {
     let p = pal();
     let mut action = None;
     let text = if is_on { p.t0 } else { p.t1 };
     let mut place = table.cell(rect, 0);
     place.min.x = rect.left() + 62.0;
-    cell(ui, place, Align::Min, &endpoint.path, font(W::Mono, 12.5), p.t0);
+    cell(
+        ui,
+        place,
+        Align::Min,
+        &endpoint.path,
+        font(W::Mono, 12.5),
+        p.t0,
+    );
     let right = |ui: &Ui, column: usize, value: &str, size: f32, color| {
-        cell(ui, table.cell(rect, column), Align::Max, value, font(W::Regular, size), color)
+        cell(
+            ui,
+            table.cell(rect, column),
+            Align::Max,
+            value,
+            font(W::Regular, size),
+            color,
+        )
     };
     right(ui, 1, &thousands(endpoint.requests), 13.0, text);
     for (i, method) in METHODS.iter().enumerate() {
@@ -276,7 +361,13 @@ fn endpoint_row(ui: &mut Ui, table: &Table, rect: Rect, host: &Host, endpoint: &
 }
 
 /// The answers to one method, or an empty place to try it.
-fn method_cell(ui: &mut Ui, space: Rect, host: &Host, endpoint: &Endpoint, method: &str) -> Option<Action> {
+fn method_cell(
+    ui: &mut Ui,
+    space: Rect,
+    host: &Host,
+    endpoint: &Endpoint,
+    method: &str,
+) -> Option<Action> {
     let p = pal();
     let id = ui.id().with((&host.origin, &endpoint.path, method));
     let codes = endpoint.answers.get(method);
@@ -287,11 +378,19 @@ fn method_cell(ui: &mut Ui, space: Rect, host: &Host, endpoint: &Endpoint, metho
     most.sort();
     let texts: Vec<_> = most
         .iter()
-        .map(|(code, _)| layout(ui, status_label(**code), font(W::MonoBold, 12.0), status_text(**code)))
+        .map(|(code, _)| {
+            layout(
+                ui,
+                status_label(**code),
+                font(W::MonoBold, 12.0),
+                status_text(**code),
+            )
+        })
         .collect();
     let gap = 7.2;
     let width = texts.iter().map(|t| t.size().x + gap).sum::<f32>() - gap + 14.0;
-    let place = Rect::from_center_size(space.center(), vec2(width.clamp(46.0, space.width()), 21.0));
+    let place =
+        Rect::from_center_size(space.center(), vec2(width.clamp(46.0, space.width()), 21.0));
     let response = ui
         .interact(place, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -301,7 +400,8 @@ fn method_cell(ui: &mut Ui, space: Rect, host: &Host, endpoint: &Endpoint, metho
         let is_hovered = response.hovered() || response.has_focus();
         if is_hovered {
             let around = place.expand(1.0);
-            ui.painter().rect(around, rounding, p.panel, Stroke::new(2.0_f32, p.t0));
+            ui.painter()
+                .rect(around, rounding, p.panel, Stroke::new(2.0_f32, p.t0));
             glyph(ui, place.center(), icon::PLUS, 12.0, p.t0);
             let text = format!("Nobody has sent *{method}* here. Click to try it in Repeater.");
             tip(ui, below, Align2::CENTER_TOP, &[&text]);
@@ -314,7 +414,11 @@ fn method_cell(ui: &mut Ui, space: Rect, host: &Host, endpoint: &Endpoint, metho
             .filter(|_| response.clicked())
             .map(|id| Action::Try(id, method.to_string()));
     }
-    let fill = if response.hovered() { mix(p.raise, p.t0, 0.08) } else { p.raise };
+    let fill = if response.hovered() {
+        mix(p.raise, p.t0, 0.08)
+    } else {
+        p.raise
+    };
     ui.painter().rect_filled(place, rounding, fill);
     let mut x = place.center().x - (width - 14.0) / 2.0;
     for text in texts {
@@ -347,15 +451,39 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
     let p = pal();
     let mut action = None;
     let left = rect.left() + 18.0;
-    let line = |y: f32, height: f32| Rect::from_min_max(pos2(left, y), pos2(rect.right() - 10.0, y + height));
-    cell(ui, line(rect.top() + 15.0, 19.0), Align::Min, &endpoint.path, font(W::MonoBold, 14.0), p.t0);
-    let text = format!("{}, median {}", host.name, short_duration(endpoint.median_ms));
-    cell(ui, line(rect.top() + 34.0, 16.0), Align::Min, &text, font(W::Regular, 12.0), p.t2);
+    let line = |y: f32, height: f32| {
+        Rect::from_min_max(pos2(left, y), pos2(rect.right() - 10.0, y + height))
+    };
+    cell(
+        ui,
+        line(rect.top() + 15.0, 19.0),
+        Align::Min,
+        &endpoint.path,
+        font(W::MonoBold, 14.0),
+        p.t0,
+    );
+    let text = format!(
+        "{}, median {}",
+        host.name,
+        short_duration(endpoint.median_ms)
+    );
+    cell(
+        ui,
+        line(rect.top() + 34.0, 16.0),
+        Align::Min,
+        &text,
+        font(W::Regular, 12.0),
+        p.t2,
+    );
     let gap = if rect.width() < 315.0 { 5.0 } else { 9.0 };
     flow(ui, line(rect.top() + 62.0, 25.0), gap, |ui| {
         let text = plural(endpoint.requests, "request");
         let is_narrow = rect.width() < 315.0;
-        let show = if is_narrow { btn(text) } else { btn(text).icon(icon::LIST_BULLETS) };
+        let show = if is_narrow {
+            btn(text)
+        } else {
+            btn(text).icon(icon::LIST_BULLETS)
+        };
         if ui.add(show.small()).clicked() {
             let name = format!("{}{}", host.name, endpoint.path);
             action = Some(Action::Requests(name, endpoint.entries.clone()));
@@ -381,7 +509,14 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
         });
         y += 40.0;
         if endpoint.inputs.is_empty() {
-            cell(ui, line(y, 20.0), Align::Min, "None", font(W::Regular, 13.0), p.t2);
+            cell(
+                ui,
+                line(y, 20.0),
+                Align::Min,
+                "None",
+                font(W::Regular, 13.0),
+                p.t2,
+            );
             y += 30.0;
         }
         for (i, input) in endpoint.inputs.iter().enumerate() {
@@ -399,10 +534,31 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
             );
             let end = count.left() - 11.0;
             let half = |from: f32, y: f32| Rect::from_min_max(pos2(from, y), pos2(end, y + 17.0));
-            let name = cell(ui, half(left, y + 7.0), Align::Min, &input.name, font(W::Mono, 12.5), p.t0);
+            let name = cell(
+                ui,
+                half(left, y + 7.0),
+                Align::Min,
+                &input.name,
+                font(W::Mono, 12.5),
+                p.t0,
+            );
             let place = half(name.right() + 3.5, y + 7.0);
-            cell(ui, place, Align::Min, input.place, font(W::Regular, 12.0), p.t2);
-            cell(ui, half(left, y + 24.0), Align::Min, &samples(&input.samples), font(W::Mono, 12.0), p.t2);
+            cell(
+                ui,
+                place,
+                Align::Min,
+                input.place,
+                font(W::Regular, 12.0),
+                p.t2,
+            );
+            cell(
+                ui,
+                half(left, y + 24.0),
+                Align::Min,
+                &samples(&input.samples),
+                font(W::Mono, 12.0),
+                p.t2,
+            );
             y += 48.5;
         }
         hline(ui, space.x_range(), y);
@@ -418,10 +574,18 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
             let line = Rect::from_min_max(pos2(left, y), pos2(space.right() - 18.0, y + 29.0));
             method(ui, line, name);
             status(ui, line.translate(vec2(67.0, 0.0)), code);
-            cell(ui, line, Align::Max, &thousands(count), font(W::Regular, 13.0), p.t0);
+            cell(
+                ui,
+                line,
+                Align::Max,
+                &thousands(count),
+                font(W::Regular, 13.0),
+                p.t0,
+            );
             let room = line.width() - 99.0 - 31.0;
             let width = (count as f32 / most * room).max(3.0);
-            let bar = Rect::from_min_size(pos2(left + 99.0, line.center().y - 4.0), vec2(width, 8.0));
+            let bar =
+                Rect::from_min_size(pos2(left + 99.0, line.center().y - 4.0), vec2(width, 8.0));
             block(ui, bar, p.chart[status_class(code)]);
             y += 29.0;
         }

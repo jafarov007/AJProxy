@@ -108,7 +108,8 @@ fn block(old: &[&str], new: &[&str], first: usize, is_head: bool, changes: &mut 
     for (i, line) in new.iter().enumerate() {
         let name = split(line, is_head, first + i).0;
         let same = |other: &Option<&str>| {
-            other.is_some_and(|other| !name.is_empty() && split(other, is_head, first + i).0 == name)
+            other
+                .is_some_and(|other| !name.is_empty() && split(other, is_head, first + i).0 == name)
         };
         found[i] = left.iter().position(same).and_then(|at| left[at].take());
     }
@@ -177,8 +178,11 @@ fn first_line(old: &str, new: &str, changes: &mut Vec<Change>) {
     };
     let ((old_path, old_query), (new_path, new_query)) = (cut(&old[1]), cut(&new[1]));
     if old_path != new_path {
-        let (a, b): (Vec<_>, Vec<_>) = (old_path.split('/').collect(), new_path.split('/').collect());
-        let differing: Vec<_> = (0..a.len().min(b.len())).filter(|i| a[*i] != b[*i]).collect();
+        let (a, b): (Vec<_>, Vec<_>) =
+            (old_path.split('/').collect(), new_path.split('/').collect());
+        let differing: Vec<_> = (0..a.len().min(b.len()))
+            .filter(|i| a[*i] != b[*i])
+            .collect();
         match (a.len() == b.len(), differing.as_slice()) {
             (true, [at]) => {
                 // `orders/1042` is known as the order in the path.
@@ -277,8 +281,14 @@ mod tests {
     #[test]
     fn headers_can_come_and_go() {
         let edited = REQUEST.replace("Cookie: x=1\r\n", "");
-        assert_eq!(found(REQUEST, &edited), [change(3, "Cookie header", "x=1", "")]);
-        assert_eq!(found(&edited, REQUEST), [change(3, "Cookie header", "", "x=1")]);
+        assert_eq!(
+            found(REQUEST, &edited),
+            [change(3, "Cookie header", "x=1", "")]
+        );
+        assert_eq!(
+            found(&edited, REQUEST),
+            [change(3, "Cookie header", "", "x=1")]
+        );
     }
 
     #[test]
@@ -286,13 +296,19 @@ mod tests {
         let head = "POST / HTTP/2\r\nHost: a\r\n\r\n";
         let text = |body: &str| format!("{head}{body}");
         assert_eq!(
-            found(&text("{\"a\":1,\"b\":[1,2]}"), &text("{\"a\":2,\"b\":[1,2]}")),
+            found(
+                &text("{\"a\":1,\"b\":[1,2]}"),
+                &text("{\"a\":2,\"b\":[1,2]}")
+            ),
             [change(4, "a", "1", "2")]
         );
         assert_eq!(
             found(&text("a=1&b=2"), &text("a=1&b=3&c=4")),
             [change(4, "b", "2", "3"), change(4, "c", "", "4")]
         );
-        assert_eq!(found(&text("some text"), &text("other text")), [change(4, "", "some text", "other text")]);
+        assert_eq!(
+            found(&text("some text"), &text("other text")),
+            [change(4, "", "some text", "other text")]
+        );
     }
 }

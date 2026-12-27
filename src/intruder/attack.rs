@@ -233,7 +233,11 @@ fn work(
             .map_err(|e| e.to_string());
         let outcome = Outcome {
             index,
-            payloads: plan.payloads_of(index).into_iter().map(|p| p.map(String::from)).collect(),
+            payloads: plan
+                .payloads_of(index)
+                .into_iter()
+                .map(|p| p.map(String::from))
+                .collect(),
             request: Draft::new(&request.head, &request.body),
             result,
             duration: started.elapsed(),

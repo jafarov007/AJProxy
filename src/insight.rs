@@ -151,7 +151,11 @@ fn look(entries: &[Arc<HttpEntry>], findings: &[Finding]) -> Vec<Look> {
         let every_time = entries
             .iter()
             .all(|e| !answered.contains(&(host, template(&e.path))));
-        let verb = if paths.contains(" and ") { "fail" } else { "fails" };
+        let verb = if paths.contains(" and ") {
+            "fail"
+        } else {
+            "fails"
+        };
         found.push(Look {
             class: 3,
             title: format!("{} on {host}", count(entries.len(), "server error")),
@@ -242,7 +246,9 @@ pub fn is_id(part: &str) -> bool {
     (is_hex && plain.len() >= 12)
         || (plain.len() >= 20
             && digits >= 3
-            && plain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            && plain
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 /// Requests in each of the last seconds before `now`.
@@ -285,7 +291,10 @@ mod tests {
 
     #[test]
     fn ids_in_paths_are_found() {
-        assert_eq!(template("/api/orders/1042/refund?x=1"), "/api/orders/{id}/refund");
+        assert_eq!(
+            template("/api/orders/1042/refund?x=1"),
+            "/api/orders/{id}/refund"
+        );
         assert_eq!(
             template("/u/3f2b8c1e-9a77-4d0e-b1a2-0c9d8e7f6a5b"),
             "/u/{id}"
@@ -317,7 +326,11 @@ mod tests {
 
     #[test]
     fn seconds_without_requests_are_empty() {
-        let entries = [entry(1, "/", 200, 1), entry(2, "/", 200, 3), entry(3, "/", 200, 3)];
+        let entries = [
+            entry(1, "/", 200, 1),
+            entry(2, "/", 200, 3),
+            entry(3, "/", 200, 3),
+        ];
         let now = millis("2026-12-27 10:00:04.500").unwrap();
         assert_eq!(per_second(&entries, now, 4), [1, 0, 2, 0]);
     }

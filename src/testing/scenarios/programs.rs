@@ -18,7 +18,10 @@ impl Programs {
         let folder = home::home_dir().unwrap().join("bin");
         std::fs::create_dir_all(&folder).unwrap();
         for name in real {
-            let output = Command::new("sh").args(["-c", &format!("command -v {name}")]).output().unwrap();
+            let output = Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .output()
+                .unwrap();
             let path = String::from_utf8(output.stdout).unwrap();
             assert!(!path.is_empty(), "{name} has to be installed for this test");
             std::os::unix::fs::symlink(path.trim(), folder.join(name)).unwrap();
@@ -31,7 +34,10 @@ impl Programs {
     fn pretend(&self, name: &str, script: &str) {
         let path = self.0.join(name);
         let log = self.0.join(format!("{name}.log"));
-        let text = format!("#!/bin/sh\nPATH=/usr/bin:/bin\nprintf '%s\\n' \"$@\" >> '{}'\n{script}\n", log.display());
+        let text = format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nprintf '%s\\n' \"$@\" >> '{}'\n{script}\n",
+            log.display()
+        );
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -76,10 +82,19 @@ fn firefox_is_next_when_chrome_does_not_start() {
     assert!(programs.calls("firefox").contains("--profile"));
     let profile = crate::storage::dir().join(format!("firefox_profile_{}", window.port()));
     let settings = std::fs::read_to_string(profile.join("user.js")).unwrap();
-    assert!(settings.contains(&format!("user_pref(\"network.proxy.http_port\", {});", window.port())), "{settings}");
+    assert!(
+        settings.contains(&format!(
+            "user_pref(\"network.proxy.http_port\", {});",
+            window.port()
+        )),
+        "{settings}"
+    );
     // The real program confirms that the profile trusts the certificate.
     let store = format!("sql:{}", profile.display());
-    let output = Command::new("certutil").args(["-L", "-d", &store]).output().unwrap();
+    let output = Command::new("certutil")
+        .args(["-L", "-d", &store])
+        .output()
+        .unwrap();
     let list = String::from_utf8_lossy(&output.stdout).to_string();
     assert!(list.contains("AJProxy") && list.contains("C,,"), "{list}");
 }
@@ -99,11 +114,18 @@ fn a_computer_without_any_browser_is_explained() {
 /// Browser profiles as Chrome and Firefox create them.
 fn make_profiles() {
     let home = home::home_dir().unwrap();
-    for dir in [".pki/nssdb", ".mozilla/firefox/one.default", ".mozilla/firefox/two.test"] {
+    for dir in [
+        ".pki/nssdb",
+        ".mozilla/firefox/one.default",
+        ".mozilla/firefox/two.test",
+    ] {
         let dir = home.join(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = format!("sql:{}", dir.display());
-        let done = Command::new("certutil").args(["-N", "--empty-password", "-d", &store]).status().unwrap();
+        let done = Command::new("certutil")
+            .args(["-N", "--empty-password", "-d", &store])
+            .status()
+            .unwrap();
         assert!(done.success());
     }
 }
@@ -131,7 +153,9 @@ fn browsers_trust_the_certificate_on_request() {
     // A new certificate is not trusted by anybody.
     window.click("Create new");
     window.click("Replace certificate");
-    window.wait("the new state", |w| w.find_all("Trusted").is_empty() && w.find_all("Trust").len() == 3);
+    window.wait("the new state", |w| {
+        w.find_all("Trusted").is_empty() && w.find_all("Trust").len() == 3
+    });
     window.click_near("Trust", "Firefox");
     window.wait("the new state", |w| w.find_all("Trusted").len() == 1);
     window.click("Remove trust");
@@ -153,7 +177,10 @@ fn the_system_is_asked_with_plain_arguments() {
     let lines: Vec<_> = calls.lines().collect();
     assert_eq!(&lines[..2], ["sh", "-c"]);
     assert!(lines[4].ends_with("/ajproxy_ca.crt"), "{calls}");
-    assert_eq!(lines[5], crate::proxy::cert::get_cert_path().to_string_lossy());
+    assert_eq!(
+        lines[5],
+        crate::proxy::cert::get_cert_path().to_string_lossy()
+    );
     window.click("Remove trust");
     window.wait_for("No longer trusted by the system");
 }
@@ -176,5 +203,9 @@ fn stores_are_not_asked_all_the_time() {
         window.settle();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(programs.calls("certutil").len(), before, "one answer is enough for a while");
+    assert_eq!(
+        programs.calls("certutil").len(),
+        before,
+        "one answer is enough for a while"
+    );
 }

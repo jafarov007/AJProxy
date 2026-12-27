@@ -34,7 +34,12 @@ pub fn is_noise(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: 
 }
 
 /// Which of the three filters hides a message.
-pub fn noise_kind(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: &str) -> Option<usize> {
+pub fn noise_kind(
+    flags: &NoiseFilterFlags,
+    host: &str,
+    path: &str,
+    content_type: &str,
+) -> Option<usize> {
     const CODE: [&str; 9] = [
         "js", "mjs", "cjs", "css", "woff", "woff2", "ttf", "otf", "eot",
     ];
@@ -81,11 +86,19 @@ pub fn noise_kind(flags: &NoiseFilterFlags, host: &str, path: &str, content_type
 static USES: Mutex<BTreeMap<[String; 3], u64>> = Mutex::new(BTreeMap::new());
 
 fn key_of_rule(rule: &InterceptRule) -> [String; 3] {
-    [rule.match_type.clone(), rule.pattern.clone(), rule.action.clone()]
+    [
+        rule.match_type.clone(),
+        rule.pattern.clone(),
+        rule.action.clone(),
+    ]
 }
 
 fn key_of_header(rule: &HeaderInjectionRule) -> [String; 3] {
-    [format!("+{}", rule.scope), rule.header_name.clone(), rule.header_value.clone()]
+    [
+        format!("+{}", rule.scope),
+        rule.header_name.clone(),
+        rule.header_value.clone(),
+    ]
 }
 
 fn count_use(key: [String; 3]) {
@@ -95,7 +108,8 @@ fn count_use(key: [String; 3]) {
 }
 
 fn uses(key: &[String; 3]) -> u64 {
-    USES.lock().map_or(0, |uses| uses.get(key).copied().unwrap_or(0))
+    USES.lock()
+        .map_or(0, |uses| uses.get(key).copied().unwrap_or(0))
 }
 
 pub fn uses_of_rule(rule: &InterceptRule) -> u64 {

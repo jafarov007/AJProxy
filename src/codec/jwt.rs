@@ -223,7 +223,10 @@ mod tests {
         let sha256 = MessageDigest::sha256();
         let rsa = PKey::from_rsa(rsa::Rsa::generate(2048).unwrap()).unwrap();
         let token = signed("RS256", &|text| {
-            Signer::new(sha256, &rsa).unwrap().sign_oneshot_to_vec(text).unwrap()
+            Signer::new(sha256, &rsa)
+                .unwrap()
+                .sign_oneshot_to_vec(text)
+                .unwrap()
         });
         assert_eq!(token.check(&pem(&rsa)), Ok(true));
 

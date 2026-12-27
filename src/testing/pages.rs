@@ -57,14 +57,19 @@ impl std::ops::DerefMut for Camera {
 impl Camera {
     fn new(app: AJProxyApp, looks: Option<PathBuf>) -> Self {
         let number = |name: &str, usual: f32| {
-            std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(usual)
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(usual)
         };
         let mut window = Window::for_pictures(app);
         window.scale = number("SCALE", 1.0);
         window.size = vec2(number("WIDTH", 1440.0), number("HEIGHT", 900.0));
         Self {
             window,
-            folder: std::env::var("SHOTS").unwrap_or_else(|_| "target/shots".into()).into(),
+            folder: std::env::var("SHOTS")
+                .unwrap_or_else(|_| "target/shots".into())
+                .into(),
             looks,
             differences: vec![],
         }
@@ -106,10 +111,13 @@ impl Camera {
             }
         };
         let look = looks.file_name().unwrap().to_string_lossy();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scenarios").join(format!("{look}-{file}"));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/scenarios")
+            .join(format!("{look}-{file}"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         picture.save(&path);
-        self.differences.push(format!("{look}/{file} {problem}, see {}", path.display()));
+        self.differences
+            .push(format!("{look}/{file} {problem}, see {}", path.display()));
     }
 }
 
@@ -122,7 +130,9 @@ fn shots() {
 /// Fails if a page no longer looks as it was approved.
 pub fn compare(is_dark: bool) {
     let look = if is_dark { "dark" } else { "light" };
-    let looks = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testing/looks").join(look);
+    let looks = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/testing/looks")
+        .join(look);
     let differences = draw(is_dark, Some(looks));
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
@@ -133,7 +143,11 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     };
     DRAWS_PAGES.store(true, Ordering::Relaxed);
     *PRETENDED_NOW.lock().unwrap() = millis("2026-12-27 14:32:08.900");
-    let store = |kind, profiles, trusted| Store { kind, profiles, trusted };
+    let store = |kind, profiles, trusted| Store {
+        kind,
+        profiles,
+        trusted,
+    };
     cert_installer::pretend(vec![
         store(Kind::System, 1, 1),
         store(Kind::Chrome, 1, 1),
@@ -142,7 +156,11 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     let nowhere = std::env::temp_dir().join("ajproxy-shots-without-files.json");
     let file = || JsonFile::open::<AppSettings>(nowhere.clone()).0;
     let settings = AppSettings {
-        appearance: if is_dark { Appearance::Dark } else { Appearance::Light },
+        appearance: if is_dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        },
         ..sample::settings()
     };
     let app = AJProxyApp::with(settings, sample::workspace(), file(), file());
@@ -151,7 +169,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     if is_wanted("00-start") {
         camera.shoot("00-start", None);
     }
-    sample::traffic().into_iter().for_each(store::push_captured_entry);
+    sample::traffic()
+        .into_iter()
+        .for_each(store::push_captured_entry);
     sample::findings();
     if is_wanted("01-dashboard") {
         camera.shoot("01-dashboard", Some(pos2(1359.0, 150.0)));
@@ -244,8 +264,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     if is_wanted("12-extensions") {
         camera.app.extensions = ExtensionsState::with(sample::installed());
         camera.app.extensions.select(Some("secrets".into()));
-        camera.app.settings.enabled_extensions =
-            ["no-cache", "secrets", "security-headers"].map(String::from).into();
+        camera.app.settings.enabled_extensions = ["no-cache", "secrets", "security-headers"]
+            .map(String::from)
+            .into();
         camera.shoot("12-extensions", None);
         crate::extensions::output().findings.clear();
     }
@@ -274,7 +295,10 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.ws_sub_tab = WsSubTab::Intercept;
         camera.app.ws_intercept_state.enabled = true;
         camera.shoot("05-websockets-intercept-empty", None);
-        store::WS_SCOPE_HOSTS.lock().unwrap().push("live.acme.test".into());
+        store::WS_SCOPE_HOSTS
+            .lock()
+            .unwrap()
+            .push("live.acme.test".into());
         sample::held_frames(live, &mut camera.app.ws_intercept_state);
         camera.shoot("05-websockets-intercept", None);
         camera.click_at(pos2(530.0, 73.0));

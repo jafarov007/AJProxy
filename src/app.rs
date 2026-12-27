@@ -77,12 +77,7 @@ impl AJProxyApp {
         }
         let mut workspace = workspace.unwrap_or_default();
         let tests = std::mem::take(&mut workspace.tests);
-        let mut app = Self::with(
-            settings,
-            workspace,
-            settings_file,
-            workspace_file,
-        );
+        let mut app = Self::with(settings, workspace, settings_file, workspace_file);
         crate::targets::restore_tests(tests);
         store::update_match_rules(app.settings.match_rules.clone());
         store::update_header_injection_rules(app.settings.header_injection_rules.clone());
@@ -156,7 +151,12 @@ impl AJProxyApp {
                     self.is_saving_traffic = true;
                     for file in unreadable {
                         let file = file.display();
-                        toast_error(ctx, format!("Some saved traffic is damaged. The original was kept as {file}"));
+                        toast_error(
+                            ctx,
+                            format!(
+                                "Some saved traffic is damaged. The original was kept as {file}"
+                            ),
+                        );
                     }
                 }
                 Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
@@ -458,7 +458,9 @@ impl AJProxyApp {
             dashboard::Action::History => {}
             dashboard::Action::Time(from, to) => fresh.time = Some((from, to)),
             dashboard::Action::Host(host, class) => {
-                fresh.host_filters.extend((!host.is_empty()).then_some(host));
+                fresh
+                    .host_filters
+                    .extend((!host.is_empty()).then_some(host));
                 let class = class.map(|class| [2, 3, 4, 5, 0][class]);
                 fresh.status_classes.extend(class);
             }

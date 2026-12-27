@@ -147,7 +147,10 @@ impl Image {
     pub fn open(path: &Path) -> Option<Self> {
         let image = image::open(path).ok()?.into_rgb8();
         let size = [image.width() as usize, image.height() as usize];
-        let pixels = image.pixels().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect();
+        let pixels = image
+            .pixels()
+            .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
+            .collect();
         Some(Self { size, pixels })
     }
 
@@ -158,7 +161,10 @@ impl Image {
         let mut pixels = Vec::with_capacity(size[0] * size[1]);
         for top in (0..self.size[1]).step_by(side) {
             for left in (0..self.size[0]).step_by(side) {
-                let (right, bottom) = ((left + side).min(self.size[0]), (top + side).min(self.size[1]));
+                let (right, bottom) = (
+                    (left + side).min(self.size[0]),
+                    (top + side).min(self.size[1]),
+                );
                 let mut sum = [0; 3];
                 for y in top..bottom {
                     for pixel in &self.pixels[y * self.size[0] + left..y * self.size[0] + right] {
@@ -181,10 +187,18 @@ impl Image {
     pub fn differences(&self, other: &Self, tolerance: u8) -> Option<Vec<[usize; 2]>> {
         (self.size == other.size).then_some(())?;
         let is_far = |(a, b): (&Color32, &Color32)| {
-            a.to_array().iter().zip(b.to_array()).any(|(a, b)| a.abs_diff(b) > tolerance)
+            a.to_array()
+                .iter()
+                .zip(b.to_array())
+                .any(|(a, b)| a.abs_diff(b) > tolerance)
         };
         let pairs = self.pixels.iter().zip(&other.pixels).enumerate();
-        Some(pairs.filter(|(_, pair)| is_far(*pair)).map(|(i, _)| [i % self.size[0], i / self.size[0]]).collect())
+        Some(
+            pairs
+                .filter(|(_, pair)| is_far(*pair))
+                .map(|(i, _)| [i % self.size[0], i / self.size[0]])
+                .collect(),
+        )
     }
 
     pub fn save(&self, path: &Path) {

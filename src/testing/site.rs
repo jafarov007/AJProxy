@@ -102,7 +102,10 @@ impl Site {
             if let Some(request) = self.received_at(path).pop() {
                 return request;
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "nobody asked for {path}");
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "nobody asked for {path}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -142,28 +145,40 @@ fn respond(request: &Request) -> Answer {
     let path = target.split('?').next().unwrap_or("/");
     let parts: Vec<&str> = path.split('/').skip(1).collect();
     let json = |text: &str| answer("application/json", text);
-    let packed = |encoding: &str, body: Vec<u8>| answer("text/plain", body).header("Content-Encoding", encoding);
+    let packed = |encoding: &str, body: Vec<u8>| {
+        answer("text/plain", body).header("Content-Encoding", encoding)
+    };
     let text = "The same text, packed. ".repeat(50);
     match parts[..] {
         [""] => answer("text/html; charset=utf-8", PAGE),
         ["echo", ..] => answer("text/plain", request.to_bytes()),
-        ["json"] => json(r#"{"id":1042,"status":"paid","items":[{"sku":"A-1","count":2}],"note":"thank you"}"#),
-        ["api", "orders", id] => json(&format!(r#"{{"id":{id:?},"status":"open","total":"129.95","currency":"EUR"}}"#)),
+        ["json"] => json(
+            r#"{"id":1042,"status":"paid","items":[{"sku":"A-1","count":2}],"note":"thank you"}"#,
+        ),
+        ["api", "orders", id] => json(&format!(
+            r#"{{"id":{id:?},"status":"open","total":"129.95","currency":"EUR"}}"#
+        )),
         ["status", "404"] => answer("text/plain", "not here").status("404 Not Found"),
         ["status", "403"] => json(r#"{"error":"forbidden"}"#).status("403 Forbidden"),
         ["status", "500"] => answer("text/plain", "it broke").status("500 Internal Server Error"),
         ["status", "204"] => answer("text/plain", "").status("204 No Content"),
-        ["moved"] => answer("text/plain", "").status("302 Found").header("Location", "/"),
+        ["moved"] => answer("text/plain", "")
+            .status("302 Found")
+            .header("Location", "/"),
         ["login"] => {
             let is_right = request.body.windows(6).any(|part| part == b"secret");
             match is_right {
-                true => json(r#"{"token":"welcome back, here is your token"}"#).header("Set-Cookie", "session=1; HttpOnly"),
+                true => json(r#"{"token":"welcome back, here is your token"}"#)
+                    .header("Set-Cookie", "session=1; HttpOnly"),
                 false => json(r#"{"error":"wrong password"}"#).status("401 Unauthorized"),
             }
         }
         ["big", megabytes] => {
             let size = megabytes.parse::<usize>().unwrap() << 20;
-            answer("application/octet-stream", (0..size).map(|i| (i / 7) as u8).collect::<Vec<_>>())
+            answer(
+                "application/octet-stream",
+                (0..size).map(|i| (i / 7) as u8).collect::<Vec<_>>(),
+            )
         }
         ["gzip"] => {
             let mut packer = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
@@ -176,7 +191,11 @@ fn respond(request: &Request) -> Answer {
             packed("deflate", packer.finish().unwrap())
         }
         // There is no packer for this one here, so these are the bytes of Node.js.
-        ["br"] => packed("br", hex::decode("1b7d04401ca9539fbb70091206576364cde252b6260539c4c0baa0aa686c42c0b902").unwrap()),
+        ["br"] => packed(
+            "br",
+            hex::decode("1b7d04401ca9539fbb70091206576364cde252b6260539c4c0baa0aa686c42c0b902")
+                .unwrap(),
+        ),
         ["zstd"] => packed("zstd", zstd::encode_all(text.as_bytes(), 1).unwrap()),
         ["style.css"] => answer("text/css", "h1 { color: red }"),
         ["logo.png"] => answer("image/png", b"\x89PNG\r\n\x1a\n\0\0".to_vec()),
@@ -229,7 +248,9 @@ impl Shared {
                 return Ok(false);
             }
             "/until-close" => {
-                out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nends with the connection")?;
+                out.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nends with the connection",
+                )?;
                 return Ok(false);
             }
             "/chunked" => {
@@ -245,7 +266,9 @@ impl Shared {
             }
             _ => {}
         }
-        if header(&request.head, "upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket")) {
+        if header(&request.head, "upgrade")
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+        {
             serve_socket(client, request)?;
             return Ok(false);
         }
@@ -314,7 +337,8 @@ fn frame(opcode: u8, payload: impl Into<Vec<u8>>) -> WsRawFrame {
 fn serve_socket(client: &mut BufReader<Stream>, request: &Request) -> io::Result<()> {
     use base64::Engine;
     let key = header(&request.head, "sec-websocket-key").unwrap_or_default();
-    let digest = openssl::sha::sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+    let digest =
+        openssl::sha::sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
     let accept = base64::engine::general_purpose::STANDARD.encode(digest);
     let head = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
@@ -327,11 +351,17 @@ fn serve_socket(client: &mut BufReader<Stream>, request: &Request) -> io::Result
     send(client, frame(1, r#"{"type":"welcome","version":3}"#))?;
     loop {
         let received = read_ws_frame(client)?;
-        assert!(received.mask_key.is_some(), "clients have to mask their messages");
+        assert!(
+            received.mask_key.is_some(),
+            "clients have to mask their messages"
+        );
         match (received.opcode_u8, received.payload.as_slice()) {
             (1, b"ping me") => send(client, frame(9, "are you there"))?,
             (1, b"say goodbye") => {
-                send(client, frame(8, [&1001_u16.to_be_bytes()[..], b"closing time"].concat()))?;
+                send(
+                    client,
+                    frame(8, [&1001_u16.to_be_bytes()[..], b"closing time"].concat()),
+                )?;
                 return Ok(());
             }
             (1, b"hang up") => return Ok(()),

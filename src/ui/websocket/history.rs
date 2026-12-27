@@ -66,7 +66,15 @@ pub fn render(
     });
     if let (Some(frame), Some(detail)) = (selected, detail) {
         let tab = pane(ui, detail, "message", |ui| {
-            message(ui, detail, frame, &facts, state, connections, &history.entries)
+            message(
+                ui,
+                detail,
+                frame,
+                &facts,
+                state,
+                connections,
+                &history.entries,
+            )
         });
         to_repeater = tab.or(to_repeater);
     }
@@ -94,19 +102,29 @@ fn toolbar(
     let right = Rect::from_min_max(pos2(end, rect.top()), rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
         let has_data = !connections.is_empty();
-        menu(ui, "ws_clear", btn("Clear").icon(icon::TRASH).ghost().enabled(has_data), |ui| {
-            muted(ui, "Removes all messages and closed connections.");
-            ui.add_space(6.0);
-            if ui.add(btn("Clear history").danger()).clicked() {
-                store::clear_ws_history();
-                state.selected_connection_id = None;
-                state.selected_frame_id = None;
-                close_popup(ui);
-            }
-        });
-        menu(ui, "ws_export", btn("Export").icon(icon::EXPORT).enabled(has_data), |ui| {
-            export_menu(ui, connections, frames);
-        });
+        menu(
+            ui,
+            "ws_clear",
+            btn("Clear").icon(icon::TRASH).ghost().enabled(has_data),
+            |ui| {
+                muted(ui, "Removes all messages and closed connections.");
+                ui.add_space(6.0);
+                if ui.add(btn("Clear history").danger()).clicked() {
+                    store::clear_ws_history();
+                    state.selected_connection_id = None;
+                    state.selected_frame_id = None;
+                    close_popup(ui);
+                }
+            },
+        );
+        menu(
+            ui,
+            "ws_export",
+            btn("Export").icon(icon::EXPORT).enabled(has_data),
+            |ui| {
+                export_menu(ui, connections, frames);
+            },
+        );
         let types = [
             (None, "All"),
             (Some(WsOpcode::Text), "Text"),
@@ -163,7 +181,10 @@ fn update_shown(
     shown
 }
 
-fn update_facts(state: &mut WsHistoryState, history: &Snapshot<WsFrameEntry>) -> Arc<HashMap<u64, WsFact>> {
+fn update_facts(
+    state: &mut WsHistoryState,
+    history: &Snapshot<WsFrameEntry>,
+) -> Arc<HashMap<u64, WsFact>> {
     let only = state.selected_connection_id;
     match &state.facts {
         Some((version, of, facts)) if (*version, *of) == (history.version, only) => facts.clone(),
@@ -238,67 +259,126 @@ fn connection_list(
     });
     if connections.is_empty() {
         let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
-        cell(ui, line, Align::Min, "None so far", font(W::Regular, 13.0), p.t2);
+        cell(
+            ui,
+            line,
+            Align::Min,
+            "None so far",
+            font(W::Regular, 13.0),
+            p.t2,
+        );
         return None;
     }
     let mut to_repeater = None;
-    rows(ui, "ws_connection_rows", rest, 52.4, connections.len(), |ui, i, at| {
-        let connection = &connections[connections.len() - 1 - i];
-        let is_on = state.selected_connection_id == Some(connection.id);
-        let is_open = connection.status == "Active";
-        let is_own = connection.client_addr == super::repeater::CLIENT;
-        let response = row(ui, ("connection", connection.id), at, is_on);
-        let is_hovered = ui.rect_contains_pointer(at);
-        if i > 0 {
-            hline(ui, at.x_range(), at.top());
-        }
-        let color = if is_open { p.ok } else { p.line2 };
-        ui.painter()
-            .circle_filled(pos2(at.left() + 22.0, at.center().y), 4.0, color);
-        let line = |top: f32| {
-            Rect::from_min_max(at.min + vec2(37.0, top), pos2(at.right() - 18.0, at.top() + top + 18.0))
-        };
-        let count = thousands(connection.message_count);
-        let end = cell(ui, line(8.0), Align::Max, &count, font(W::Regular, 13.0), p.t0).left();
-        let place = line(8.0).with_max_x(end - 8.0);
-        cell(ui, place, Align::Min, &connection.host, font(W::Semi, 13.0), p.t0);
-        let mut close = false;
-        let mut end = at.right() - 18.0;
-        if is_open && !is_own && is_hovered {
-            let spot = Rect::from_min_size(pos2(at.right() - 40.0, at.top() + 25.0), vec2(26.0, 25.0));
-            let button = flow_right(ui, spot, 0.0, |ui| ui.add(icon_btn(icon::X).small().ghost()));
-            close = button.on_hover_text("Close this connection").clicked();
-            end = spot.left();
-        } else {
-            let text = if is_open { "open" } else { "closed" };
-            end = end.min(cell(ui, line(26.2), Align::Max, text, font(W::Regular, 12.0), p.t2).left());
-        }
-        let place = line(26.2).with_max_x(end - 8.0);
-        cell(ui, place, Align::Min, &connection.path, font(W::Mono, 12.0), p.t2);
+    rows(
+        ui,
+        "ws_connection_rows",
+        rest,
+        52.4,
+        connections.len(),
+        |ui, i, at| {
+            let connection = &connections[connections.len() - 1 - i];
+            let is_on = state.selected_connection_id == Some(connection.id);
+            let is_open = connection.status == "Active";
+            let is_own = connection.client_addr == super::repeater::CLIENT;
+            let response = row(ui, ("connection", connection.id), at, is_on);
+            let is_hovered = ui.rect_contains_pointer(at);
+            if i > 0 {
+                hline(ui, at.x_range(), at.top());
+            }
+            let color = if is_open { p.ok } else { p.line2 };
+            ui.painter()
+                .circle_filled(pos2(at.left() + 22.0, at.center().y), 4.0, color);
+            let line = |top: f32| {
+                Rect::from_min_max(
+                    at.min + vec2(37.0, top),
+                    pos2(at.right() - 18.0, at.top() + top + 18.0),
+                )
+            };
+            let count = thousands(connection.message_count);
+            let end = cell(
+                ui,
+                line(8.0),
+                Align::Max,
+                &count,
+                font(W::Regular, 13.0),
+                p.t0,
+            )
+            .left();
+            let place = line(8.0).with_max_x(end - 8.0);
+            cell(
+                ui,
+                place,
+                Align::Min,
+                &connection.host,
+                font(W::Semi, 13.0),
+                p.t0,
+            );
+            let mut close = false;
+            let mut end = at.right() - 18.0;
+            if is_open && !is_own && is_hovered {
+                let spot =
+                    Rect::from_min_size(pos2(at.right() - 40.0, at.top() + 25.0), vec2(26.0, 25.0));
+                let button = flow_right(ui, spot, 0.0, |ui| {
+                    ui.add(icon_btn(icon::X).small().ghost())
+                });
+                close = button.on_hover_text("Close this connection").clicked();
+                end = spot.left();
+            } else {
+                let text = if is_open { "open" } else { "closed" };
+                end = end.min(
+                    cell(
+                        ui,
+                        line(26.2),
+                        Align::Max,
+                        text,
+                        font(W::Regular, 12.0),
+                        p.t2,
+                    )
+                    .left(),
+                );
+            }
+            let place = line(26.2).with_max_x(end - 8.0);
+            cell(
+                ui,
+                place,
+                Align::Min,
+                &connection.path,
+                font(W::Mono, 12.0),
+                p.t2,
+            );
 
-        let status = if is_open { "Open" } else { &connection.status };
-        let from = if is_own { "Opened by the Repeater".into() } else { format!("From {}", connection.client_addr) };
-        let since = short_time(&connection.connected_at);
-        let text = format!("{}\n{status}\n{from}, {since}", websocket_url(&connection.url));
-        let response = response.on_hover_text(text);
-        if response.clicked() && !close {
-            state.selected_connection_id = (!is_on).then_some(connection.id);
-        }
-        response.context_menu(|ui| {
-            if item_icon(ui, icon::REPEAT, "Open in Repeater", "") {
-                to_repeater = Some(tab_for(connection, WsOpcode::Text, String::new()));
+            let status = if is_open { "Open" } else { &connection.status };
+            let from = if is_own {
+                "Opened by the Repeater".into()
+            } else {
+                format!("From {}", connection.client_addr)
+            };
+            let since = short_time(&connection.connected_at);
+            let text = format!(
+                "{}\n{status}\n{from}, {since}",
+                websocket_url(&connection.url)
+            );
+            let response = response.on_hover_text(text);
+            if response.clicked() && !close {
+                state.selected_connection_id = (!is_on).then_some(connection.id);
             }
-            if item_icon(ui, icon::COPY, "Copy address", "") {
-                copy(ui, websocket_url(&connection.url), "Address");
+            response.context_menu(|ui| {
+                if item_icon(ui, icon::REPEAT, "Open in Repeater", "") {
+                    to_repeater = Some(tab_for(connection, WsOpcode::Text, String::new()));
+                }
+                if item_icon(ui, icon::COPY, "Copy address", "") {
+                    copy(ui, websocket_url(&connection.url), "Address");
+                }
+                if is_open && !is_own && item_icon(ui, icon::X, "Close this connection", "") {
+                    close = true;
+                }
+            });
+            if close {
+                websocket::close_connection(connection.id);
             }
-            if is_open && !is_own && item_icon(ui, icon::X, "Close this connection", "") {
-                close = true;
-            }
-        });
-        if close {
-            websocket::close_connection(connection.id);
-        }
-    });
+        },
+    );
     to_repeater
 }
 
@@ -322,7 +402,10 @@ fn messages(
     let paths = state.selected_connection_id.is_none();
     let small = || font(W::Regular, 12.0);
     let left = rect.left();
-    let lanes = Lanes { left: left + 118.0, width: LANES };
+    let lanes = Lanes {
+        left: left + 118.0,
+        width: LANES,
+    };
     let column = |row: Rect, from: f32, to: f32| {
         Rect::from_min_max(pos2(left + from, row.top()), pos2(left + to, row.bottom()))
     };
@@ -331,19 +414,58 @@ fn messages(
     let text = if paths { path + 130.0 } else { path };
     let end = rect.width() - 14.0;
     cell(ui, column(head, 18.0, 56.0), Align::Min, "#", small(), p.t2);
-    cell(ui, column(head, 56.0, 104.0), Align::Max, "After", small(), p.t2);
+    cell(
+        ui,
+        column(head, 56.0, 104.0),
+        Align::Max,
+        "After",
+        small(),
+        p.t2,
+    );
     let sides = column(head, 118.0, 118.0 + LANES);
     cell(ui, sides, Align::Min, "Client", font(W::Semi, 12.0), p.t0);
     cell(ui, sides, Align::Max, "Server", font(W::Semi, 12.0), p.t0);
-    cell(ui, column(head, kind, path), Align::Min, "Type", small(), p.t2);
+    cell(
+        ui,
+        column(head, kind, path),
+        Align::Min,
+        "Type",
+        small(),
+        p.t2,
+    );
     if paths {
-        cell(ui, column(head, path, text - 12.0), Align::Min, "Connection", small(), p.t2);
+        cell(
+            ui,
+            column(head, path, text - 12.0),
+            Align::Min,
+            "Connection",
+            small(),
+            p.t2,
+        );
     }
-    cell(ui, column(head, text, end), Align::Min, "Message", small(), p.t2);
-    cell(ui, column(head, end - 60.0, end), Align::Max, "Size", small(), p.t2);
+    cell(
+        ui,
+        column(head, text, end),
+        Align::Min,
+        "Message",
+        small(),
+        p.t2,
+    );
+    cell(
+        ui,
+        column(head, end - 60.0, end),
+        Align::Max,
+        "Size",
+        small(),
+        p.t2,
+    );
 
     let show = moved
-        .then(|| shown.iter().position(|f| Some(f.id) == state.selected_frame_id))
+        .then(|| {
+            shown
+                .iter()
+                .position(|f| Some(f.id) == state.selected_frame_id)
+        })
         .flatten();
     let id = format!("ws_messages_{:?}", state.selected_connection_id);
     rows_growing(ui, &id, body, ROW, shown.len(), show, |ui, i, at| {
@@ -352,12 +474,26 @@ fn messages(
         let response = row(ui, ("frame", frame.id), at, is_on);
         let fact = facts.get(&frame.id).cloned().unwrap_or_default();
         let number = fact.number.to_string();
-        cell(ui, column(at, 18.0, 56.0), Align::Min, &number, font(W::Mono, 12.0), p.t2);
+        cell(
+            ui,
+            column(at, 18.0, 56.0),
+            Align::Min,
+            &number,
+            font(W::Mono, 12.0),
+            p.t2,
+        );
         if let Some(gap) = fact.gap {
             // Messages that belong together follow each other quickly.
             let color = if gap < 100 { p.t0 } else { p.t2 };
             let gap = short_duration(gap as u64);
-            cell(ui, column(at, 50.0, 104.0), Align::Max, &gap, small(), color);
+            cell(
+                ui,
+                column(at, 50.0, 104.0),
+                Align::Max,
+                &gap,
+                small(),
+                color,
+            );
         }
         lanes.message(ui.painter(), at, frame, is_on);
         let name = opcode_name(&frame.opcode);
@@ -365,13 +501,37 @@ fn messages(
         if paths {
             let found = connections.iter().find(|c| c.id == frame.connection_id);
             let name = found.map_or("", |c| c.path.as_str());
-            cell(ui, column(at, path, text - 12.0), Align::Min, name, font(W::Mono, 12.0), p.t2);
+            cell(
+                ui,
+                column(at, path, text - 12.0),
+                Align::Min,
+                name,
+                font(W::Mono, 12.0),
+                p.t2,
+            );
         }
         let size = short_size(frame.length);
-        let size = cell(ui, column(at, end - 60.0, end), Align::Max, &size, small(), p.t2);
+        let size = cell(
+            ui,
+            column(at, end - 60.0, end),
+            Align::Max,
+            &size,
+            small(),
+            p.t2,
+        );
         let color = if is_on { p.t0 } else { p.t1 };
-        let place = Rect::from_min_max(pos2(left + text, at.top()), pos2(size.left() - 12.0, at.bottom()));
-        cell(ui, place, Align::Min, &preview(frame), font(W::Mono, 12.5), color);
+        let place = Rect::from_min_max(
+            pos2(left + text, at.top()),
+            pos2(size.left() - 12.0, at.bottom()),
+        );
+        cell(
+            ui,
+            place,
+            Align::Min,
+            &preview(frame),
+            font(W::Mono, 12.5),
+            color,
+        );
         if response.clicked() {
             state.selected_frame_id = (!is_on).then_some(frame.id);
         }
@@ -441,8 +601,15 @@ fn message(
         }
         if let Some(connection) = connection {
             let button = ui.add(btn("Repeater").icon(icon::REPEAT).small());
-            if button.on_hover_text("Edit it and send it over a new connection").clicked() {
-                to_repeater = Some(tab_for(connection, frame.opcode.clone(), frame.payload.clone()));
+            if button
+                .on_hover_text("Edit it and send it over a new connection")
+                .clicked()
+            {
+                to_repeater = Some(tab_for(
+                    connection,
+                    frame.opcode.clone(),
+                    frame.payload.clone(),
+                ));
             }
         }
     });
@@ -471,8 +638,14 @@ fn message(
     let number = facts.get(&cause.id).map_or(0, |fact| fact.number);
     let is_up = frame.direction == WsDirection::ClientToServer;
     let verb = if is_up { "Sent" } else { "Came" };
-    let text = format!("{verb} {} after message {number}", short_duration(gap as u64));
-    let line = Rect::from_min_size(pos2(rect.left() + 18.0, top + 13.8), vec2(rect.width() - 36.0, 18.0));
+    let text = format!(
+        "{verb} {} after message {number}",
+        short_duration(gap as u64)
+    );
+    let line = Rect::from_min_size(
+        pos2(rect.left() + 18.0, top + 13.8),
+        vec2(rect.width() - 36.0, 18.0),
+    );
     cell(ui, line, Align::Min, &text, font(W::Semi, 13.0), p.t0);
     let go = ui
         .interact(line, ui.id().with("cause"), egui::Sense::click())
@@ -482,26 +655,44 @@ fn message(
         state.selected_frame_id = Some(cause.id);
     }
     let bottom = rect.bottom() - if is_up { 0.0 } else { 48.0 };
-    let space = Rect::from_min_max(pos2(rect.left(), top + 30.6), pos2(rect.right(), bottom.max(top + 31.0)));
+    let space = Rect::from_min_max(
+        pos2(rect.left(), top + 30.6),
+        pos2(rect.right(), bottom.max(top + 31.0)),
+    );
     let height = payload(ui, space, "ws_cause", cause, state.payload_view);
     if is_up {
         return to_repeater;
     }
-    let line = Rect::from_min_size(pos2(rect.left() + 18.0, space.top() + height + 7.0), vec2(rect.width() - 28.0, 25.0));
+    let line = Rect::from_min_size(
+        pos2(rect.left() + 18.0, space.top() + height + 7.0),
+        vec2(rect.width() - 28.0, 25.0),
+    );
     flow(ui, line, 0.0, |ui| {
         let is_open = connection.is_some_and(|c| c.status == "Active");
-        let button = btn(format!("Send message {number} again")).icon(icon::REPEAT).small();
+        let button = btn(format!("Send message {number} again"))
+            .icon(icon::REPEAT)
+            .small();
         let hint = match is_open {
             true => "Sends it over the same open connection",
-            false => "This connection is closed. Opens it in the Repeater to send it over a new one.",
+            false => {
+                "This connection is closed. Opens it in the Repeater to send it over a new one."
+            }
         };
         if !ui.add(button).on_hover_text(hint).clicked() {
             return;
         }
-        if websocket::send_as_client(cause.connection_id, &cause.opcode, cause.payload_bytes.clone()) {
+        if websocket::send_as_client(
+            cause.connection_id,
+            &cause.opcode,
+            cause.payload_bytes.clone(),
+        ) {
             toast(ui.ctx(), format!("Message {number} sent again"));
         } else if let Some(connection) = connection {
-            to_repeater = Some(tab_for(connection, cause.opcode.clone(), cause.payload.clone()));
+            to_repeater = Some(tab_for(
+                connection,
+                cause.opcode.clone(),
+                cause.payload.clone(),
+            ));
         }
     });
     to_repeater
@@ -581,7 +772,6 @@ fn to_log(connections: &[WsConnection], frames: &[Arc<WsFrameEntry>]) -> String 
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,7 +807,14 @@ mod tests {
         let facts = facts(&frames, Some(1));
         assert!(!facts.contains_key(&frames[1].id));
         let fact = |i: usize| facts[&frames[i].id].clone();
-        assert_eq!(fact(0), WsFact { number: 1, gap: None, cause: None });
+        assert_eq!(
+            fact(0),
+            WsFact {
+                number: 1,
+                gap: None,
+                cause: None
+            }
+        );
         assert_eq!(fact(3).cause, Some((frames[2].id, 1000)));
         // The pong is no question that this could answer.
         assert_eq!(fact(4).cause, Some((frames[0].id, 5000)));

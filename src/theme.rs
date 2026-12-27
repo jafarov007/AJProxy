@@ -70,8 +70,20 @@ pub const LIGHT: Palette = Palette {
     req: c(0xd9440a),
     res: c(0x0060df),
     ok: c(0x0a7a49),
-    chart: [c(0xb3bfce), c(0x6a70de), c(0xd59400), c(0xd1155f), c(0x7d5bd6)],
-    status: [c(0x26324a), c(0x4b4fd2), c(0x865600), c(0xbd0f56), c(0x6a45c8)],
+    chart: [
+        c(0xb3bfce),
+        c(0x6a70de),
+        c(0xd59400),
+        c(0xd1155f),
+        c(0x7d5bd6),
+    ],
+    status: [
+        c(0x26324a),
+        c(0x4b4fd2),
+        c(0x865600),
+        c(0xbd0f56),
+        c(0x6a45c8),
+    ],
     sel: c(0xe2edfb),
     on: c(0xffffff),
     key: c(0x0a4fc0),
@@ -100,8 +112,20 @@ pub const DARK: Palette = Palette {
     req: c(0xff7d1f),
     res: c(0x35a9ff),
     ok: c(0x43c98a),
-    chart: [c(0x465264), c(0x7f8fe8), c(0xf2b933), c(0xff4f93), c(0xb9a2ff)],
-    status: [c(0xd5dbe4), c(0x9dabff), c(0xf7c548), c(0xff6ba3), c(0xc4b1ff)],
+    chart: [
+        c(0x465264),
+        c(0x7f8fe8),
+        c(0xf2b933),
+        c(0xff4f93),
+        c(0xb9a2ff),
+    ],
+    status: [
+        c(0xd5dbe4),
+        c(0x9dabff),
+        c(0xf7c548),
+        c(0xff6ba3),
+        c(0xc4b1ff),
+    ],
     sel: c(0x12202e),
     on: c(0x07080a),
     key: c(0x83c5ff),
@@ -184,15 +208,36 @@ pub enum W {
 }
 
 const FONTS: [(&str, &[u8]); 9] = [
-    ("ui-medium", include_bytes!("../assets/fonts/Archivo-500.ttf")),
-    ("ui-button", include_bytes!("../assets/fonts/Archivo-550.ttf")),
+    (
+        "ui-medium",
+        include_bytes!("../assets/fonts/Archivo-500.ttf"),
+    ),
+    (
+        "ui-button",
+        include_bytes!("../assets/fonts/Archivo-550.ttf"),
+    ),
     ("ui-semi", include_bytes!("../assets/fonts/Archivo-600.ttf")),
     ("ui-bold", include_bytes!("../assets/fonts/Archivo-650.ttf")),
-    ("ui-wide", include_bytes!("../assets/fonts/Archivo-650-106.ttf")),
-    ("ui-title", include_bytes!("../assets/fonts/Archivo-650-116.ttf")),
-    ("ui-number", include_bytes!("../assets/fonts/Archivo-640-118.ttf")),
-    ("ui-name", include_bytes!("../assets/fonts/Archivo-680-122.ttf")),
-    ("mono-bold", include_bytes!("../assets/fonts/CommitMono-700.ttf")),
+    (
+        "ui-wide",
+        include_bytes!("../assets/fonts/Archivo-650-106.ttf"),
+    ),
+    (
+        "ui-title",
+        include_bytes!("../assets/fonts/Archivo-650-116.ttf"),
+    ),
+    (
+        "ui-number",
+        include_bytes!("../assets/fonts/Archivo-640-118.ttf"),
+    ),
+    (
+        "ui-name",
+        include_bytes!("../assets/fonts/Archivo-680-122.ttf"),
+    ),
+    (
+        "mono-bold",
+        include_bytes!("../assets/fonts/CommitMono-700.ttf"),
+    ),
 ];
 
 pub fn font(weight: W, size: f32) -> FontId {
@@ -228,7 +273,10 @@ fn install_fonts(ctx: &Context) {
     }
     for (name, bytes) in [
         ("icon", &include_bytes!("../assets/fonts/Phosphor.ttf")[..]),
-        ("icon-fill", &include_bytes!("../assets/fonts/Phosphor-Fill.ttf")[..]),
+        (
+            "icon-fill",
+            &include_bytes!("../assets/fonts/Phosphor-Fill.ttf")[..],
+        ),
     ] {
         // Icons stand a little too high next to letters.
         let tweak = egui::FontTweak {
@@ -264,9 +312,10 @@ fn install_fonts(ctx: &Context) {
         family(FontFamily::Name(name.into()), name, then, rest);
     }
     for name in ["icon", "icon-fill"] {
-        fonts
-            .families
-            .insert(FontFamily::Name(name.into()), vec![name.into(), "ui".into()]);
+        fonts.families.insert(
+            FontFamily::Name(name.into()),
+            vec![name.into(), "ui".into()],
+        );
     }
     ctx.set_fonts(fonts);
 }

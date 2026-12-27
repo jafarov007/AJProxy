@@ -14,7 +14,8 @@ pub use crate::proxy::store::*;
 use crate::proxy::{handler, tunnel};
 
 /// The outcome for every enabled address.
-static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> = LazyLock::new(Mutex::default);
+static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> =
+    LazyLock::new(Mutex::default);
 
 struct Listener {
     options: Arc<Options>,
@@ -39,7 +40,11 @@ pub enum State {
 pub fn state(config: &ProxyListenerConfig) -> State {
     #[cfg(test)]
     if crate::testing::draws_pages() {
-        return if config.enabled { State::Running } else { State::Off };
+        return if config.enabled {
+            State::Running
+        } else {
+            State::Off
+        };
     }
     let Ok(listeners) = LISTENERS.lock() else {
         return State::Off;

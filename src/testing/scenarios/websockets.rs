@@ -54,7 +54,10 @@ fn messages_of_every_kind_are_shown() {
     window.wait_for("closed");
     window.must_see(&["going away (1001), closing time"]);
     let answer = site.wait_for("/live");
-    assert!(!answer.head.contains("permessage-deflate"), "packed messages could not be read");
+    assert!(
+        !answer.head.contains("permessage-deflate"),
+        "packed messages could not be read"
+    );
 }
 
 #[test]
@@ -97,7 +100,10 @@ fn connections_can_be_picked_and_closed() {
     assert_eq!(window.copied, format!("wss://{}/other", site.host()));
     window.right_click_at(window.leftmost("/other"));
     window.click("Close this connection");
-    assert!(second.receive().is_err() || second.receive().is_err(), "it has to end");
+    assert!(
+        second.receive().is_err() || second.receive().is_err(),
+        "it has to end"
+    );
     first.say("still here");
     first.hears("echo: still here");
 }
@@ -167,7 +173,10 @@ fn the_repeater_has_conversations() {
     window.go("WebSockets");
     window.click("Repeater");
     window.must_see(&["Not connected"]);
-    window.fill("wss://example.com/socket", &format!("ws://{}/live", site.host()));
+    window.fill(
+        "wss://example.com/socket",
+        &format!("ws://{}/live", site.host()),
+    );
     window.click("Connect");
     window.wait_for("Connected");
     window.wait_for("welcome");
@@ -198,7 +207,9 @@ fn the_repeater_has_conversations() {
     window.must_see(&["Nothing sent yet"]);
     window.click("Captured");
     window.click(&format!("ws://{}/other", site.host()));
-    assert!(window.app.ws_repeater_tabs[0].target_url.ends_with("/other"));
+    assert!(window.app.ws_repeater_tabs[0]
+        .target_url
+        .ends_with("/other"));
     // The history has the same messages.
     window.click("History");
     window.wait_for(r#"echo: {"hello":1}"#);
@@ -211,7 +222,10 @@ fn servers_that_refuse_are_explained() {
     let mut window = Window::open();
     window.go("WebSockets");
     window.click("Repeater");
-    window.fill("wss://example.com/socket", &format!("ws://127.0.0.1:{}/x", free_port()));
+    window.fill(
+        "wss://example.com/socket",
+        &format!("ws://127.0.0.1:{}/x", free_port()),
+    );
     window.click("Connect");
     window.wait("the end", |w| !w.app.ws_repeater_tabs[0].log.is_empty());
     window.must_see(&["Not connected"]);
@@ -231,16 +245,24 @@ fn servers_that_refuse_are_explained() {
 fn captured_connections_can_be_exported_and_left_alone() {
     let (site, mut window, mut socket) = open();
     let folder = crate::storage::dir();
-    for (format, ending) in [("JSON with connections", "json"), ("CSV table", "csv"), ("Plain text log", "log")] {
+    for (format, ending) in [
+        ("JSON with connections", "json"),
+        ("CSV table", "csv"),
+        ("Plain text log", "log"),
+    ] {
         answer_next(Some(vec![folder.clone()]));
         window.click("Export");
         window.click(format);
-        let text = std::fs::read_to_string(folder.join(format!("ajproxy_ws_history.{ending}"))).unwrap();
+        let text =
+            std::fs::read_to_string(folder.join(format!("ajproxy_ws_history.{ending}"))).unwrap();
         assert!(text.contains("welcome"), "{text}");
     }
     window.right_click_at(window.leftmost("/live?room=1"));
     window.click("Open in Repeater");
-    window.must_see(&["Not connected", &format!("wss://{}/live?room=1", site.host())]);
+    window.must_see(&[
+        "Not connected",
+        &format!("wss://{}/live?room=1", site.host()),
+    ]);
     window.click_nth("History", 0);
     socket.say("say goodbye");
     socket.receive().unwrap();

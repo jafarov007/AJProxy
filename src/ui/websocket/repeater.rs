@@ -18,7 +18,8 @@ const LANES: f32 = 170.0;
 // Sockets and their events, keyed by tab id. The receiver threads write to
 // the queue and the UI drains it on every frame. Every socket has a serial
 // number, so that late events of an old one do not touch its successor.
-static SOCKETS: LazyLock<Mutex<HashMap<usize, (usize, Socket)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SOCKETS: LazyLock<Mutex<HashMap<usize, (usize, Socket)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static EVENTS: Mutex<Vec<(usize, usize, Event)>> = Mutex::new(Vec::new());
 
 /// Ends the connection of a tab, for the reason that the conversation shows.
@@ -163,7 +164,9 @@ pub fn render(
     let tab = &mut tabs[*active];
     let [left, right] = draggable(ui, "ws_repeater", parts[1], false, 400.0, 300.0);
     pane(ui, left, "ws_payload", |ui| editor(ui, left, tab));
-    pane(ui, right, "ws_conversation", |ui| conversation(ui, right, tab));
+    pane(ui, right, "ws_conversation", |ui| {
+        conversation(ui, right, tab)
+    });
 }
 
 fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<WsRepeaterTab>, active: &mut usize) {
@@ -235,7 +238,10 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab, connections: &[W
     });
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
-        let button = btn("Send").icon(icon::PAPER_PLANE_RIGHT).primary().enabled(ready);
+        let button = btn("Send")
+            .icon(icon::PAPER_PLANE_RIGHT)
+            .primary()
+            .enabled(ready);
         let clicked = ui.add(button).on_hover_text("Ctrl+Enter").clicked();
         let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         if (clicked || shortcut) && ready {
@@ -319,7 +325,14 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
         }
         let button = ui.add(icon_btn(icon::ERASER).small().ghost());
         clear = button.on_hover_text("Clear conversation").clicked();
-        muted(ui, format!("{} sent, {} received", thousands(sent), thousands(all - sent)));
+        muted(
+            ui,
+            format!(
+                "{} sent, {} received",
+                thousands(sent),
+                thousands(all - sent)
+            ),
+        );
     });
     if clear {
         tab.log.clear();
@@ -353,8 +366,22 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
     let sides = column(head, 0.0, LANES);
     cell(ui, sides, Align::Min, "You", font(W::Semi, 12.0), p.t0);
     cell(ui, sides, Align::Max, "Server", font(W::Semi, 12.0), p.t0);
-    cell(ui, column(head, LANES, after), Align::Max, "After", small(), p.t2);
-    cell(ui, column(head, text, end), Align::Min, "Message", small(), p.t2);
+    cell(
+        ui,
+        column(head, LANES, after),
+        Align::Max,
+        "After",
+        small(),
+        p.t2,
+    );
+    cell(
+        ui,
+        column(head, text, end),
+        Align::Min,
+        "Message",
+        small(),
+        p.t2,
+    );
 
     // Answers count from the last message that was sent.
     let mut last_sent = None;
@@ -382,7 +409,14 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
             WsLogLine::Message(frame) => frame,
             WsLogLine::Note(note) => {
                 lanes.sides(ui.painter(), at);
-                cell(ui, column(at, text, end), Align::Min, note, font(W::Regular, 12.5), p.t2);
+                cell(
+                    ui,
+                    column(at, text, end),
+                    Align::Min,
+                    note,
+                    font(W::Regular, 12.5),
+                    p.t2,
+                );
                 return;
             }
         };
@@ -391,16 +425,29 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
         lanes.message(ui.painter(), at, frame, is_on);
         if let Some(delay) = delays[i] {
             let delay = short_duration(delay as u64);
-            cell(ui, column(at, LANES, after), Align::Max, &delay, small(), p.t2);
+            cell(
+                ui,
+                column(at, LANES, after),
+                Align::Max,
+                &delay,
+                small(),
+                p.t2,
+            );
         }
         let mut place = column(at, text, end);
         if frame.direction == WsDirection::ClientToServer {
             flow_right(ui, place, 0.0, |ui| {
-                if ui.add(btn("Again").icon(icon::REPEAT).small().ghost()).clicked() {
+                if ui
+                    .add(btn("Again").icon(icon::REPEAT).small().ghost())
+                    .clicked()
+                {
                     again = Some(i);
                 }
                 let button = ui.add(btn("Edit").icon(icon::PENCIL_SIMPLE).small().ghost());
-                if button.on_hover_text("Puts this message into the editor").clicked() {
+                if button
+                    .on_hover_text("Puts this message into the editor")
+                    .clicked()
+                {
                     edit = Some(i);
                 }
                 place.max.x = ui.min_rect().left() - 12.0;
@@ -412,7 +459,11 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
             false => (start, font(W::Mono, 12.5), message_color(frame, p.t0)),
         };
         cell(ui, place, Align::Min, &start, font, color);
-        let kind = format!("{}, {}", opcode_name(&frame.opcode), short_size(frame.length));
+        let kind = format!(
+            "{}, {}",
+            opcode_name(&frame.opcode),
+            short_size(frame.length)
+        );
         if response.on_hover_text(kind).clicked() {
             select = Some((!is_on).then_some(i));
         }
@@ -438,7 +489,14 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
             hex_edit(ui, place, "ws_line", &mut bytes, false);
         } else {
             let text = readable(&frame.payload);
-            code_view(ui, place, "ws_line", &text, Language::Body, &Notes::default());
+            code_view(
+                ui,
+                place,
+                "ws_line",
+                &text,
+                Language::Body,
+                &Notes::default(),
+            );
         }
     }
 
@@ -468,7 +526,11 @@ mod tests {
 
     #[test]
     fn json_is_sent_on_one_line_unless_told_otherwise() {
-        let mut tab = WsRepeaterTab::new("https://a.test/x".into(), WsOpcode::Text, r#"{"a":1}"#.into());
+        let mut tab = WsRepeaterTab::new(
+            "https://a.test/x".into(),
+            WsOpcode::Text,
+            r#"{"a":1}"#.into(),
+        );
         assert_eq!(tab.target_url, "wss://a.test/x");
         assert!(tab.payload_input.contains('\n'));
         assert_eq!(payload_of(&tab), br#"{"a":1}"#);

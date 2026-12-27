@@ -8,12 +8,26 @@ fn http_and_https_are_captured() {
     let (plain, secure) = (Site::http(), Site::https());
     let mut window = Window::open();
     for site in [&plain, &secure] {
-        let answer = window.curl(&["-d", "a=1&b=two", "-H", "X-Test: yes", &site.url("/echo/form?q=1")]);
+        let answer = window.curl(&[
+            "-d",
+            "a=1&b=two",
+            "-H",
+            "X-Test: yes",
+            &site.url("/echo/form?q=1"),
+        ]);
         assert_eq!(answer.status, 200, "{answer:?}");
         let request = site.wait_for("/echo/form");
         assert_eq!(request.body, b"a=1&b=two");
-        assert_eq!(answer.body, request.to_bytes(), "the answer arrived unchanged");
-        assert!(request.head.starts_with("POST /echo/form?q=1 HTTP/1.1\r\n"), "{}", request.head);
+        assert_eq!(
+            answer.body,
+            request.to_bytes(),
+            "the answer arrived unchanged"
+        );
+        assert!(
+            request.head.starts_with("POST /echo/form?q=1 HTTP/1.1\r\n"),
+            "{}",
+            request.head
+        );
         assert!(request.head.contains("X-Test: yes"));
         assert!(!request.head.contains("Proxy-Connection"));
     }
@@ -32,7 +46,11 @@ fn http2_is_used_on_both_sides() {
     let mut window = Window::open();
     let answer = window.curl(&["--http2", "-d", "over two", &site.url("/echo/two")]);
     assert!(answer.head.starts_with("HTTP/2 200"), "{answer:?}");
-    assert!(answer.text().starts_with("POST /echo/two HTTP/2\r\n"), "{}", answer.text());
+    assert!(
+        answer.text().starts_with("POST /echo/two HTTP/2\r\n"),
+        "{}",
+        answer.text()
+    );
     assert!(answer.text().ends_with("over two"));
     // A client with HTTP/1.1 only gets on with the same server.
     let answer = window.curl(&["--http1.1", &site.url("/json")]);
@@ -47,17 +65,30 @@ fn http2_is_used_on_both_sides() {
 fn many_streams_share_a_connection() {
     let site = Site::http2();
     let mut window = Window::open();
-    let urls: Vec<String> = (0..40).map(|i| site.url(&format!("/api/orders/{i}"))).collect();
+    let urls: Vec<String> = (0..40)
+        .map(|i| site.url(&format!("/api/orders/{i}")))
+        .collect();
     let mut args = vec!["--http2", "--parallel", "--parallel-max", "40"];
     args.extend(urls.iter().map(String::as_str));
     let answer = window.curl(&args);
     assert_eq!(answer.error, "");
     window.wait("all of them", |w| w.app.history.entries.len() == 40);
-    let mut paths: Vec<_> = window.app.history.entries.iter().map(|e| e.path.clone()).collect();
+    let mut paths: Vec<_> = window
+        .app
+        .history
+        .entries
+        .iter()
+        .map(|e| e.path.clone())
+        .collect();
     paths.sort();
     paths.dedup();
     assert_eq!(paths.len(), 40);
-    assert!(window.app.history.entries.iter().all(|e| e.status_code == 200));
+    assert!(window
+        .app
+        .history
+        .entries
+        .iter()
+        .all(|e| e.status_code == 200));
 }
 
 #[test]
@@ -73,7 +104,10 @@ fn packed_answers_are_readable_but_arrive_packed() {
         assert_eq!(answer.header("content-encoding"), Some(kind));
         assert!(answer.body == direct.body, "{kind} was changed on the way");
         window.wait_for(&format!("/{kind}"));
-        assert_eq!(String::from_utf8_lossy(&window.entry(&format!("/{kind}")).response_body), text);
+        assert_eq!(
+            String::from_utf8_lossy(&window.entry(&format!("/{kind}")).response_body),
+            text
+        );
         window.click(&format!("/{kind}"));
         window.wait_for("The same text, packed. The same");
     }
@@ -87,14 +121,27 @@ fn every_way_to_end_an_answer_works() {
     let answer = window.curl(&[&site.url("/chunked")]);
     assert_eq!(answer.text(), "chunk by chunk");
     let answer = window.curl(&[&site.url("/until-close")]);
-    assert_eq!((answer.text().as_str(), answer.error.as_str()), ("ends with the connection", ""));
+    assert_eq!(
+        (answer.text().as_str(), answer.error.as_str()),
+        ("ends with the connection", "")
+    );
     let answer = window.curl(&["-I", &site.url("/json")]);
-    assert_eq!((answer.status, answer.header("content-length"), answer.body.len()), (200, Some("80"), 0));
+    assert_eq!(
+        (
+            answer.status,
+            answer.header("content-length"),
+            answer.body.len()
+        ),
+        (200, Some("80"), 0)
+    );
     let answer = window.curl(&[&site.url("/status/204")]);
     assert_eq!((answer.status, answer.body.len()), (204, 0));
     let answer = window.curl(&["-0", &site.url("/chunked")]);
     assert_eq!(answer.text(), "chunk by chunk");
-    assert!(answer.header("transfer-encoding").is_none(), "HTTP/1.0 does not know chunks");
+    assert!(
+        answer.header("transfer-encoding").is_none(),
+        "HTTP/1.0 does not know chunks"
+    );
     let answer = window.curl(&["-L", &site.url("/moved")]);
     assert!(answer.text().ends_with(PAGE), "{answer:?}");
     // One that is cut off must not look complete to the client.
@@ -115,7 +162,12 @@ fn large_bodies_pass_in_both_directions() {
     let mut window = Window::open();
     let answer = window.curl(&[&site.url("/big/30")]);
     let expected: Vec<u8> = (0..30 << 20).map(|i| (i / 7) as u8).collect();
-    assert!(answer.body == expected, "{} bytes, {}", answer.body.len(), answer.error);
+    assert!(
+        answer.body == expected,
+        "{} bytes, {}",
+        answer.body.len(),
+        answer.error
+    );
     let path = crate::storage::dir().join("upload");
     std::fs::write(&path, &expected[..12 << 20]).unwrap();
     let file = format!("@{}", path.display());
@@ -186,7 +238,10 @@ fn connections_are_kept_and_reused() {
     let answer = window.curl(&args);
     assert_eq!(answer.error, "");
     assert_eq!(site.received().len(), 10);
-    assert_eq!(site.connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        site.connections.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 #[test]
@@ -199,12 +254,21 @@ fn devices_get_the_certificate_from_the_proxy() {
         assert_eq!(page.status, 200);
         assert!(page.text().contains("Download certificate"));
     }
-    for file in [window.curl(&["http://ajproxy/cert"]), curl(&[&format!("{direct}/cert")])] {
-        assert_eq!(file.header("content-type"), Some("application/x-x509-ca-cert"));
+    for file in [
+        window.curl(&["http://ajproxy/cert"]),
+        curl(&[&format!("{direct}/cert")]),
+    ] {
+        assert_eq!(
+            file.header("content-type"),
+            Some("application/x-x509-ca-cert")
+        );
         assert_eq!(file.body, own);
     }
     assert_eq!(window.curl(&["http://ajproxy/other"]).status, 404);
-    assert!(window.app.history.entries.is_empty(), "its own pages are no traffic");
+    assert!(
+        window.app.history.entries.is_empty(),
+        "its own pages are no traffic"
+    );
 }
 
 #[test]
@@ -228,11 +292,18 @@ fn nonsense_does_not_stop_the_proxy() {
     ];
     for input in inputs {
         let mut stream = TcpStream::connect(("127.0.0.1", window.port())).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
         let _ = stream.write_all(input);
         let _ = stream.shutdown(Shutdown::Write);
         read_rest(stream);
-        assert_eq!(window.curl(&[&site.url("/")]).status, 200, "after {:?}", &input[..input.len().min(60)]);
+        assert_eq!(
+            window.curl(&[&site.url("/")]).status,
+            200,
+            "after {:?}",
+            &input[..input.len().min(60)]
+        );
     }
 }
 
@@ -247,8 +318,19 @@ fn hosts_that_must_not_be_decrypted_are_left_alone() {
     std::fs::write(&trusted, site.authority.cert.to_pem().unwrap()).unwrap();
     // Now the certificate of the site itself has to arrive.
     let proxy = format!("http://127.0.0.1:{}", window.port());
-    let answer = curl(&["-x", &proxy, "--cacert", trusted.to_str().unwrap(), &site.url("/private")]);
+    let answer = curl(&[
+        "-x",
+        &proxy,
+        "--cacert",
+        trusted.to_str().unwrap(),
+        &site.url("/private"),
+    ]);
     assert_eq!((answer.status, answer.error.as_str()), (200, ""));
     window.settle();
-    assert!(window.app.history.entries.iter().all(|e| !e.path.contains("/private")));
+    assert!(window
+        .app
+        .history
+        .entries
+        .iter()
+        .all(|e| !e.path.contains("/private")));
 }

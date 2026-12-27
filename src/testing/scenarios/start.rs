@@ -13,9 +13,14 @@ const HERE: &str = "testing::scenarios::start::";
 fn run_part(name: &str) {
     let ports = std::env::var("SCENARIO_PORTS").unwrap().parse().unwrap();
     let home = home::home_dir().unwrap();
-    let output = process(&format!("{HERE}{name}"), &home, ports).output().unwrap();
+    let output = process(&format!("{HERE}{name}"), &home, ports)
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success() && text.contains("1 passed"), "{name}: {text}");
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{name}: {text}"
+    );
 }
 
 fn marker() -> PathBuf {
@@ -45,7 +50,9 @@ fn work(window: &mut Window) {
     window.go("Extensions");
     let row = window.topmost("Always load anew");
     window.click_at(egui::pos2(window.leftmost("On").x, row.y));
-    window.wait("everything", |w| w.app.ws_frames.entries.len() == 3 && w.app.history.entries.len() == 3);
+    window.wait("everything", |w| {
+        w.app.ws_frames.entries.len() == 3 && w.app.history.entries.len() == 3
+    });
 }
 
 fn check_all_is_there(window: &mut Window) {
@@ -67,7 +74,10 @@ fn check_all_is_there(window: &mut Window) {
     let site = Site::http();
     window.curl(&["-H", "If-None-Match: x", &site.url("/after-start")]);
     let head = site.wait_for("/after-start").head;
-    assert!(head.contains("X-Kept: kept-value") && head.contains("User-Agent: kept-rule/"), "{head}");
+    assert!(
+        head.contains("X-Kept: kept-value") && head.contains("User-Agent: kept-rule/"),
+        "{head}"
+    );
     assert!(!head.contains("If-None-Match"), "{head}");
 }
 
@@ -92,7 +102,12 @@ fn part_work_and_leave() {
     }
 }
 
-const KEPT: [&str; 4] = ["http_history.dat", "websocket_history.dat", "workspace.json", "settings.json"];
+const KEPT: [&str; 4] = [
+    "http_history.dat",
+    "websocket_history.dat",
+    "workspace.json",
+    "settings.json",
+];
 
 /// `src/testing/kept` holds the files that every version with another format
 /// left behind after `work`. For a new one, run this scenario once with
@@ -101,7 +116,10 @@ const KEPT: [&str; 4] = ["http_history.dat", "websocket_history.dat", "workspace
 #[ignore = "a scenario"]
 fn files_of_earlier_versions_are_read() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testing/kept");
-    let versions: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let versions: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     assert!(!versions.is_empty());
     for version in versions {
         let dir = crate::storage::dir();
@@ -116,8 +134,12 @@ fn files_of_earlier_versions_are_read() {
         settings["listeners"][0]["bind_port"] = port.into();
         std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
         run_part("part_come_back");
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-        let is_unreadable = |name: &std::ffi::OsString| name.to_string_lossy().contains("unreadable");
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let is_unreadable =
+            |name: &std::ffi::OsString| name.to_string_lossy().contains("unreadable");
         assert!(!left.iter().any(is_unreadable), "{version:?}: {left:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -135,10 +157,15 @@ fn part_come_back() {
 fn a_crash_loses_nothing_that_was_saved() {
     let ports = std::env::var("SCENARIO_PORTS").unwrap().parse().unwrap();
     let name = format!("{HERE}part_work_and_wait");
-    let mut child = process(&name, &home::home_dir().unwrap(), ports).spawn().unwrap();
+    let mut child = process(&name, &home::home_dir().unwrap(), ports)
+        .spawn()
+        .unwrap();
     let started = Instant::now();
     while !marker().exists() {
-        assert!(started.elapsed() < Duration::from_secs(60), "it never got ready");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "it never got ready"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     // Not even a signal that could be handled.
@@ -185,13 +212,26 @@ fn damaged_files_are_put_aside() {
     std::fs::write(dir.join("http_history.dat"), [7; 5000]).unwrap();
     std::fs::write(dir.join("websocket_history.dat"), b"AJPROXY1\x05\0\0\0half").unwrap();
     let mut window = Window::open();
-    window.must_see(&["The open tabs could not be read", "Some saved traffic is damaged"]);
+    window.must_see(&[
+        "The open tabs could not be read",
+        "Some saved traffic is damaged",
+    ]);
     // Confirmations come and go, the problems stay to be read.
     window.go("Repeater");
     window.click(crate::ui::kit::icon::COPY);
-    window.must_see(&["copied", "The open tabs could not be read", "Some saved traffic is damaged"]);
-    assert_eq!(std::fs::read_to_string(dir.join("workspace.broken.json")).unwrap(), "{ broken");
-    assert_eq!(std::fs::read(dir.join("http_history.unreadable-1.dat")).unwrap(), [7; 5000]);
+    window.must_see(&[
+        "copied",
+        "The open tabs could not be read",
+        "Some saved traffic is damaged",
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("workspace.broken.json")).unwrap(),
+        "{ broken"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("http_history.unreadable-1.dat")).unwrap(),
+        [7; 5000]
+    );
     let site = Site::http();
     window.visit(&[site.url("/works")]);
 }
@@ -205,10 +245,16 @@ fn nothing_is_kept_when_that_is_turned_off() {
     window.go("Settings");
     window.click("Keep traffic and open tabs between starts");
     let dir = crate::storage::dir();
-    window.wait("the files to go away", |_| !dir.join("http_history.dat").exists());
+    window.wait("the files to go away", |_| {
+        !dir.join("http_history.dat").exists()
+    });
     window.curl(&[&site.url("/secret2")]);
     window.app.close();
-    for name in ["http_history.dat", "websocket_history.dat", "workspace.json"] {
+    for name in [
+        "http_history.dat",
+        "websocket_history.dat",
+        "workspace.json",
+    ] {
         assert!(!dir.join(name).exists(), "{name}");
     }
 }
@@ -221,8 +267,17 @@ fn nobody_else_can_read_the_files() {
     let mut window = Window::open();
     work(&mut window);
     window.app.close();
-    for name in ["http_history.dat", "websocket_history.dat", "workspace.json", "settings.json", "ca_key_v2.pem"] {
-        let mode = std::fs::metadata(crate::storage::dir().join(name)).unwrap().permissions().mode();
+    for name in [
+        "http_history.dat",
+        "websocket_history.dat",
+        "workspace.json",
+        "settings.json",
+        "ca_key_v2.pem",
+    ] {
+        let mode = std::fs::metadata(crate::storage::dir().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600, "{name}");
     }
 }
@@ -231,15 +286,35 @@ fn nobody_else_can_read_the_files() {
 #[ignore = "a scenario"]
 fn keys_open_the_pages() {
     let mut window = Window::open();
-    let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    let keys = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
     let mut titles = vec![];
     for key in keys {
         window.ctrl(key);
         titles.push(window.read().lines().next().unwrap().to_string());
     }
-    for (title, line) in ["Dashboard", "HTTP history", "Intercept", "WebSockets", "Target map", "Repeater", "Intruder", "Decoder", "Comparer"]
-        .iter()
-        .zip(&titles)
+    for (title, line) in [
+        "Dashboard",
+        "HTTP history",
+        "Intercept",
+        "WebSockets",
+        "Target map",
+        "Repeater",
+        "Intruder",
+        "Decoder",
+        "Comparer",
+    ]
+    .iter()
+    .zip(&titles)
     {
         assert!(line.ends_with(title), "{title}: {titles:?}");
     }
@@ -281,11 +356,28 @@ fn small_and_large_windows_show_every_page() {
     let site = Site::http();
     let mut window = Window::open();
     window.visit(&[site.url("/json"), site.url("/status/500")]);
-    for (width, height, scale) in [(940.0, 600.0, 1.0), (1280.0, 720.0, 1.5), (2560.0, 1440.0, 1.0), (1440.0, 900.0, 2.0)] {
+    for (width, height, scale) in [
+        (940.0, 600.0, 1.0),
+        (1280.0, 720.0, 1.5),
+        (2560.0, 1440.0, 1.0),
+        (1440.0, 900.0, 2.0),
+    ] {
         window.size = egui::vec2(width, height);
         window.scale = scale;
         window.settle();
-        for page in ["Dashboard", "History", "Intercept", "WebSockets", "Target map", "Repeater", "Intruder", "Decoder", "Comparer", "Extensions", "Settings"] {
+        for page in [
+            "Dashboard",
+            "History",
+            "Intercept",
+            "WebSockets",
+            "Target map",
+            "Repeater",
+            "Intruder",
+            "Decoder",
+            "Comparer",
+            "Extensions",
+            "Settings",
+        ] {
             window.go(page);
             assert!(!window.read().is_empty());
         }

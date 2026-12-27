@@ -16,7 +16,12 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
         scroll(ui, "settings_left", left, |ui, space| {
             let mut y = listeners(ui, space, space.top(), settings);
             y = match_rules(ui, space, line(ui, space, y), &mut settings.match_rules);
-            y = headers(ui, space, line(ui, space, y), &mut settings.header_injection_rules);
+            y = headers(
+                ui,
+                space,
+                line(ui, space, y),
+                &mut settings.header_injection_rules,
+            );
             y = noise(ui, space, line(ui, space, y), settings, hidden);
             saved_data(ui, space, line(ui, space, y), settings)
         });
@@ -43,14 +48,24 @@ fn section(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &s
     let mut width = space.width() - 2.0 * PAD;
     let mut clicked = false;
     if !button.is_empty() {
-        let place = Rect::from_min_size(pos2(space.left(), y + 21.0), vec2(space.width() - PAD, 26.0));
+        let place = Rect::from_min_size(
+            pos2(space.left(), y + 21.0),
+            vec2(space.width() - PAD, 26.0),
+        );
         flow_right(ui, place, 0.0, |ui| {
             clicked = ui.add(btn(button).icon(icon::PLUS).small()).clicked();
             width = ui.min_rect().left() - space.left() - PAD - 12.0;
         });
     }
     let title_place = Rect::from_min_size(pos2(space.left() + PAD, y + 10.0), vec2(width, 18.0));
-    cell(ui, title_place, Align::Min, title, font(W::Wide, 13.5), p.t0);
+    cell(
+        ui,
+        title_place,
+        Align::Min,
+        title,
+        font(W::Wide, 13.5),
+        p.t0,
+    );
     if hint.is_empty() {
         return (y + 38.0, clicked);
     }
@@ -61,7 +76,13 @@ fn section(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &s
 
 /// A row of controls with others at its right end. `right` is drawn first,
 /// from the edge.
-fn controls(ui: &mut Ui, space: Rect, y: f32, right: impl FnOnce(&mut Ui), left: impl FnOnce(&mut Ui, f32)) {
+fn controls(
+    ui: &mut Ui,
+    space: Rect,
+    y: f32,
+    right: impl FnOnce(&mut Ui),
+    left: impl FnOnce(&mut Ui, f32),
+) {
     let place = Rect::from_min_size(
         pos2(space.left() + PAD, y),
         vec2(space.width() - 2.0 * PAD, ROW),
@@ -75,7 +96,9 @@ fn controls(ui: &mut Ui, space: Rect, y: f32, right: impl FnOnce(&mut Ui), left:
 }
 
 fn trash(ui: &mut Ui, hint: &str) -> bool {
-    ui.add(icon_btn(icon::TRASH).ghost()).on_hover_text(hint).clicked()
+    ui.add(icon_btn(icon::TRASH).ghost())
+        .on_hover_text(hint)
+        .clicked()
 }
 
 fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
@@ -139,7 +162,11 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                 })
                 .on_hover_text(Protocol::ALL[config.protocol as usize].2);
                 ui.add_space(6.0);
-                let decrypt = check(ui, &mut config.tls_mitm, if is_wide { "Decrypt TLS" } else { "TLS" });
+                let decrypt = check(
+                    ui,
+                    &mut config.tls_mitm,
+                    if is_wide { "Decrypt TLS" } else { "TLS" },
+                );
                 changed |= decrypt
                     .on_hover_text("Decrypt TLS. Without this HTTPS passes through unread")
                     .changed();
@@ -151,7 +178,8 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
             let at = pos2(space.left() + PAD, y + 2.0);
             let width = space.width() - 2.0 * PAD - 90.0;
             let height = notice(ui, at, width, icon::WARNING, &text, status_text(500));
-            let place = Rect::from_min_size(pos2(at.x, at.y), vec2(space.width() - 2.0 * PAD, height));
+            let place =
+                Rect::from_min_size(pos2(at.x, at.y), vec2(space.width() - 2.0 * PAD, height));
             flow_right(ui, place, 0.0, |ui| {
                 changed |= ui.add(btn("Try again").small()).clicked();
             });
@@ -163,7 +191,12 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
         changed = true;
     }
     if add {
-        let used = settings.listeners.iter().map(|l| l.bind_port).max().unwrap_or(8079);
+        let used = settings
+            .listeners
+            .iter()
+            .map(|l| l.bind_port)
+            .max()
+            .unwrap_or(8079);
         settings.listeners.push(ProxyListenerConfig {
             bind_port: used.checked_add(1).unwrap_or(8080),
             ..Default::default()
@@ -178,7 +211,9 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
 /// A port as text that is used once it is complete.
 fn port(ui: &mut Ui, index: usize, port: &mut u16) -> bool {
     let id = ui.id().with(("port", index));
-    let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| port.to_string());
+    let mut text: String = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| port.to_string());
     let parsed = text.trim().parse::<u16>().ok().filter(|port| *port > 0);
     let response = field(62.0)
         .mono()
@@ -267,7 +302,8 @@ fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>)
 
 fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule>) -> f32 {
     let p = pal();
-    let hint = "Sets a header on every request whose host contains the given text. Use * for all hosts.";
+    let hint =
+        "Sets a header on every request whose host contains the given text. Use * for all hosts.";
     let (mut y, add) = section(ui, space, y, "Added headers", hint, "Add header");
     let mut changed = add;
     let mut remove = None;
@@ -291,7 +327,14 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
                 let name = field(field_width).mono().hint("Header");
                 changed |= name.show(ui, &mut rule.header_name).changed();
                 let (place, _) = ui.allocate_exact_size(vec2(13.0, 18.0), Sense::hover());
-                cell(ui, place.translate(vec2(5.0, 0.0)), Align::Min, ":", font(W::Regular, 13.0), p.t1);
+                cell(
+                    ui,
+                    place.translate(vec2(5.0, 0.0)),
+                    Align::Min,
+                    ":",
+                    font(W::Regular, 13.0),
+                    p.t1,
+                );
                 let value = field(field_width).mono().hint("Value");
                 changed |= value.show(ui, &mut rule.header_value).changed();
             },
@@ -328,9 +371,15 @@ fn noise(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings, hidden: [
     let hint = "Matching requests still pass through the proxy. They are hidden from the lists and never held.";
     let (mut y, _) = section(ui, space, y, "Noise filters", hint, "");
     let filters = [
-        (&mut settings.filter_scripts_styles_fonts, "Scripts, styles and fonts"),
+        (
+            &mut settings.filter_scripts_styles_fonts,
+            "Scripts, styles and fonts",
+        ),
         (&mut settings.filter_images_media, "Images and media"),
-        (&mut settings.filter_noisy_domains, "Google, Yandex and Cloudflare challenge domains"),
+        (
+            &mut settings.filter_noisy_domains,
+            "Google, Yandex and Cloudflare challenge domains",
+        ),
     ];
     for ((on, text), hidden) in filters.into_iter().zip(hidden) {
         y = check_row(ui, space, y, |ui| {
@@ -347,8 +396,12 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
     let hint = "Traffic can contain passwords. Only your user account can read the files.";
     let (y, _) = section(ui, space, y, "Saved data", hint, "");
     let y = check_row(ui, space, y, |ui| {
-        check(ui, &mut settings.keep_traffic, "Keep traffic and open tabs between starts")
-            .on_hover_text("Turning this off deletes the saved files");
+        check(
+            ui,
+            &mut settings.keep_traffic,
+            "Keep traffic and open tabs between starts",
+        )
+        .on_hover_text("Turning this off deletes the saved files");
         let place = Rect::from_min_size(pos2(space.left(), y), vec2(space.width() - PAD, 27.0));
         flow_right(ui, place, 0.0, |ui| {
             let folder = crate::storage::dir().to_string_lossy().into_owned();
@@ -383,7 +436,10 @@ fn saved_size(ui: &Ui) -> u64 {
     if let Some((_, size)) = known.filter(|(at, _)| now - at < 5.0) {
         return size;
     }
-    let files = std::fs::read_dir(crate::storage::dir()).into_iter().flatten().flatten();
+    let files = std::fs::read_dir(crate::storage::dir())
+        .into_iter()
+        .flatten()
+        .flatten();
     let size = files
         .filter_map(|file| file.metadata().ok())
         .filter(|data| data.is_file())
@@ -407,7 +463,14 @@ fn trust(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
     let inner = Rect::from_min_max(pos2(space.left() + PAD, y), pos2(space.right() - PAD, y));
     if let Err(error) = cert::authority() {
         let text = error.to_string();
-        y += notice(ui, inner.min, inner.width(), icon::WARNING, &text, status_text(500));
+        y += notice(
+            ui,
+            inner.min,
+            inner.width(),
+            icon::WARNING,
+            &text,
+            status_text(500),
+        );
         return y + 17.0;
     }
     let is_busy = cert_installer::is_running();
@@ -427,15 +490,22 @@ fn trust(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
             let (place, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             glyph_fill(ui, place.center(), icon, 18.0, color);
             strong(ui, store.name());
-            muted(ui, match store.kind {
-                Kind::System => "system store".to_string(),
-                _ => plural(store.profiles, "profile"),
-            });
+            muted(
+                ui,
+                match store.kind {
+                    Kind::System => "system store".to_string(),
+                    _ => plural(store.profiles, "profile"),
+                },
+            );
         });
         flow_right(ui, line, 9.0, |ui| {
             if store.is_trusted() {
                 muted(ui, "Trusted");
-            } else if ui.add(btn("Trust").small().primary().enabled(!is_busy)).clicked() && !is_busy {
+            } else if ui
+                .add(btn("Trust").small().primary().enabled(!is_busy))
+                .clicked()
+                && !is_busy
+            {
                 settings.cert_message = None;
                 cert_installer::start(cert_installer::Action::Trust, Some(store.kind));
             }
@@ -444,21 +514,36 @@ fn trust(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
     if is_busy {
         muted_line(ui, inner, y, "Your system may ask for a password.");
         y += 30.0;
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
     }
     if let Some(message) = &settings.cert_message {
         let (icon, text, color) = match message {
             Ok(text) => (icon::CHECK_CIRCLE, text, p.ok),
             Err(text) => (icon::WARNING, text, status_text(500)),
         };
-        y += notice(ui, pos2(inner.left(), y + 4.0), inner.width(), icon, text, color) + 4.0;
+        y += notice(
+            ui,
+            pos2(inner.left(), y + 4.0),
+            inner.width(),
+            icon,
+            text,
+            color,
+        ) + 4.0;
     }
     y + 17.0
 }
 
 fn muted_line(ui: &Ui, inner: Rect, y: f32, text: &str) {
     let place = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 30.0));
-    cell(ui, place, Align::Min, text, font(W::Regular, 12.0), pal().t2);
+    cell(
+        ui,
+        place,
+        Align::Min,
+        text,
+        font(W::Regular, 12.0),
+        pal().t2,
+    );
 }
 
 fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
@@ -466,11 +551,20 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
     let left = space.left() + PAD;
     let width = space.width() - 2.0 * PAD;
     let authority = cert::authority().ok();
-    let place = |x: f32, center: f32| Rect::from_min_size(pos2(left + x, y + center - 9.0), vec2(width - x, 18.0));
+    let place = |x: f32, center: f32| {
+        Rect::from_min_size(pos2(left + x, y + center - 9.0), vec2(width - x, 18.0))
+    };
     let mut top = 13.0;
     if let Some(authority) = authority {
         let small = font(W::Regular, 12.0);
-        cell(ui, place(0.0, 22.0), Align::Min, "SHA-256 fingerprint", small.clone(), p.t2);
+        cell(
+            ui,
+            place(0.0, 22.0),
+            Align::Min,
+            "SHA-256 fingerprint",
+            small.clone(),
+            p.t2,
+        );
         let print = authority.fingerprint().unwrap_or_default().replace(':', "");
         #[cfg(test)]
         let print = match crate::testing::draws_pages() {
@@ -495,7 +589,14 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
         let mut x = 0.0;
         for (name, date) in [("Created", created), ("Valid until", until)] {
             let a = cell(ui, place(x, 101.5), Align::Min, name, small.clone(), p.t2);
-            let b = cell(ui, place(x, 118.0), Align::Min, &date, font(W::Regular, 13.0), p.t0);
+            let b = cell(
+                ui,
+                place(x, 118.0),
+                Align::Min,
+                &date,
+                font(W::Regular, 13.0),
+                p.t0,
+            );
             x = a.right().max(b.right()) - left + 26.0;
         }
         top = 142.5;
@@ -521,7 +622,10 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
             let title = "Select the certificate and its private key";
             let kind: dialog::Kind = ("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
             if let Some(paths) = dialog::open_several(title, kind) {
-                finish(cert::import(&paths), "Certificate imported. Clients have to trust it.");
+                finish(
+                    cert::import(&paths),
+                    "Certificate imported. Clients have to trust it.",
+                );
             }
         }
         menu(ui, "create", btn("Create new").caret(), |ui| {
@@ -529,7 +633,10 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
             muted(ui, "will have to trust the new one.");
             ui.add_space(6.0);
             if ui.add(btn("Replace certificate").danger()).clicked() {
-                finish(cert::create_new(), "New certificate created. Clients have to trust it.");
+                finish(
+                    cert::create_new(),
+                    "New certificate created. Clients have to trust it.",
+                );
                 close_popup(ui);
             }
         });
@@ -549,7 +656,9 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
 
 fn devices(ui: &mut Ui, space: Rect, y: f32, settings: &AppSettings) -> f32 {
     let is_open = |l: &&ProxyListenerConfig| {
-        l.enabled && l.bind_address.trim() == "0.0.0.0" && matches!(listener::state(l), State::Running)
+        l.enabled
+            && l.bind_address.trim() == "0.0.0.0"
+            && matches!(listener::state(l), State::Running)
     };
     let hint = match settings.listeners.iter().find(is_open) {
         Some(open) => format!(
@@ -569,9 +678,27 @@ fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
     let (dark, light) = (Color32::from_rgb(7, 8, 10), Color32::WHITE);
     let hex = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let choices = [
-        (Appearance::Dark, "Dark", dark, None, [0xff7d1f, 0x35a9ff, 0xb3bcc9]),
-        (Appearance::Light, "Light", light, None, [0xd9440a, 0x0060df, 0x36425a]),
-        (Appearance::System, "Like the system", dark, Some(light), [0xff7d1f, 0x0060df, 0x828c9b]),
+        (
+            Appearance::Dark,
+            "Dark",
+            dark,
+            None,
+            [0xff7d1f, 0x35a9ff, 0xb3bcc9],
+        ),
+        (
+            Appearance::Light,
+            "Light",
+            light,
+            None,
+            [0xd9440a, 0x0060df, 0x36425a],
+        ),
+        (
+            Appearance::System,
+            "Like the system",
+            dark,
+            Some(light),
+            [0xff7d1f, 0x0060df, 0x828c9b],
+        ),
     ];
     for (i, (value, name, left, right, [a, b, text])) in choices.into_iter().enumerate() {
         let at = pos2(space.left() + PAD + i as f32 * 164.0, y);
@@ -581,9 +708,18 @@ fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         let painter = ui.painter();
         painter.rect_filled(card, rounding, right.unwrap_or(left));
         if right.is_some() {
-            let round = Rounding { ne: 0.0, se: 0.0, ..rounding };
+            let round = Rounding {
+                ne: 0.0,
+                se: 0.0,
+                ..rounding
+            };
             painter.rect_filled(card.with_max_x(at.x + 58.0), round, left);
-            let corner = [vec2(57.5, 0.0), vec2(80.0, 0.0), vec2(58.0, 62.0), vec2(57.5, 62.0)];
+            let corner = [
+                vec2(57.5, 0.0),
+                vec2(80.0, 0.0),
+                vec2(58.0, 62.0),
+                vec2(57.5, 62.0),
+            ];
             let points = corner.map(|c| at + c).to_vec();
             painter.add(Shape::convex_polygon(points, left, Stroke::NONE));
         }
@@ -615,7 +751,11 @@ fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         }
     }
     let y = check_row(ui, space, y + 104.0, |ui| {
-        check(ui, &mut settings.sidebar_collapsed, "Only icons in the navigation");
+        check(
+            ui,
+            &mut settings.sidebar_collapsed,
+            "Only icons in the navigation",
+        );
         muted(ui, "Ctrl+B");
     });
     let version = concat!("AJProxy ", env!("CARGO_PKG_VERSION"));

@@ -10,8 +10,17 @@ use crate::testing::*;
 use crate::ui::dialog::pretended;
 
 const PAGES: [Tab; 11] = [
-    Tab::Dashboard, Tab::Traffic, Tab::Intercept, Tab::WebSockets, Tab::SiteMap, Tab::Repeater, Tab::BruteForce,
-    Tab::Decoder, Tab::Comparer, Tab::Modules, Tab::Settings,
+    Tab::Dashboard,
+    Tab::Traffic,
+    Tab::Intercept,
+    Tab::WebSockets,
+    Tab::SiteMap,
+    Tab::Repeater,
+    Tab::BruteForce,
+    Tab::Decoder,
+    Tab::Comparer,
+    Tab::Modules,
+    Tab::Settings,
 ];
 
 /// Clicks, types and scrolls at random. Nothing of it may stop the program
@@ -20,12 +29,25 @@ fn click_around(seed: u32) {
     // Browsers and password dialogs must not open. There are no programs here.
     let folder = home::home_dir().unwrap().join("bin");
     std::fs::create_dir_all(&folder).unwrap();
-    let curl = std::process::Command::new("sh").args(["-c", "command -v curl"]).output().unwrap();
+    let curl = std::process::Command::new("sh")
+        .args(["-c", "command -v curl"])
+        .output()
+        .unwrap();
     let curl = String::from_utf8(curl.stdout).unwrap();
     pretended::close_all();
     let site = Site::https();
     let mut window = Window::open();
-    window.visit(&["/", "/json", "/api/orders/7?a=1", "/status/404", "/status/500", "/gzip"].map(|p| site.url(p)));
+    window.visit(
+        &[
+            "/",
+            "/json",
+            "/api/orders/7?a=1",
+            "/status/404",
+            "/status/500",
+            "/gzip",
+        ]
+        .map(|p| site.url(p)),
+    );
     let mut socket = Socket::open(&window, &site, "/live");
     socket.receive().unwrap();
     socket.say("hello");
@@ -37,7 +59,11 @@ fn click_around(seed: u32) {
     std::env::set_var("PATH", &folder);
 
     // `CLICKS=50000` for a long run, `CLICK_SEED=100` for other clicks.
-    let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse::<u32>().ok());
+    let number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|text| text.parse::<u32>().ok())
+    };
     let steps = number("CLICKS").unwrap_or(3000);
     let seed = seed + number("CLICK_SEED").unwrap_or(0);
     let mut random = Random::new(seed);
@@ -58,18 +84,47 @@ fn click_around(seed: u32) {
             _ if texts.is_empty() => pos2(700.0, 400.0),
             _ => texts[pick(texts.len())],
         };
-        let button = |button, pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
-        let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let button = |button, pressed| Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
         const KEYS: [Key; 9] = [
-            Key::Enter, Key::Escape, Key::Tab, Key::ArrowDown, Key::ArrowUp, Key::Backspace, Key::Delete, Key::Home, Key::End,
+            Key::Enter,
+            Key::Escape,
+            Key::Tab,
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::Backspace,
+            Key::Delete,
+            Key::Home,
+            Key::End,
         ];
         let events = match pick(12) {
-            0..=5 => vec![button(PointerButton::Primary, true), button(PointerButton::Primary, false)],
-            6 => vec![button(PointerButton::Secondary, true), button(PointerButton::Secondary, false)],
+            0..=5 => vec![
+                button(PointerButton::Primary, true),
+                button(PointerButton::Primary, false),
+            ],
+            6 => vec![
+                button(PointerButton::Secondary, true),
+                button(PointerButton::Secondary, false),
+            ],
             7 => vec![button(PointerButton::Primary, pick(2) == 0)],
             8 => vec![Event::Scroll(egui::vec2(0.0, pick(400) as f32 - 200.0))],
-            9 => vec![Event::Text(["1", "§", "é", " ", "%", "\"", "0"][pick(7)].into())],
-            10 => vec![Event::Paste(["1\n2\n3", "%31%32", "e30=", "\u{1F600}", "{\"a\": 1}"][pick(5)].into())],
+            9 => vec![Event::Text(
+                ["1", "§", "é", " ", "%", "\"", "0"][pick(7)].into(),
+            )],
+            10 => vec![Event::Paste(
+                ["1\n2\n3", "%31%32", "e30=", "\u{1F600}", "{\"a\": 1}"][pick(5)].into(),
+            )],
             _ => {
                 let chosen = KEYS[pick(KEYS.len())];
                 vec![key(chosen, true), key(chosen, false)]
@@ -83,16 +138,36 @@ fn click_around(seed: u32) {
             window.frame(events);
             window.frame(vec![]);
         }));
-        assert!(is_ok.is_ok(), "seed {seed} stopped the program after\n{done}");
+        assert!(
+            is_ok.is_ok(),
+            "seed {seed} stopped the program after\n{done}"
+        );
         let time = before.elapsed().as_millis();
         if time > slowest.0 {
             let page = crate::ui::shell::title(window.app.active_tab);
-            slowest = (time, format!("{page}: {}\n{}", done.lines().last().unwrap_or(""), window.read()));
+            slowest = (
+                time,
+                format!(
+                    "{page}: {}\n{}",
+                    done.lines().last().unwrap_or(""),
+                    window.read()
+                ),
+            );
         }
     }
-    println!("{} ms, the slowest step {} ms: {}", started.elapsed().as_millis(), slowest.0, slowest.1);
+    println!(
+        "{} ms, the slowest step {} ms: {}",
+        started.elapsed().as_millis(),
+        slowest.0,
+        slowest.1
+    );
     // Nothing waits for anything, so even a busy computer is faster.
-    assert!(slowest.0 < 1500, "three pictures took {} ms: {}", slowest.0, slowest.1);
+    assert!(
+        slowest.0 < 1500,
+        "three pictures took {} ms: {}",
+        slowest.0,
+        slowest.1
+    );
 }
 
 #[test]
@@ -128,7 +203,9 @@ fn many_clients_at_once() {
     let clients: Vec<_> = (0..24)
         .map(|i| {
             let site = if i % 2 == 0 { &plain } else { &secure };
-            let urls: Vec<String> = (0..60).map(|n| site.url(&format!("/client/{i}/{n}"))).collect();
+            let urls: Vec<String> = (0..60)
+                .map(|n| site.url(&format!("/client/{i}/{n}")))
+                .collect();
             window.curl_later(&urls.iter().map(String::as_str).collect::<Vec<_>>())
         })
         .collect();
@@ -137,7 +214,13 @@ fn many_clients_at_once() {
         assert_eq!((answer.status, answer.error.as_str()), (200, ""));
     }
     window.wait("all of them", |w| w.app.history.entries.len() == 24 * 60);
-    let mut paths: Vec<_> = window.app.history.entries.iter().map(|e| e.path.clone()).collect();
+    let mut paths: Vec<_> = window
+        .app
+        .history
+        .entries
+        .iter()
+        .map(|e| e.path.clone())
+        .collect();
     paths.sort();
     paths.dedup();
     assert_eq!(paths.len(), 24 * 60);

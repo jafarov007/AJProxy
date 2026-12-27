@@ -18,7 +18,7 @@ what. `cargo test` alone runs the unit tests and all scenarios.
 | Looks, `src/testing/looks` | Every page in both looks, compared with small pictures that somebody has approved. One changed letter is noticed. |
 | Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
 | Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
-| Linter and known holes | `cargo clippy` without warnings, `cargo audit`. |
+| Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
 | Other systems | The types of the code for Windows and macOS fit together (`tools/other_systems.py`). Nothing of it is run. |
 
 The boxes have no network and do not see your files. The internet is

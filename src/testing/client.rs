@@ -52,24 +52,45 @@ impl Answer {
 
 pub fn curl(args: &[&str]) -> Answer {
     let output = Command::new("curl")
-        .args(["-sS", "-i", "--suppress-connect-headers", "--max-time", "60", "--noproxy", ""])
+        .args([
+            "-sS",
+            "-i",
+            "--suppress-connect-headers",
+            "--max-time",
+            "60",
+            "--noproxy",
+            "",
+        ])
         .args(args)
         .stdin(Stdio::null())
         .output()
         .expect("curl has to be installed");
-    parse(&output.stdout, String::from_utf8_lossy(&output.stderr).trim().to_string())
+    parse(
+        &output.stdout,
+        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    )
 }
 
 pub fn parse(mut raw: &[u8], error: String) -> Answer {
     loop {
         let Some(end) = memchr::memmem::find(raw, b"\r\n\r\n") else {
-            return Answer { status: 0, head: String::new(), body: raw.to_vec(), error };
+            return Answer {
+                status: 0,
+                head: String::new(),
+                body: raw.to_vec(),
+                error,
+            };
         };
         let head = String::from_utf8_lossy(&raw[..end]).into_owned();
         let status = status_of(&head);
         raw = &raw[end + 4..];
         if status / 100 != 1 || status == 101 {
-            return Answer { status, head, body: raw.to_vec(), error };
+            return Answer {
+                status,
+                head,
+                body: raw.to_vec(),
+                error,
+            };
         }
     }
 }
@@ -77,14 +98,23 @@ pub fn parse(mut raw: &[u8], error: String) -> Answer {
 impl Window {
     fn proxy_args(&self) -> [String; 4] {
         let cert = get_cert_path().to_string_lossy().into_owned();
-        ["-x".into(), format!("http://127.0.0.1:{}", self.port()), "--cacert".into(), cert]
+        [
+            "-x".into(),
+            format!("http://127.0.0.1:{}", self.port()),
+            "--cacert".into(),
+            cert,
+        ]
     }
 
     /// Sends a request through the proxy. The certificate of AJProxy has to
     /// be right, as for a browser that trusts it.
     pub fn curl(&self, args: &[&str]) -> Answer {
         let own = self.proxy_args();
-        let all: Vec<&str> = own.iter().map(String::as_str).chain(args.iter().copied()).collect();
+        let all: Vec<&str> = own
+            .iter()
+            .map(String::as_str)
+            .chain(args.iter().copied())
+            .collect();
         curl(&all)
     }
 
@@ -95,13 +125,18 @@ impl Window {
         for url in urls {
             self.curl(&[url]);
         }
-        self.wait("the requests in the history", |w| w.app.history.entries.len() >= count);
+        self.wait("the requests in the history", |w| {
+            w.app.history.entries.len() >= count
+        });
     }
 
     /// The same in the background, for requests that will be held.
     pub fn curl_later(&self, args: &[&str]) -> JoinHandle<Answer> {
         let own = self.proxy_args();
-        let all: Vec<String> = own.into_iter().chain(args.iter().map(|a| a.to_string())).collect();
+        let all: Vec<String> = own
+            .into_iter()
+            .chain(args.iter().map(|a| a.to_string()))
+            .collect();
         std::thread::spawn(move || curl(&all.iter().map(String::as_str).collect::<Vec<_>>()))
     }
 
@@ -110,7 +145,9 @@ impl Window {
     pub fn entry(&self, path: &str) -> std::sync::Arc<crate::models::HttpEntry> {
         let entries = &self.app.history.entries;
         let found = entries.iter().rev().find(|e| e.path.starts_with(path));
-        found.unwrap_or_else(|| panic!("no request to {path} was captured")).clone()
+        found
+            .unwrap_or_else(|| panic!("no request to {path} was captured"))
+            .clone()
     }
 }
 
@@ -133,7 +170,10 @@ impl Socket {
             true => {
                 let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
                 connector.set_ca_file(get_cert_path()).unwrap();
-                let stream = connector.build().connect("127.0.0.1", Wire::new(tcp)).unwrap();
+                let stream = connector
+                    .build()
+                    .connect("127.0.0.1", Wire::new(tcp))
+                    .unwrap();
                 Stream::Tls(Box::new(stream))
             }
         };
@@ -146,7 +186,10 @@ impl Socket {
         stream.get_mut().write_all(head.as_bytes()).unwrap();
         let head = read_head(&mut stream).unwrap().unwrap();
         assert_eq!(status_of(&head), 101, "{head}");
-        assert_eq!(header(&head, "sec-websocket-accept"), Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        assert_eq!(
+            header(&head, "sec-websocket-accept"),
+            Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        );
         Self { stream }
     }
 
@@ -169,7 +212,10 @@ impl Socket {
     /// Opcode and payload of the next message.
     pub fn receive(&mut self) -> io::Result<(u8, Vec<u8>)> {
         let frame = read_ws_frame(&mut self.stream)?;
-        assert!(frame.mask_key.is_none(), "servers do not mask their messages");
+        assert!(
+            frame.mask_key.is_none(),
+            "servers do not mask their messages"
+        );
         Ok((frame.opcode_u8, frame.payload))
     }
 

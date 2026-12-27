@@ -213,7 +213,8 @@ pub fn millis(time: &str) -> Option<i64> {
     // Days since 1970, counting years from March so that the leap day is last.
     let shifted = if month <= 2 { year - 1 } else { year };
     let from_march = (month + 9) % 12;
-    let days = 365 * shifted + shifted / 4 - shifted / 100 + shifted / 400
+    let days = 365 * shifted + shifted / 4 - shifted / 100
+        + shifted / 400
         + (from_march * 306 + 5) / 10
         + day
         - 719_469;
@@ -288,7 +289,10 @@ mod tests {
         let at = |time: &str| millis(time).unwrap();
         assert_eq!(at("1970-01-01 00:00:00.000"), 0);
         assert_eq!(at("2026-12-27 14:32:07.250"), 1_798_381_927_250);
-        assert_eq!(at("2024-03-01 00:00:00") - at("2024-02-29 23:59:59.900"), 100);
+        assert_eq!(
+            at("2024-03-01 00:00:00") - at("2024-02-29 23:59:59.900"),
+            100
+        );
         assert_eq!(clock(at("2026-12-27 14:32:07.250"), true), "14:32:07");
         assert_eq!(clock(at("2026-12-27 14:32:07.250"), false), "14:32");
         assert_eq!(millis("yesterday"), None);

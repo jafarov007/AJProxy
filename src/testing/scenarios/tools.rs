@@ -17,7 +17,13 @@ fn decoding_finds_the_steps() {
     let mut window = Window::open();
     // Base64 of an address with an encoded part.
     decoder(&mut window, "aWQlM0QxJTI2bmFtZSUzREJvYg==");
-    window.must_see(&["id=1&name=Bob", "Steps were found automatically", "Base64 decode", "URL decode", "Parameters"]);
+    window.must_see(&[
+        "id=1&name=Bob",
+        "Steps were found automatically",
+        "Base64 decode",
+        "URL decode",
+        "Parameters",
+    ]);
     window.click("Base64 decode");
     window.must_see(&["id%3D1%26name%3DBob"]);
     window.click("URL decode");
@@ -73,10 +79,19 @@ fn tokens_are_explained_and_checked() {
     let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
     let site = Site::http();
     let mut window = Window::open();
-    window.curl(&["-H", &format!("Authorization: Bearer {token}"), &site.url("/account")]);
+    window.curl(&[
+        "-H",
+        &format!("Authorization: Bearer {token}"),
+        &site.url("/account"),
+    ]);
     window.wait("the request", |w| !w.app.history.entries.is_empty());
     decoder(&mut window, token);
-    window.must_see(&["John Doe", "HS256, a shared secret", "First seen in request 1, /account", "not checked"]);
+    window.must_see(&[
+        "John Doe",
+        "HS256, a shared secret",
+        "First seen in request 1, /account",
+        "not checked",
+    ]);
     window.fill("Secret to check it with", "wrong");
     window.click("Check");
     window.must_see(&["does not match"]);
@@ -124,7 +139,11 @@ fn two_texts_are_compared() {
 fn captured_messages_are_compared() {
     let site = Site::http();
     let mut window = Window::open();
-    window.visit(&[site.url("/api/orders/1"), site.url("/api/orders/2"), site.url("/1")]);
+    window.visit(&[
+        site.url("/api/orders/1"),
+        site.url("/api/orders/2"),
+        site.url("/1"),
+    ]);
     window.go("Comparer");
     window.click_nth("Text", 0);
     window.fill("Number, host or path", "orders/1");
@@ -138,6 +157,9 @@ fn captured_messages_are_compared() {
     // The number that was typed comes before newer paths with this number.
     window.click("Request 2");
     window.fill("Number, host or path", "1");
-    let (first, second) = (window.leftmost("Response 1   /api/orders/1"), window.leftmost("Response 3   /1"));
+    let (first, second) = (
+        window.leftmost("Response 1   /api/orders/1"),
+        window.leftmost("Response 3   /1"),
+    );
     assert!(first.y < second.y);
 }

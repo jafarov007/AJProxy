@@ -1,4 +1,3 @@
-use std::time::Instant;
 use crate::capture::{Log, Snapshot};
 use crate::models::WsRecord;
 use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
@@ -9,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Instant;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_HOLD_ID: AtomicU32 = AtomicU32::new(1);
@@ -156,21 +156,26 @@ impl Default for NoiseFilterFlags {
 }
 
 static ARCHIVES: LazyLock<Mutex<Archives>> = LazyLock::new(Mutex::default);
-static TRAFFIC: LazyLock<Mutex<Log<HttpEntry>>> = LazyLock::new(|| Mutex::new(Log::new(512 << 20, 50_000)));
+static TRAFFIC: LazyLock<Mutex<Log<HttpEntry>>> =
+    LazyLock::new(|| Mutex::new(Log::new(512 << 20, 50_000)));
 pub static PENDING_INTERCEPTS: Mutex<Vec<PendingIntercept>> = Mutex::new(Vec::new());
 pub static MATCH_REPLACE_RULES: Mutex<Vec<InterceptRule>> = Mutex::new(Vec::new());
 pub static HEADER_INJECTION_RULES: Mutex<Vec<HeaderInjectionRule>> = Mutex::new(Vec::new());
-pub static NOISE_FILTER_SETTINGS: LazyLock<Mutex<NoiseFilterFlags>> = LazyLock::new(|| Mutex::new(NoiseFilterFlags::default()));
+pub static NOISE_FILTER_SETTINGS: LazyLock<Mutex<NoiseFilterFlags>> =
+    LazyLock::new(|| Mutex::new(NoiseFilterFlags::default()));
 pub static PASSTHROUGH_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub static WS_SCOPE_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WS_CONNECTIONS: Mutex<Vec<WsConnection>> = Mutex::new(Vec::new());
-static WS_FRAMES: LazyLock<Mutex<Log<WsFrameEntry>>> = LazyLock::new(|| Mutex::new(Log::new(256 << 20, 50_000)));
+static WS_FRAMES: LazyLock<Mutex<Log<WsFrameEntry>>> =
+    LazyLock::new(|| Mutex::new(Log::new(256 << 20, 50_000)));
 pub static PENDING_WS_FRAMES: Mutex<Vec<PendingWsFrame>> = Mutex::new(Vec::new());
 
 /// Notes why a connection ended. The first reason stays.
 pub fn set_closed(id: u32, reason: &str) {
     change_sockets(|connections, _| {
-        let connection = connections.iter_mut().find(|c| c.id == id && c.status == "Active")?;
+        let connection = connections
+            .iter_mut()
+            .find(|c| c.id == id && c.status == "Active")?;
         connection.status = reason.to_string();
         Some(WsRecord::Connection(connection.clone()))
     });
@@ -237,8 +242,10 @@ pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut archives = ARCHIVES
         .lock()
         .map_err(|_| io::Error::other("not available"))?;
-    let (traffic, entries, kept_traffic) = Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
-    let (sockets, records, kept_sockets) = Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
+    let (traffic, entries, kept_traffic) =
+        Archive::<HttpEntry>::open(dir.join("http_history.dat"))?;
+    let (sockets, records, kept_sockets) =
+        Archive::<WsRecord>::open(dir.join("websocket_history.dat"))?;
 
     if let Ok(mut log) = TRAFFIC.lock() {
         let current = log.entries();
@@ -434,7 +441,9 @@ pub fn push_captured_entry(entry: HttpEntry) {
         }
         if let Ok(mut traffic) = TRAFFIC.lock() {
             traffic.push(entry, size);
-            if let Some(archive) = archive.filter(|a| traffic.has_dropped() && a.is_bloated(traffic.bytes())) {
+            if let Some(archive) =
+                archive.filter(|a| traffic.has_dropped() && a.is_bloated(traffic.bytes()))
+            {
                 archive.replace(traffic.entries(), traffic.bytes());
             }
         }

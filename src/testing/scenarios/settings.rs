@@ -16,7 +16,8 @@ fn listeners_can_be_added_moved_and_turned_off() {
     window.click("Add listener");
     window.wait("both listeners", |w| w.find_all("Running").len() == 2);
     let second = window.app.settings.listeners[1].bind_port;
-    let through = |port: u16| curl(&["-x", &format!("http://127.0.0.1:{port}"), &site.url("/")]).status;
+    let through =
+        |port: u16| curl(&["-x", &format!("http://127.0.0.1:{port}"), &site.url("/")]).status;
     assert_eq!((through(first), through(second)), (200, 200));
     window.must_see(&[&format!("127.0.0.1:{first} +1")]);
 
@@ -64,17 +65,31 @@ fn encrypted_traffic_can_stay_encrypted() {
     window.click_nth("HTTP/2", 0);
     window.wait_for("Running");
     let answer = window.curl(&["--http1.1", &site.url("/echo/two")]);
-    assert!(answer.text().starts_with("GET /echo/two HTTP/2"), "the server gets HTTP/2: {answer:?}");
+    assert!(
+        answer.text().starts_with("GET /echo/two HTTP/2"),
+        "the server gets HTTP/2: {answer:?}"
+    );
 
     window.click("Decrypt TLS");
     window.wait_for("Running");
     let trusted = crate::storage::dir().join("site.pem");
     std::fs::write(&trusted, site.authority.cert.to_pem().unwrap()).unwrap();
     let proxy = format!("http://127.0.0.1:{}", window.port());
-    let answer = curl(&["-x", &proxy, "--cacert", trusted.to_str().unwrap(), &site.url("/private")]);
+    let answer = curl(&[
+        "-x",
+        &proxy,
+        "--cacert",
+        trusted.to_str().unwrap(),
+        &site.url("/private"),
+    ]);
     assert_eq!((answer.status, answer.error.as_str()), (200, ""));
     window.settle();
-    assert!(window.app.history.entries.iter().all(|e| e.path != "/private"));
+    assert!(window
+        .app
+        .history
+        .entries
+        .iter()
+        .all(|e| e.path != "/private"));
 }
 
 #[test]
@@ -95,13 +110,30 @@ fn rules_change_requests() {
         if kind != "Header" {
             let last = window.find_all("Header").len();
             let kinds = window.find_all("Header");
-            let at = kinds.iter().filter(|r| r.left() < 400.0).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+            let at = kinds
+                .iter()
+                .filter(|r| r.left() < 400.0)
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap();
             assert!(last > 0);
             window.click_at(at.center());
             // Only the present kind has a check mark.
-            let marks: Vec<_> = window.find_all(icon::CHECK).into_iter().filter(|r| r.left() > at.left() && r.right() < at.right() + 120.0).collect();
+            let marks: Vec<_> = window
+                .find_all(icon::CHECK)
+                .into_iter()
+                .filter(|r| r.left() > at.left() && r.right() < at.right() + 120.0)
+                .collect();
             assert_eq!(marks.len(), 1, "{marks:?}");
-            assert!((marks[0].center().y - window.find_all("Header").iter().map(|r| r.center().y).fold(0.0, f32::max)).abs() < 40.0);
+            assert!(
+                (marks[0].center().y
+                    - window
+                        .find_all("Header")
+                        .iter()
+                        .map(|r| r.center().y)
+                        .fold(0.0, f32::max))
+                .abs()
+                    < 40.0
+            );
             window.click(kind);
         }
     }
@@ -111,8 +143,16 @@ fn rules_change_requests() {
     window.curl(&["-d", "role=user", &site.url("/old/path")]);
     let request = site.wait_for("/new/path");
     assert_eq!(request.body, b"role=admin");
-    assert!(request.head.contains("Content-Length: 10"), "{}", request.head);
-    assert!(request.head.contains("User-Agent: browser/"), "{}", request.head);
+    assert!(
+        request.head.contains("Content-Length: 10"),
+        "{}",
+        request.head
+    );
+    assert!(
+        request.head.contains("User-Agent: browser/"),
+        "{}",
+        request.head
+    );
     assert!(request.head.contains("X-Audit: 42"), "{}", request.head);
     window.wait("the uses", |w| w.find_all("Used once").len() == 4);
     for _ in 0..4 {
@@ -142,7 +182,10 @@ fn the_certificate_can_be_replaced_and_moved() {
     window.must_see(&["Certificate exported"]);
     let exported = std::fs::read(keys.join("ajproxy_ca.crt")).unwrap();
     assert_eq!(exported, old);
-    assert!(!String::from_utf8(exported).unwrap().contains("PRIVATE"), "the key stays here");
+    assert!(
+        !String::from_utf8(exported).unwrap().contains("PRIVATE"),
+        "the key stays here"
+    );
 
     window.click("Create new");
     window.click("Replace certificate");
@@ -152,12 +195,35 @@ fn the_certificate_can_be_replaced_and_moved() {
     assert_eq!(window.curl(&[&site.url("/")]).status, 200);
     let proxy = format!("http://127.0.0.1:{}", window.port());
     let before = keys.join("ca_cert_v2.pem");
-    assert_eq!(curl(&["-x", &proxy, "--cacert", before.to_str().unwrap(), &site.url("/")]).status, 0);
+    assert_eq!(
+        curl(&[
+            "-x",
+            &proxy,
+            "--cacert",
+            before.to_str().unwrap(),
+            &site.url("/")
+        ])
+        .status,
+        0
+    );
 
-    answer_next(Some(vec![keys.join("ca_cert_v2.pem"), keys.join("ca_key_v2.pem")]));
+    answer_next(Some(vec![
+        keys.join("ca_cert_v2.pem"),
+        keys.join("ca_key_v2.pem"),
+    ]));
     window.click("Import");
     window.must_see(&["Certificate imported"]);
-    assert_eq!(curl(&["-x", &proxy, "--cacert", before.to_str().unwrap(), &site.url("/")]).status, 200);
+    assert_eq!(
+        curl(&[
+            "-x",
+            &proxy,
+            "--cacert",
+            before.to_str().unwrap(),
+            &site.url("/")
+        ])
+        .status,
+        200
+    );
     // Files that do not belong together change nothing.
     std::fs::write(keys.join("wrong.pem"), "nonsense").unwrap();
     answer_next(Some(vec![keys.join("wrong.pem")]));

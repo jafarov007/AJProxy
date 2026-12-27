@@ -164,7 +164,9 @@ impl Window {
     pub fn find_all(&self, text: &str) -> Vec<Rect> {
         let mut found: Vec<Rect> = vec![];
         for seen in &self.texts {
-            let is_new = found.iter().all(|other| other.center().distance(seen.rect.center()) > 3.0);
+            let is_new = found
+                .iter()
+                .all(|other| other.center().distance(seen.rect.center()) > 3.0);
             if seen.text == text && seen.rect.center().x > RAIL && is_new {
                 found.push(seen.rect);
             }
@@ -176,7 +178,10 @@ impl Window {
     fn find(&self, text: &str) -> Rect {
         match self.find_all(text)[..] {
             [only] => only,
-            ref found => self.give_up(&format!("{text:?} is there {} times: {found:?}", found.len())),
+            ref found => self.give_up(&format!(
+                "{text:?} is there {} times: {found:?}",
+                found.len()
+            )),
         }
     }
 
@@ -193,7 +198,9 @@ impl Window {
         let mut found: Vec<_> = self
             .texts
             .iter()
-            .filter(|seen| (seen.rect.left() - head.left()).abs() < 2.0 && seen.rect.top() > head.bottom())
+            .filter(|seen| {
+                (seen.rect.left() - head.left()).abs() < 2.0 && seen.rect.top() > head.bottom()
+            })
             .collect();
         found.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
         found.iter().map(|seen| seen.text.clone()).collect()
@@ -201,11 +208,20 @@ impl Window {
 
     /// Everything that can be read, from the top to the bottom.
     pub fn read(&self) -> String {
-        let mut texts: Vec<_> = self.texts.iter().filter(|seen| seen.rect.left() > RAIL).collect();
+        let mut texts: Vec<_> = self
+            .texts
+            .iter()
+            .filter(|seen| seen.rect.left() > RAIL)
+            .collect();
         texts.sort_by_key(|seen| (seen.rect.center().y as i32 / 6, seen.rect.left() as i32));
         let line = |seen: &&Seen| {
             let at = seen.rect.left_center();
-            format!("{:>5.0},{:<4.0} {}", at.x, at.y, seen.text.chars().take(160).collect::<String>())
+            format!(
+                "{:>5.0},{:<4.0} {}",
+                at.x,
+                at.y,
+                seen.text.chars().take(160).collect::<String>()
+            )
         };
         texts.iter().map(line).collect::<Vec<_>>().join("\n")
     }
@@ -214,7 +230,9 @@ impl Window {
     #[track_caller]
     pub fn wait(&mut self, what: &str, is_done: impl Fn(&mut Self) -> bool) {
         let started = Instant::now();
-        let patience = std::env::var("SCENARIO_PATIENCE").ok().and_then(|text| text.parse().ok());
+        let patience = std::env::var("SCENARIO_PATIENCE")
+            .ok()
+            .and_then(|text| text.parse().ok());
         let patience = Duration::from_secs(patience.unwrap_or(PATIENCE));
         loop {
             self.frame(vec![]);
@@ -262,7 +280,12 @@ impl Window {
     fn press(&mut self, at: Pos2, button: PointerButton, modifiers: Modifiers) {
         self.frame(vec![Event::PointerMoved(at)]);
         for pressed in [true, false] {
-            let event = Event::PointerButton { pos: at, button, pressed, modifiers };
+            let event = Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers,
+            };
             self.frame_with(vec![event], modifiers);
         }
         self.settle();
@@ -304,7 +327,10 @@ impl Window {
             let way = rect.center() - around;
             way.x.abs() + way.y.abs() * 10.0
         };
-        let found = self.find_all(text).into_iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let found = self
+            .find_all(text)
+            .into_iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)));
         match found {
             Some(rect) => rect.center(),
             None => self.give_up(&format!("{text:?} is missing next to {other:?}")),
@@ -314,7 +340,10 @@ impl Window {
     /// The leftmost text that is exactly this one, for lists beside a table.
     #[track_caller]
     pub fn leftmost(&self, text: &str) -> Pos2 {
-        let found = self.find_all(text).into_iter().min_by(|a, b| a.left().total_cmp(&b.left()));
+        let found = self
+            .find_all(text)
+            .into_iter()
+            .min_by(|a, b| a.left().total_cmp(&b.left()));
         match found {
             Some(rect) => rect.center(),
             None => self.give_up(&format!("{text:?} is missing")),
@@ -323,7 +352,10 @@ impl Window {
 
     #[track_caller]
     pub fn topmost(&self, text: &str) -> Pos2 {
-        let found = self.find_all(text).into_iter().min_by(|a, b| a.top().total_cmp(&b.top()));
+        let found = self
+            .find_all(text)
+            .into_iter()
+            .min_by(|a, b| a.top().total_cmp(&b.top()));
         match found {
             Some(rect) => rect.center(),
             None => self.give_up(&format!("{text:?} is missing")),
@@ -344,7 +376,10 @@ impl Window {
     /// Opens a page with the navigation.
     #[track_caller]
     pub fn go(&mut self, page: &str) {
-        let found = self.texts.iter().find(|seen| seen.text == page && seen.rect.center().x < RAIL);
+        let found = self
+            .texts
+            .iter()
+            .find(|seen| seen.text == page && seen.rect.center().x < RAIL);
         let Some(at) = found.map(|seen| seen.rect.center()) else {
             self.give_up(&format!("there is no page {page:?}"));
         };
@@ -390,7 +425,13 @@ impl Window {
 
     fn key_with(&mut self, modifiers: Modifiers, key: Key) {
         for pressed in [true, false] {
-            let event = Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            let event = Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
             self.frame_with(vec![event], modifiers);
         }
         self.settle();
@@ -422,7 +463,10 @@ impl Window {
     /// The same for the lowest of several fields.
     #[track_caller]
     pub fn fill_last(&mut self, text: &str, new: &str) {
-        let last = self.find_all(text).into_iter().max_by(|a, b| a.top().total_cmp(&b.top()));
+        let last = self
+            .find_all(text)
+            .into_iter()
+            .max_by(|a, b| a.top().total_cmp(&b.top()));
         match last {
             Some(rect) => self.fill_at(rect.left_center() + vec2(2.0, 0.0), new),
             None => self.give_up(&format!("{text:?} is missing")),
@@ -446,7 +490,10 @@ impl Window {
     /// Replaces everything in the editor that has the focus.
     #[track_caller]
     pub fn replace_editor(&mut self, new: &str) {
-        assert!(self.ctx.memory(|m| m.focused()).is_some(), "nothing has the focus");
+        assert!(
+            self.ctx.memory(|m| m.focused()).is_some(),
+            "nothing has the focus"
+        );
         self.ctrl(Key::A);
         self.frame(vec![Event::Paste(new.to_string())]);
         self.settle();
@@ -471,7 +518,11 @@ impl Window {
             self.ctrl(Key::A);
             self.frame(vec![Event::Paste(changed.clone())]);
             self.settle();
-            if self.texts.iter().any(|seen| seen.text.replace("\r\n", "\n") == changed.replace("\r\n", "\n")) {
+            if self
+                .texts
+                .iter()
+                .any(|seen| seen.text.replace("\r\n", "\n") == changed.replace("\r\n", "\n"))
+            {
                 return;
             }
         }
@@ -498,7 +549,10 @@ fn collect(shape: &Shape, clip: Rect, out: &mut Vec<Seen>) {
             let rect = whole.intersect(clip);
             let is_visible = rect.width() > 1.0 && rect.height() > whole.height().min(12.0) * 0.5;
             if is_visible && !text.galley.text().is_empty() {
-                out.push(Seen { text: text.galley.text().to_string(), rect });
+                out.push(Seen {
+                    text: text.galley.text().to_string(),
+                    rect,
+                });
             }
         }
         _ => {}

@@ -27,7 +27,9 @@ fn open(window: &mut Window, site: &Site, template: &str, sets: &[&str]) {
 
 fn run(window: &mut Window, count: usize) {
     window.click("Start attack");
-    window.wait("the end of the attack", |w| w.app.bruteforce_state.attack.is_none());
+    window.wait("the end of the attack", |w| {
+        w.app.bruteforce_state.attack.is_none()
+    });
     let count = crate::ui::kit::thousands(count);
     window.must_see(&[&format!("{count} of {count}")]);
 }
@@ -40,11 +42,28 @@ fn the_right_password_stands_out() {
     let site = Site::http();
     let mut window = Window::open();
     let template = LOGIN.replace("§bob§", "bob");
-    open(&mut window, &site, &template, &["wrong\n1234\nsecret\nletmein"]);
+    open(
+        &mut window,
+        &site,
+        &template,
+        &["wrong\n1234\nsecret\nletmein"],
+    );
     run(&mut window, 4);
-    let mut bodies: Vec<_> = site.received().iter().map(|r| String::from_utf8(r.body.clone()).unwrap()).collect();
+    let mut bodies: Vec<_> = site
+        .received()
+        .iter()
+        .map(|r| String::from_utf8(r.body.clone()).unwrap())
+        .collect();
     bodies.sort();
-    assert_eq!(bodies, ["user=bob&pw=1234", "user=bob&pw=letmein", "user=bob&pw=secret", "user=bob&pw=wrong"]);
+    assert_eq!(
+        bodies,
+        [
+            "user=bob&pw=1234",
+            "user=bob&pw=letmein",
+            "user=bob&pw=secret",
+            "user=bob&pw=wrong"
+        ]
+    );
     // The odd answer comes first.
     let first = window.column("#")[0].clone();
     assert_eq!(first, "3", "the odd answer comes first");
@@ -77,7 +96,12 @@ fn every_kind_of_attack_combines_as_it_should() {
         run(&mut window, expected.len());
         let mut sent: Vec<_> = site.received()[before..]
             .iter()
-            .map(|r| String::from_utf8(r.body.clone()).unwrap().replace("user=", "").replace("&pw=", " "))
+            .map(|r| {
+                String::from_utf8(r.body.clone())
+                    .unwrap()
+                    .replace("user=", "")
+                    .replace("&pw=", " ")
+            })
             .collect();
         sent.sort();
         assert_eq!(sent, expected, "{kind}");
@@ -93,9 +117,17 @@ fn every_kind_of_attack_combines_as_it_should() {
 fn attacks_can_be_stopped_and_mistakes_are_explained() {
     let site = Site::http();
     let mut window = Window::open();
-    open(&mut window, &site, "GET /slow/§100§ HTTP/1.1\r\nHost: {host}\r\n\r\n", &[]);
+    open(
+        &mut window,
+        &site,
+        "GET /slow/§100§ HTTP/1.1\r\nHost: {host}\r\n\r\n",
+        &[],
+    );
     window.click("Start attack");
-    window.must_see(&["Add payloads for the marked positions first", icon_fill::WARNING]);
+    window.must_see(&[
+        "Add payloads for the marked positions first",
+        icon_fill::WARNING,
+    ]);
     window.click_nth("Clear", 0);
     window.must_not_see(&["§100§"]);
     window.click("Start attack");
@@ -111,12 +143,17 @@ fn attacks_can_be_stopped_and_mistakes_are_explained() {
     window.must_see(&["Enter a target such as https://example.com"]);
     window.fill("not a target", &site.url(""));
     window.click("Start attack");
-    window.wait("some answers", |w| w.app.bruteforce_state.results.len() >= 5);
+    window.wait("some answers", |w| {
+        w.app.bruteforce_state.results.len() >= 5
+    });
     window.click("Stop");
     window.must_see(&["Start attack"]);
     let sent = site.received().len();
     std::thread::sleep(std::time::Duration::from_millis(700));
-    assert!(site.received().len() <= sent + 5, "requests on the way may still arrive, but no new ones");
+    assert!(
+        site.received().len() <= sent + 5,
+        "requests on the way may still arrive, but no new ones"
+    );
 }
 
 #[test]
@@ -133,7 +170,13 @@ fn positions_can_be_marked_and_results_used() {
     window.edit("id=1", "id=§1§");
     run(&mut window, 1);
     // What has a meaning in addresses is encoded.
-    assert!(site.received()[0].target().starts_with("/echo/x?id=a%20b%26c&sort=up"), "{}", site.received()[0].head);
+    assert!(
+        site.received()[0]
+            .target()
+            .starts_with("/echo/x?id=a%20b%26c&sort=up"),
+        "{}",
+        site.received()[0].head
+    );
     window.click("URL-encode in URLs and forms");
     // A click on the list turns it into an editor.
     window.click_at(window.leftmost("a b&c"));
@@ -153,7 +196,12 @@ fn many_requests_run_at_once() {
     let site = Site::http();
     let mut window = Window::open();
     let list: String = (0..3000).map(|i| format!("{i}\n")).collect();
-    open(&mut window, &site, "GET /api/orders/§1§ HTTP/1.1\r\nHost: {host}\r\n\r\n", &[&list]);
+    open(
+        &mut window,
+        &site,
+        "GET /api/orders/§1§ HTTP/1.1\r\nHost: {host}\r\n\r\n",
+        &[&list],
+    );
     window.app.bruteforce_state.parallel = 32;
     run(&mut window, 3000);
     let mut ids: Vec<u32> = site

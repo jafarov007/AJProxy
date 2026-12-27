@@ -258,7 +258,11 @@ mod tests {
         gzip.write_all(&[b'x'; 50_000]).unwrap();
         let body = gzip.finish().unwrap();
         let part = decode_content(&head("gzip"), &body[..40_000]).unwrap();
-        assert!(part.len() > 10_000 && part.iter().all(|byte| *byte == b'x'), "{}", part.len());
+        assert!(
+            part.len() > 10_000 && part.iter().all(|byte| *byte == b'x'),
+            "{}",
+            part.len()
+        );
         assert_eq!(decode_content("HTTP/1.1 200 OK", b"x"), None);
     }
 }

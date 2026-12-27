@@ -46,11 +46,18 @@ fn on_response(request, response) {
     assert_eq!(answer.status, 200, "{answer:?}");
     let answer = window.curl(&[&site.url("/json")]);
     assert!(answer.text().contains("\"changed\""), "{answer:?}");
-    assert_eq!(answer.header("content-length"), Some(answer.body.len().to_string().as_str()));
+    assert_eq!(
+        answer.header("content-length"),
+        Some(answer.body.len().to_string().as_str())
+    );
     window.curl(&["-d", "a=1", &site.url("/form")]);
     let request = site.wait_for("/form");
     assert_eq!(request.body, b"a=1&more=1");
-    assert!(request.head.contains("X-Added: by script"), "{}", request.head);
+    assert!(
+        request.head.contains("X-Added: by script"),
+        "{}",
+        request.head
+    );
     window.click_nth("Log", 0);
     window.must_see(&["saw /form"]);
     // Off again.
@@ -130,9 +137,15 @@ fn edits_are_not_lost_by_accident() {
     for number in 1..5 {
         window.click("New extension");
         window.must_see(&["My extension"]);
-        assert_eq!(window.app.extensions.selected.as_deref(), Some(format!("extension-{}", number + 1).as_str()));
+        assert_eq!(
+            window.app.extensions.selected.as_deref(),
+            Some(format!("extension-{}", number + 1).as_str())
+        );
         let row = window.find_all(&(4 + number).to_string());
-        assert!(row.iter().any(|row| row.bottom() < 290.0), "the new one is not in view");
+        assert!(
+            row.iter().any(|row| row.bottom() < 290.0),
+            "the new one is not in view"
+        );
     }
     window.scroll(egui::pos2(400.0, 200.0), -40.0);
     window.click("Secrets in responses");
@@ -142,7 +155,11 @@ fn edits_are_not_lost_by_accident() {
     let folder = crate::storage::dir().join("extensions");
     assert!(folder.join("secrets-1.rhai").exists());
     // Files that are changed elsewhere are read again.
-    std::fs::write(folder.join("other.rhai"), "// name: From a file\nfn on_request(request) { }").unwrap();
+    std::fs::write(
+        folder.join("other.rhai"),
+        "// name: From a file\nfn on_request(request) { }",
+    )
+    .unwrap();
     window.click("Reload");
     window.scroll(egui::pos2(400.0, 200.0), 20.0);
     window.must_see(&["From a file"]);

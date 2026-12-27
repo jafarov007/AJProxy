@@ -8,13 +8,27 @@ use crate::ui::kit::icon;
 
 /// Numbers of the requests in the list, from the top.
 fn shown(window: &Window) -> Vec<u32> {
-    window.column("#").iter().map(|number| number.parse().unwrap()).collect()
+    window
+        .column("#")
+        .iter()
+        .map(|number| number.parse().unwrap())
+        .collect()
 }
 
 fn with_traffic() -> (Site, Window) {
     let site = Site::http();
     let mut window = Window::open();
-    window.visit(&["/", "/json", "/api/orders/7", "/status/404", "/status/500", "/moved"].map(|p| site.url(p)));
+    window.visit(
+        &[
+            "/",
+            "/json",
+            "/api/orders/7",
+            "/status/404",
+            "/status/500",
+            "/moved",
+        ]
+        .map(|p| site.url(p)),
+    );
     window.curl(&["-X", "PURGE", &site.url("/cache?token=needle")]);
     window.go("History");
     window.wait_for("/cache");
@@ -27,7 +41,12 @@ fn searching_and_filtering() {
     let (_site, mut window) = with_traffic();
     assert_eq!(shown(&window), [7, 6, 5, 4, 3, 2, 1]);
     // Addresses, headers and bodies are searched, and Ctrl+F leads there.
-    for (text, found) in [("NEEDLE", vec![7]), ("thank you", vec![2]), ("location:", vec![6]), ("zzz", vec![])] {
+    for (text, found) in [
+        ("NEEDLE", vec![7]),
+        ("thank you", vec![2]),
+        ("location:", vec![6]),
+        ("zzz", vec![]),
+    ] {
         window.ctrl(Key::F);
         window.ctrl(Key::A);
         window.write(text);
@@ -95,14 +114,23 @@ fn sorting_by_every_column() {
             window.click(title);
             let order = shown(&window);
             let entries = order.iter().map(|id| {
-                let entry = window.app.history.entries.iter().find(|e| e.id == *id).unwrap();
+                let entry = window
+                    .app
+                    .history
+                    .entries
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .unwrap();
                 match value {
                     0 => format!("{:09}", entry.length),
                     1 => format!("{:09}", entry.duration_ms),
                     _ => entry.content_type.clone(),
                 }
             });
-            assert!(entries.is_sorted_by(|a, b| if is_up { a <= b } else { a >= b }), "{title}: {order:?}");
+            assert!(
+                entries.is_sorted_by(|a, b| if is_up { a <= b } else { a >= b }),
+                "{title}: {order:?}"
+            );
         }
     }
 }
@@ -121,10 +149,20 @@ fn reading_copying_and_comparing() {
     assert_eq!(window.copied, site.url("/json"));
     window.right_click("/json");
     window.click("Copy request");
-    assert!(window.copied.starts_with(&format!("GET {} HTTP/1.1\r\nHost: ", site.url("/json"))), "{}", window.copied);
+    assert!(
+        window
+            .copied
+            .starts_with(&format!("GET {} HTTP/1.1\r\nHost: ", site.url("/json"))),
+        "{}",
+        window.copied
+    );
     window.right_click("/json");
     window.click("Copy response");
-    assert!(window.copied.ends_with(r#""note":"thank you"}"#), "{}", window.copied);
+    assert!(
+        window.copied.ends_with(r#""note":"thank you"}"#),
+        "{}",
+        window.copied
+    );
 
     window.key(Key::ArrowDown);
     assert_eq!(window.app.selected_entry, Some(1));
@@ -194,7 +232,10 @@ fn exports_can_be_opened_again() {
         assert!(is_answered());
         window.must_see(&["Saved to"]);
         let text = std::fs::read_to_string(folder.join(name)).unwrap();
-        assert!(text.contains(&site.url("/cache?token=needle")), "{name}: {text}");
+        assert!(
+            text.contains(&site.url("/cache?token=needle")),
+            "{name}: {text}"
+        );
     }
     let table = std::fs::read_to_string(folder.join("ajproxy_history.csv")).unwrap();
     assert_eq!(table.lines().count(), 8);
@@ -219,7 +260,10 @@ fn exports_can_be_opened_again() {
     window.go("History");
     window.wait("the opened requests", |w| w.app.history.entries.len() == 7);
     let after = window.entry("/json");
-    assert_eq!((&after.url, &after.response_body), (&before.url, &before.response_body));
+    assert_eq!(
+        (&after.url, &after.response_body),
+        (&before.url, &before.response_body)
+    );
 
     std::fs::write(folder.join("broken.json"), "{ not traffic").unwrap();
     window.click("Clear");
@@ -235,7 +279,10 @@ fn exports_can_be_opened_again() {
 fn noise_is_hidden_but_still_passes() {
     let site = Site::http();
     let mut window = Window::open();
-    assert_eq!(window.curl(&[&site.url("/style.css")]).text(), "h1 { color: red }");
+    assert_eq!(
+        window.curl(&[&site.url("/style.css")]).text(),
+        "h1 { color: red }"
+    );
     window.curl(&[&site.url("/logo.png")]);
     window.go("History");
     window.wait_for("hidden as noise");

@@ -13,8 +13,7 @@ pub enum WsSubTab {
     Repeater,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WsOpcode {
     #[default]
     Text,
@@ -25,7 +24,6 @@ pub enum WsOpcode {
     Continuation,
     Unknown(u8),
 }
-
 
 impl WsOpcode {
     pub fn code(&self) -> u8 {

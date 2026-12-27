@@ -25,7 +25,9 @@ fn name_before(line: &str) -> Option<String> {
         rest.rsplit(['&', '?', ' ', ';', '"']).next()?
     } else if let Some(rest) = before.strip_suffix(':') {
         // A JSON key or a header.
-        rest.trim_end_matches(['"', ' ']).rsplit(['"', ' ', ',', '{']).next()?
+        rest.trim_end_matches(['"', ' '])
+            .rsplit(['"', ' ', ',', '{'])
+            .next()?
     } else {
         // Somewhere inside of a header.
         let (name, _) = line.split_once(": ")?;
@@ -160,11 +162,23 @@ mod tests {
         let template = "POST /§x§/b?user=§1§&page=§2§ HTTP/1.1\nCookie: a=b; session=§3§\nAuthorization: Bearer §4§\n\n{\"name\": \"§5§\", \"n\":§6§, \"name\": \"§7§\"}";
         assert_eq!(
             position_names(template),
-            ["Position 1", "user", "page", "session", "Authorization", "name", "n", "name 2"]
+            [
+                "Position 1",
+                "user",
+                "page",
+                "session",
+                "Authorization",
+                "name",
+                "n",
+                "name 2"
+            ]
         );
         assert_eq!(position_names("no § here"), [""; 0]);
         // What cannot be a name is not one.
-        assert_eq!(position_names(&format!("{}=§1§", "a".repeat(41))), ["Position 1"]);
+        assert_eq!(
+            position_names(&format!("{}=§1§", "a".repeat(41))),
+            ["Position 1"]
+        );
         assert_eq!(position_names("=§1§"), ["Position 1"]);
         assert_eq!(position_names("a/b=§1§"), ["Position 1"]);
     }

@@ -79,7 +79,11 @@ impl JsonFile {
     /// Starts to write. If the last writing is not done yet, this one has to
     /// wait for the next call. Problems are also told by the next call.
     pub fn save(&mut self, value: &impl Serialize) -> io::Result<()> {
-        if self.writing.as_ref().is_some_and(|writing| !writing.is_finished()) {
+        if self
+            .writing
+            .as_ref()
+            .is_some_and(|writing| !writing.is_finished())
+        {
             return Ok(());
         }
         self.finish()?;
@@ -97,7 +101,9 @@ impl JsonFile {
         let Some(writing) = self.writing.take() else {
             return Ok(());
         };
-        let result = writing.join().unwrap_or_else(|_| Err(io::Error::other("the writing stopped")));
+        let result = writing
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the writing stopped")));
         if result.is_err() {
             // Try again with the next call.
             self.saved.clear();
@@ -160,7 +166,9 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let open = |path: &Path| private(OpenOptions::new().read(true).write(true).create(true)).open(path);
+        let open = |path: &Path| {
+            private(OpenOptions::new().read(true).write(true).create(true)).open(path)
+        };
         // The file with the records can be replaced, this one stays.
         let in_use = open(&path.with_extension("lock"))?;
         lock(&in_use)?;
@@ -299,7 +307,10 @@ fn lock(file: &File) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Err(io::Error::new(io::ErrorKind::WouldBlock, "another AJProxy is using it"))
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "another AJProxy is using it",
+    ))
 }
 
 fn report(result: io::Result<()>) {
@@ -332,7 +343,10 @@ fn read_records<T: DeserializeOwned>(file: &File) -> io::Result<Content<T>> {
         is_damaged: false,
     };
     let mut magic = Vec::new();
-    input.by_ref().take(MAGIC.len() as u64).read_to_end(&mut magic)?;
+    input
+        .by_ref()
+        .take(MAGIC.len() as u64)
+        .read_to_end(&mut magic)?;
     if magic != MAGIC {
         // New, cut off right at the start, or written by another version.
         content.is_damaged = !MAGIC.starts_with(&magic);
@@ -390,11 +404,14 @@ fn find_record<T: DeserializeOwned>(data: &[u8]) -> Option<usize> {
 fn rewrite(path: &Path, records: &[impl Serialize]) -> io::Result<File> {
     let temporary = path.with_extension("new");
     let _ = fs::remove_file(&temporary);
-    let file = private(OpenOptions::new().read(true).write(true).create_new(true)).open(&temporary)?;
+    let file =
+        private(OpenOptions::new().read(true).write(true).create_new(true)).open(&temporary)?;
     lock(&file)?;
     let mut out = BufWriter::new(&file);
     out.write_all(MAGIC)?;
-    records.iter().try_for_each(|record| write_record(&mut out, record))?;
+    records
+        .iter()
+        .try_for_each(|record| write_record(&mut out, record))?;
     out.flush()?;
     drop(out);
     file.sync_all()?;
@@ -463,7 +480,9 @@ mod tests {
         let entry = |id: u32| HttpEntry {
             id,
             // Not to be compressed, so that the size fills all places.
-            request_body: (0..300 * id).map(|n| (n * n * 7 / 5 + n * id) as u8).collect(),
+            request_body: (0..300 * id)
+                .map(|n| (n * n * 7 / 5 + n * id) as u8)
+                .collect(),
             ..Default::default()
         };
         let path = temporary("damaged.dat");
@@ -473,7 +492,12 @@ mod tests {
                 at + 4 + u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize
             })
         };
-        for (offset, what) in [(30, "the content"), (0, "the size"), (3, "the size, now huge"), (4, "the start")] {
+        for (offset, what) in [
+            (30, "the content"),
+            (0, "the size"),
+            (3, "the size, now huge"),
+            (4, "the start"),
+        ] {
             let _ = fs::remove_file(&path);
             drop(rewrite(&path, &[entry(1), entry(2), entry(3), entry(4)]).unwrap());
             let mut data = fs::read(&path).unwrap();
@@ -515,7 +539,10 @@ mod tests {
         archive.append(Arc::new(1000), 1 << 20);
         // Also while the file is being replaced.
         for _ in 0..3 {
-            assert!(Archive::<u64>::open(path.clone()).is_err(), "it is no longer locked");
+            assert!(
+                Archive::<u64>::open(path.clone()).is_err(),
+                "it is no longer locked"
+            );
         }
         drop(archive);
         let (archive, records, _) = Archive::<u64>::open(path).unwrap();
@@ -534,7 +561,10 @@ mod tests {
         });
         backlog.wait();
         let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(2), "{waited:?}");
+        assert!(
+            waited >= Duration::from_millis(100) && waited < Duration::from_secs(2),
+            "{waited:?}"
+        );
     }
 
     #[test]

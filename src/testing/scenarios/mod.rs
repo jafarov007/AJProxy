@@ -37,7 +37,13 @@ pub fn process(name: &str, home: &Path, ports: usize) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     let name = name.trim_start_matches("ajproxy::");
     command
-        .args([name, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            name,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("SCENARIO", name.rsplit("::").next().unwrap())
@@ -95,7 +101,10 @@ fn run(name: &str, number: usize) -> Result<(), String> {
     match status {
         Some(status) if status.success() && output.contains("1 passed") => Ok(()),
         Some(_) => Err(output),
-        None => Err(format!("took longer than {} s\n{output}", TIME_LIMIT.as_secs())),
+        None => Err(format!(
+            "took longer than {} s\n{output}",
+            TIME_LIMIT.as_secs()
+        )),
     }
 }
 
@@ -105,7 +114,9 @@ fn every_scenario() {
     assert!(!names.is_empty(), "no scenario has this name");
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![]);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 10);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(2, 10);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
@@ -115,7 +126,10 @@ fn every_scenario() {
                 };
                 let started = Instant::now();
                 let result = run(name, number);
-                results.lock().unwrap().push((number, result, started.elapsed()));
+                results
+                    .lock()
+                    .unwrap()
+                    .push((number, result, started.elapsed()));
             });
         }
     });

@@ -27,7 +27,14 @@ pub fn render(
         WsSubTab::History => history::render(ui, rect, page, history_state, connections, frames),
         WsSubTab::Intercept => intercept::render(ui, rect, page, intercept_state, connections),
         WsSubTab::Repeater => {
-            repeater::render(ui, rect, page, repeater_tabs, active_repeater_tab, connections);
+            repeater::render(
+                ui,
+                rect,
+                page,
+                repeater_tabs,
+                active_repeater_tab,
+                connections,
+            );
             None
         }
     };
@@ -188,7 +195,12 @@ fn short_url(url: &str) -> &str {
 fn tab_for(connection: &WsConnection, opcode: WsOpcode, payload: String) -> WsRepeaterTab {
     let mut tab = WsRepeaterTab::new(connection.url.clone(), opcode, payload);
     let path = short_url(&connection.url);
-    if let Some(name) = path.split('/').skip(1).filter(|part| !part.is_empty()).last() {
+    if let Some(name) = path
+        .split('/')
+        .skip(1)
+        .filter(|part| !part.is_empty())
+        .last()
+    {
         tab.name = name.to_string();
     }
     tab

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Align, CursorIcon, Rect, Rounding, ScrollArea, Sense, Stroke, TextFormat, Ui};
+use egui::{
+    pos2, vec2, Align, CursorIcon, Rect, Rounding, ScrollArea, Sense, Stroke, TextFormat, Ui,
+};
 
 use super::kit::*;
 use super::syntax::Language;
@@ -19,7 +21,9 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Arc
     let diff = difference(state);
     let gap = pal().gap;
     let parts = split_y(rect, &[52.0, 0.0], gap);
-    pane(ui, parts[0], "summary", |ui| summary(ui, parts[0], state, &diff, is_empty));
+    pane(ui, parts[0], "summary", |ui| {
+        summary(ui, parts[0], state, &diff, is_empty)
+    });
 
     if state.is_editing || state.left_text.is_empty() || state.right_text.is_empty() {
         let panes = split_x(parts[1], &[0.0, 0.0], gap_x());
@@ -178,7 +182,13 @@ fn summary(ui: &mut Ui, rect: Rect, state: &mut ComparerState, diff: &Diff, is_e
     });
 }
 
-fn side_header(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Arc<HttpEntry>], side: usize) -> Rect {
+fn side_header(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut ComparerState,
+    entries: &[Arc<HttpEntry>],
+    side: usize,
+) -> Rect {
     let (title, tone) = [("Original", Tone::Request), ("Changed", Tone::Response)][side];
     header(ui, rect, title, tone, |ui| {
         let ComparerState {
@@ -207,7 +217,9 @@ fn side_header(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Ar
             let fits = |e: &&Arc<HttpEntry>| {
                 query.is_empty()
                     || e.id.to_string().starts_with(&query)
-                    || format!("{}{}", e.host, e.path).to_lowercase().contains(&query)
+                    || format!("{}{}", e.host, e.path)
+                        .to_lowercase()
+                        .contains(&query)
             };
             let mut chosen = None;
             // The number that was typed comes before paths that contain it.
@@ -235,10 +247,22 @@ fn side_header(ui: &mut Ui, rect: Rect, state: &mut ComparerState, entries: &[Ar
                 search.clear();
             }
         });
-        muted(ui, format!("{} characters", thousands(text.chars().count())));
+        muted(
+            ui,
+            format!("{} characters", thousands(text.chars().count())),
+        );
         if has_both {
-            let button = ui.add(icon_btn(icon::PENCIL_SIMPLE).small().ghost().on(*is_editing));
-            let hint = if *is_editing { "Show the differences" } else { "Edit the texts" };
+            let button = ui.add(
+                icon_btn(icon::PENCIL_SIMPLE)
+                    .small()
+                    .ghost()
+                    .on(*is_editing),
+            );
+            let hint = if *is_editing {
+                "Show the differences"
+            } else {
+                "Edit the texts"
+            };
             if button.on_hover_text(hint).clicked() {
                 *is_editing = !*is_editing;
             }
@@ -284,7 +308,16 @@ impl View {
 
 /// Paints one side and returns how far it is scrolled.
 #[allow(clippy::too_many_arguments)]
-fn lines(ui: &mut Ui, rect: Rect, side: usize, diff: &Diff, view: &View, offset: f32, is_hex: bool, current: Option<usize>) -> f32 {
+fn lines(
+    ui: &mut Ui,
+    rect: Rect,
+    side: usize,
+    diff: &Diff,
+    view: &View,
+    offset: f32,
+    is_hex: bool,
+    current: Option<usize>,
+) -> f32 {
     let p = pal();
     let tone = [Tone::Request, Tone::Response][side];
     place(ui, rect, ("lines", side), |ui| {
@@ -322,7 +355,9 @@ fn lines(ui: &mut Ui, rect: Rect, side: usize, diff: &Diff, view: &View, offset:
                         false => text.number.to_string(),
                     };
                     cell(ui, number, Align::Max, &name, font(W::Mono, 11.0), p.t2);
-                    let galley = ui.fonts(|f| f.layout_job(job(text, row.is_same, tone, view.columns, is_hex)));
+                    let galley = ui.fonts(|f| {
+                        f.layout_job(job(text, row.is_same, tone, view.columns, is_hex))
+                    });
                     let y = at.top() + (ROW - LINE) / 2.0;
                     ui.painter()
                         .galley(pos2(at.left() + TEXT_LEFT, y), galley, p.t1);
@@ -350,7 +385,11 @@ fn job(side: &Side, is_same: bool, tone: Tone, columns: usize, is_hex: bool) -> 
     };
     let mut at = 0;
     for mark in &side.marks {
-        put(&side.text[at..mark.start], if at > 0 { room } else { 0.0 }, false);
+        put(
+            &side.text[at..mark.start],
+            if at > 0 { room } else { 0.0 },
+            false,
+        );
         put(&side.text[mark.clone()], room, true);
         at = mark.end;
     }
@@ -376,7 +415,14 @@ fn gap(ui: &Ui, rect: Rect) {
 }
 
 /// All rows at a glance. Returns where a click wants to go.
-fn minimap(ui: &mut Ui, rect: Rect, diff: &Diff, view: &View, offset: f32, height: f32) -> Option<f32> {
+fn minimap(
+    ui: &mut Ui,
+    rect: Rect,
+    diff: &Diff,
+    view: &View,
+    offset: f32,
+    height: f32,
+) -> Option<f32> {
     let p = pal();
     let count = view.rows.len();
     let top = rect.top() + 50.0;
