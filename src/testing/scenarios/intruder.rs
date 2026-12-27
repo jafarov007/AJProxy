@@ -27,9 +27,7 @@ fn open(window: &mut Window, site: &Site, template: &str, sets: &[&str]) {
 
 fn run(window: &mut Window, count: usize) {
     window.click("Start attack");
-    window.wait("the end of the attack", |w| {
-        w.app.bruteforce_state.attack.is_none()
-    });
+    window.wait("the end of the attack", |w| w.app.intruder.attack.is_none());
     let count = crate::ui::kit::thousands(count);
     window.must_see(&[&format!("{count} of {count}")]);
 }
@@ -143,9 +141,7 @@ fn attacks_can_be_stopped_and_mistakes_are_explained() {
     window.must_see(&["Enter a target such as https://example.com"]);
     window.fill("not a target", &site.url(""));
     window.click("Start attack");
-    window.wait("some answers", |w| {
-        w.app.bruteforce_state.results.len() >= 5
-    });
+    window.wait("some answers", |w| w.app.intruder.results.len() >= 5);
     window.click("Stop");
     window.must_see(&["Start attack"]);
     let sent = site.received().len();
@@ -202,7 +198,7 @@ fn many_requests_run_at_once() {
         "GET /api/orders/§1§ HTTP/1.1\r\nHost: {host}\r\n\r\n",
         &[&list],
     );
-    window.app.bruteforce_state.parallel = 32;
+    window.app.intruder.parallel = 32;
     run(&mut window, 3000);
     let mut ids: Vec<u32> = site
         .received()

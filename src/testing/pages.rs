@@ -199,7 +199,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         holding::REQUESTS.release(|_| true);
         camera.app.intercept_state.enabled = false;
     }
-    camera.app.active_tab = Tab::SiteMap;
+    camera.app.active_tab = Tab::TargetMap;
     if is_wanted("07-targetmap") {
         let origin = |host: &str| format!("https://{host}.acme.test");
         camera.app.target_map.collapsed = ["shop", "live", "cdn"].map(origin).into();
@@ -232,13 +232,13 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("08-repeater-empty", None);
         camera.app.active_repeater_tab = 0;
     }
-    camera.app.active_tab = Tab::BruteForce;
+    camera.app.active_tab = Tab::Intruder;
     if is_wanted("09-intruder") {
         camera.shoot("09-intruder-empty", None);
-        sample::attack(&mut camera.app.bruteforce_state);
+        sample::attack(&mut camera.app.intruder);
         camera.shoot("09-intruder", None);
-        camera.app.bruteforce_state.is_open = true;
-        camera.app.bruteforce_state.attack = None;
+        camera.app.intruder.is_open = true;
+        camera.app.intruder.attack = None;
         camera.shoot("09-intruder-detail", Some(pos2(730.0, 280.0)));
     }
     camera.app.active_tab = Tab::Decoder;
@@ -260,7 +260,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.comparer_state.diff_mode = DiffMode::Bytes;
         camera.shoot("11-comparer-bytes", None);
     }
-    camera.app.active_tab = Tab::Modules;
+    camera.app.active_tab = Tab::Extensions;
     if is_wanted("12-extensions") {
         camera.app.extensions = ExtensionsState::with(sample::installed());
         camera.app.extensions.select(Some("secrets".into()));

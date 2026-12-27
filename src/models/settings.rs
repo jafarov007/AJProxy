@@ -1,0 +1,144 @@
+//! What is kept between starts.
+
+use super::http::{HeaderInjectionRule, InterceptRule};
+use super::{IntruderState, RepeaterTab};
+
+/// The HTTP version that a listener uses inside TLS tunnels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Protocol {
+    /// What client and server agree on.
+    #[default]
+    Auto,
+    #[serde(rename = "HTTP/1.1")]
+    Http1,
+    /// HTTP/2 to every server that has it, whatever the client uses.
+    #[serde(rename = "HTTP/2")]
+    Http2,
+}
+
+impl Protocol {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [
+        (
+            Self::Auto,
+            "HTTP/1.1 and HTTP/2",
+            "The version that client and server agree on",
+        ),
+        (Self::Http1, "HTTP/1.1", "Never offers HTTP/2"),
+        (
+            Self::Http2,
+            "HTTP/2",
+            "Talks HTTP/2 to every server that has it, even for older clients",
+        ),
+    ];
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProxyListenerConfig {
+    pub enabled: bool,
+    pub bind_address: String,
+    pub bind_port: u16,
+    pub protocol: Protocol,
+    pub tls_mitm: bool,
+}
+
+impl ProxyListenerConfig {
+    pub fn address(&self) -> String {
+        match self.bind_address.trim() {
+            ip if ip.contains(':') => format!("[{ip}]:{}", self.bind_port),
+            ip => format!("{ip}:{}", self.bind_port),
+        }
+    }
+}
+
+impl Default for ProxyListenerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_address: "127.0.0.1".into(),
+            bind_port: 8080,
+            protocol: Protocol::Auto,
+            tls_mitm: true,
+        }
+    }
+}
+
+/// What browsers load for themselves, and videos.
+pub const PASSED_ON: &str =
+    "*.google.com, *.gstatic.com, *.googlevideo.com, *.gvt1.com, *.ytimg.com";
+/// The same in the first version, which passed the videos on without telling.
+pub const PASSED_ON_AT_FIRST: &str = "*.google.com, *.gstatic.com";
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub intercept_requests: bool,
+    pub intercept_responses: bool,
+    pub passthrough_hosts: String,
+    pub listeners: Vec<ProxyListenerConfig>,
+    /// Result of the last certificate action.
+    #[serde(skip)]
+    pub cert_message: Option<Result<String, String>>,
+    pub filter_scripts_styles_fonts: bool,
+    pub filter_images_media: bool,
+    pub filter_noisy_domains: bool,
+    pub match_rules: Vec<InterceptRule>,
+    pub header_injection_rules: Vec<HeaderInjectionRule>,
+    /// Hosts whose WebSocket messages may be held. Empty for all.
+    pub ws_scope_hosts: Vec<String>,
+    pub enabled_extensions: Vec<String>,
+    /// Whether traffic and open tabs are saved for the next start.
+    pub keep_traffic: bool,
+    pub sidebar_collapsed: bool,
+    pub appearance: crate::theme::Appearance,
+    /// Origins that the target map leaves out of the scope.
+    pub out_of_scope: std::collections::BTreeSet<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            intercept_requests: true,
+            intercept_responses: false,
+            passthrough_hosts: PASSED_ON.into(),
+            listeners: vec![ProxyListenerConfig::default()],
+            cert_message: None,
+            filter_scripts_styles_fonts: true,
+            filter_images_media: true,
+            filter_noisy_domains: true,
+            match_rules: vec![],
+            header_injection_rules: vec![],
+            ws_scope_hosts: vec![],
+            enabled_extensions: vec![],
+            keep_traffic: true,
+            sidebar_collapsed: false,
+            appearance: Default::default(),
+            out_of_scope: Default::default(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// The listener that the browser opened by AJProxy uses.
+    pub fn main_listener(&self) -> Option<&ProxyListenerConfig> {
+        self.listeners.iter().find(|listener| listener.enabled)
+    }
+
+    pub fn noise_flags(&self) -> crate::proxy::filters::NoiseFilterFlags {
+        crate::proxy::filters::NoiseFilterFlags {
+            filter_scripts_styles_fonts: self.filter_scripts_styles_fonts,
+            filter_images_media: self.filter_images_media,
+            filter_noisy_domains: self.filter_noisy_domains,
+        }
+    }
+}
+
+/// Open work that is kept between starts.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub repeater_tabs: Vec<RepeaterTab>,
+    pub sockets: Vec<super::WsRepeaterTab>,
+    pub intruder: IntruderState,
+    pub tests: std::collections::BTreeMap<String, usize>,
+}

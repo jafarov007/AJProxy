@@ -52,14 +52,14 @@ const PAGES: [Item; 9] = [
         "WebSockets",
     ),
     item(
-        Tab::SiteMap,
+        Tab::TargetMap,
         icon::TREE_STRUCTURE,
         icon_fill::TREE_STRUCTURE,
         "Target map",
     ),
     item(Tab::Repeater, icon::REPEAT, icon_fill::REPEAT, "Repeater"),
     item(
-        Tab::BruteForce,
+        Tab::Intruder,
         icon::CROSSHAIR,
         icon_fill::CROSSHAIR,
         "Intruder",
@@ -81,7 +81,7 @@ const PAGES: [Item; 9] = [
 const TOOLS: usize = 5;
 const BOTTOM: [Item; 2] = [
     item(
-        Tab::Modules,
+        Tab::Extensions,
         icon::PUZZLE_PIECE,
         icon_fill::PUZZLE_PIECE,
         "Extensions",

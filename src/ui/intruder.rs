@@ -12,7 +12,7 @@ use crate::net::message::message_text;
 use crate::targets;
 
 /// Returns a request that goes to Repeater.
-pub fn render(ui: &mut Ui, rect: Rect, state: &mut BruteForceState) -> Option<OutgoingRequest> {
+pub fn render(ui: &mut Ui, rect: Rect, state: &mut IntruderState) -> Option<OutgoingRequest> {
     let positions = intruder::position_names(&state.template.text);
     let sets = state.payload_sets.len().max(1);
     state.position_set_indices.truncate(positions.len());
@@ -64,7 +64,7 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut BruteForceState) -> Option<Ou
 }
 
 /// Moves finished requests into the result list.
-fn collect(state: &mut BruteForceState) {
+fn collect(state: &mut IntruderState) {
     let Some((finished, more)) = state.attack.as_ref().map(Attack::poll) else {
         return;
     };
@@ -82,7 +82,7 @@ fn collect(state: &mut BruteForceState) {
     }
 }
 
-fn store(outcome: Outcome, stored_bytes: &mut usize) -> BruteResult {
+fn store(outcome: Outcome, stored_bytes: &mut usize) -> AttackResult {
     /// Responses beyond this total keep their size but not their body.
     const MAX_STORED: usize = 256 * 1024 * 1024;
 
@@ -97,7 +97,7 @@ fn store(outcome: Outcome, stored_bytes: &mut usize) -> BruteResult {
             *stored_bytes += length;
         }
     }
-    BruteResult {
+    AttackResult {
         id: outcome.index + 1,
         payloads: outcome.payloads,
         status_code,
@@ -108,7 +108,7 @@ fn store(outcome: Outcome, stored_bytes: &mut usize) -> BruteResult {
     }
 }
 
-fn plan(state: &BruteForceState) -> Result<Plan, &'static str> {
+fn plan(state: &IntruderState) -> Result<Plan, &'static str> {
     if state.position_set_indices.is_empty() {
         return Err("Mark at least one position in the request first");
     }
@@ -138,7 +138,7 @@ fn plan(state: &BruteForceState) -> Result<Plan, &'static str> {
     Ok(plan)
 }
 
-fn start(ui: &Ui, state: &mut BruteForceState, positions: &[String]) {
+fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
     // Building the plan copies the payloads, so only do it when needed.
     match plan(state) {
         Ok(plan) => {
@@ -171,7 +171,7 @@ fn start(ui: &Ui, state: &mut BruteForceState, positions: &[String]) {
     }
 }
 
-fn config_bar(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[String]) {
+fn config_bar(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[String]) {
     let p = pal();
     let mut end = rect.right() - 10.0;
     let done = state.results.len();
@@ -253,7 +253,7 @@ fn span(seconds: f32) -> String {
     }
 }
 
-fn template_pane(ui: &mut Ui, rect: Rect, state: &mut BruteForceState) {
+fn template_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let mut add_marker = false;
     let mut selection = None;
     let mut change: Option<fn(&mut String)> = None;
@@ -313,9 +313,9 @@ fn count_payloads(set: &PayloadSet) -> usize {
     set.payloads_text.lines().filter(|l| !l.is_empty()).count()
 }
 
-fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[String]) {
+fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[String]) {
     let p = pal();
-    let BruteForceState {
+    let IntruderState {
         payload_sets: sets,
         active_set_index: active,
         position_set_indices: assigned,
@@ -480,7 +480,7 @@ struct Groups {
 }
 
 impl Groups {
-    fn new(results: &[BruteResult]) -> Self {
+    fn new(results: &[AttackResult]) -> Self {
         const MAX_SIZES: usize = 6;
         let mut counts: BTreeMap<u16, BTreeMap<usize, usize>> = BTreeMap::new();
         for result in results {
@@ -501,12 +501,12 @@ impl Groups {
         Self { list, mixed }
     }
 
-    fn key(&self, result: &BruteResult) -> Key {
+    fn key(&self, result: &AttackResult) -> Key {
         let is_mixed = self.mixed.contains(&result.status_code);
         (result.status_code, (!is_mixed).then_some(result.length))
     }
 
-    fn rank(&self, result: &BruteResult) -> usize {
+    fn rank(&self, result: &AttackResult) -> usize {
         let key = self.key(result);
         self.list
             .iter()
@@ -571,7 +571,7 @@ impl Grid {
     }
 }
 
-fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups) {
+fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
     let p = pal();
     let kind = state
         .plan
@@ -641,7 +641,7 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
         p.t2,
     );
 
-    let by_index: std::collections::HashMap<usize, &BruteResult> =
+    let by_index: std::collections::HashMap<usize, &AttackResult> =
         state.results.iter().map(|r| (r.id - 1, r)).collect();
     let selected = state.selected.map(|id| grid.place(&plan, id - 1));
     let mut clicked = None;
@@ -761,7 +761,7 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
     }
 }
 
-fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups) {
+fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
     let p = pal();
     let rest = header(ui, rect, "Answers that look the same", Tone::Plain, |ui| {
         if ui.available_width() > 54.0 {
@@ -820,7 +820,7 @@ fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Gr
     });
 }
 
-fn results(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups) {
+fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
     let p = pal();
     let is_wide = rect.width() > 700.0;
     let rest = header(ui, rect, "Results", Tone::Plain, |ui| {
@@ -982,7 +982,7 @@ fn results(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups
     }
 }
 
-fn is_shown(state: &BruteForceState, result: &BruteResult) -> bool {
+fn is_shown(state: &IntruderState, result: &AttackResult) -> bool {
     let query = state.search_filter.to_lowercase();
     let mut payloads = result.payloads.iter().flatten();
     (state.filter_status_code.trim().is_empty()
@@ -1008,7 +1008,7 @@ fn matches_status(list: &str, status: u16) -> bool {
         })
 }
 
-fn sort(state: &BruteForceState, groups: &Groups, shown: &mut [usize]) {
+fn sort(state: &IntruderState, groups: &Groups, shown: &mut [usize]) {
     let results = &state.results;
     shown.sort_by_cached_key(|i| {
         let r = &results[*i];
@@ -1029,7 +1029,7 @@ fn sort(state: &BruteForceState, groups: &Groups, shown: &mut [usize]) {
 fn detail(
     ui: &mut Ui,
     rect: Rect,
-    state: &mut BruteForceState,
+    state: &mut IntruderState,
     index: usize,
 ) -> Option<OutgoingRequest> {
     let result = &state.results[index];
@@ -1111,8 +1111,8 @@ mod tests {
         assert!(!matches_status("", 200));
     }
 
-    fn result(id: usize, status_code: u16, length: usize) -> BruteResult {
-        BruteResult {
+    fn result(id: usize, status_code: u16, length: usize) -> AttackResult {
+        AttackResult {
             id,
             payloads: vec![],
             status_code,

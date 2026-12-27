@@ -14,8 +14,8 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    bruteforce, comparer, dashboard, decoder, extensions, intercept, kit, repeater, settings,
-    shell, sitemap, traffic, websocket,
+    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, settings, shell,
+    target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -36,10 +36,10 @@ pub struct AJProxyApp {
     pub intercept_state: InterceptState,
     pub repeater_tabs: Vec<RepeaterTab>,
     pub active_repeater_tab: usize,
-    pub bruteforce_state: BruteForceState,
+    pub intruder: IntruderState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
-    pub target_map: sitemap::TargetMap,
+    pub target_map: target_map::TargetMap,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -119,7 +119,7 @@ impl AJProxyApp {
             intercept_state: InterceptState::default(),
             repeater_tabs: workspace.repeater_tabs,
             active_repeater_tab: 0,
-            bruteforce_state: workspace.intruder,
+            intruder: workspace.intruder,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
@@ -180,7 +180,7 @@ impl AJProxyApp {
             self.workspace_file.save(&serde_json::json!({
                 "repeater_tabs": self.repeater_tabs,
                 "sockets": self.ws_repeater_tabs,
-                "intruder": self.bruteforce_state,
+                "intruder": self.intruder,
                 "tests": crate::targets::tests(),
             }))?;
         }
@@ -249,9 +249,9 @@ impl AJProxyApp {
                 self.active_tab = Tab::Repeater;
             }
             Tool::Intruder => {
-                self.bruteforce_state.target_url = request.target.url();
-                self.bruteforce_state.template = request.draft;
-                self.active_tab = Tab::BruteForce;
+                self.intruder.target_url = request.target.url();
+                self.intruder.template = request.draft;
+                self.active_tab = Tab::Intruder;
             }
         }
     }
@@ -394,7 +394,7 @@ impl AJProxyApp {
                     self.open_in(tool, request);
                 }
             }
-            Tab::SiteMap => self.target_map(ui, rect),
+            Tab::TargetMap => self.target_map(ui, rect),
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
                 let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
@@ -402,15 +402,15 @@ impl AJProxyApp {
                     self.open_in(Tool::Intruder, request);
                 }
             }
-            Tab::BruteForce => {
-                let request = bruteforce::render(ui, rect, &mut self.bruteforce_state);
+            Tab::Intruder => {
+                let request = intruder::render(ui, rect, &mut self.intruder);
                 if let Some(request) = request {
                     self.open_in(Tool::Repeater, request);
                 }
             }
             Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
             Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
-            Tab::Modules => {
+            Tab::Extensions => {
                 let enabled = &mut self.settings.enabled_extensions;
                 let shown = extensions::render(ui, rect, &mut self.extensions, enabled);
                 if shown.is_some() {
@@ -510,16 +510,16 @@ impl AJProxyApp {
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
         let scope = &mut self.settings.out_of_scope;
-        match sitemap::render(ui, rect, map, entries, self.visible_version, scope) {
-            Some(sitemap::Action::Requests(name, entries)) => {
+        match target_map::render(ui, rect, map, entries, self.visible_version, scope) {
+            Some(target_map::Action::Requests(name, entries)) => {
                 self.filter_state = FilterState {
                     only: Some((name, entries)),
                     ..Default::default()
                 };
                 self.active_tab = Tab::Traffic;
             }
-            Some(sitemap::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
-            Some(sitemap::Action::Try(id, method)) => {
+            Some(target_map::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+            Some(target_map::Action::Try(id, method)) => {
                 if let Some(mut request) = self.request_of(id) {
                     let text = &mut request.draft.text;
                     let end = text.find(' ').unwrap_or(0);

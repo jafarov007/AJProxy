@@ -639,7 +639,7 @@ pub fn sends(tab: &mut RepeaterTab) {
 const USERS: &str = "admin root test guest support billing deploy staging ops qa backup dev";
 const PASSWORDS: &str = "password 123456 welcome1 acme2026 letmein qwerty guest admin123 changeme hunter2 secret Summer2026! iloveyou abc123 dragon monkey test1234 shop2026 master login football deploy passw0rd trustno1 winter2026 refund1 orders1 '_or_1=1-- zaq12wsx P@ssw0rd";
 
-pub fn attack(state: &mut BruteForceState) {
+pub fn attack(state: &mut IntruderState) {
     state.target_url = "https://auth.acme.test".into();
     state.template.text = "POST /oauth/token HTTP/2\r\nHost: auth.acme.test\r\nAccept: application/json\r\nContent-Type: application/json\r\nX-Forwarded-For: 10.0.0.4\r\nContent-Length: 78\r\n\r\n{\n  \"grant_type\": \"password\",\n  \"username\": \"§demo§\",\n  \"password\": \"§demo§\",\n  \"scope\": \"orders\"\n}".into();
     let set = |name: &str, words: &str| PayloadSet {
@@ -671,7 +671,7 @@ pub fn attack(state: &mut BruteForceState) {
             (21, 6) => (200, 1126, 91),
             _ => (401, 198, 31 + (index as u64 * 7) % 14),
         };
-        state.results.push(BruteResult {
+        state.results.push(AttackResult {
             id: index + 1,
             payloads: plan
                 .payloads_of(index)

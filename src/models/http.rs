@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::net::message::message_text;
 use serde::{Deserialize, Serialize};
 
