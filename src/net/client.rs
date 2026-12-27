@@ -85,18 +85,28 @@ impl Client {
             "HTTP/3" => self.start_http3(target, request),
             _ => self.start_http1(target, request),
         };
-        result.map_err(|error| match error.to_string() {
+        result.map_err(|error| {
+            let text = error.to_string();
             // The second one is the same in QUIC, which has only numbers.
-            text if ["certificate required", "0x174"]
+            let is_refused = ["certificate required", "0x174"]
                 .iter()
-                .any(|t| text.contains(t)) =>
-            {
-                io::Error::new(
-                    error.kind(),
-                    "the server wants a client certificate, which can be added in Settings",
-                )
+                .any(|reason| text.contains(reason));
+            if is_refused {
+                let text = "the server wants a client certificate, which can be added in Settings";
+                return io::Error::new(error.kind(), text);
             }
-            _ => error,
+            let is_other = matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::InvalidInput
+            );
+            if target.is_tls && !is_other && identity::asked_in_vain(target) {
+                let text = format!(
+                    "{text}. The server asked for a client certificate, which can be added in \
+                     Settings"
+                );
+                return io::Error::new(error.kind(), text);
+            }
+            error
         })
     }
 
@@ -423,6 +433,49 @@ pub mod tests {
     }
 
     const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    /// Asks for a certificate, reads the start of the request and leaves.
+    fn leaving_server(asks: bool) -> Target {
+        use openssl::ssl::{Ssl, SslVerifyMode};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        std::thread::spawn(move || {
+            let authority = crate::proxy::cert::Authority::create().unwrap();
+            for stream in listener.incoming().flatten() {
+                let acceptor = authority.acceptor("127.0.0.1", true).unwrap();
+                let mut ssl = Ssl::new(acceptor.context()).unwrap();
+                if asks {
+                    ssl.set_verify(SslVerifyMode::PEER);
+                }
+                let _ = ssl.accept(stream).unwrap().read(&mut [0; 1]);
+            }
+        });
+        Target {
+            host: "127.0.0.1".into(),
+            port,
+            is_tls: true,
+        }
+    }
+
+    #[test]
+    fn servers_that_leave_without_a_reason_may_want_a_certificate() {
+        for version in ["HTTP/1.1", "HTTP/2"] {
+            for asks in [true, false] {
+                let target = leaving_server(asks);
+                let request = Request {
+                    head: format!("GET / {version}\r\nHost: a.test"),
+                    body: vec![],
+                };
+                let client = Client::new(Duration::from_secs(20));
+                let error = client.send(&target, &request).err().unwrap().to_string();
+                assert_eq!(
+                    error.contains("asked for a client certificate"),
+                    asks,
+                    "{version}: {error}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn request_reaches_the_server_unchanged() {

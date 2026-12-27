@@ -239,13 +239,15 @@ fn start_tls(target: &Target, stream: TcpStream, offer: Offer) -> io::Result<Ssl
         Offer::Both => builder.set_alpn_protos(b"\x02h2\x08http/1.1")?,
     }
     let is_ip = host.parse::<std::net::IpAddr>().is_ok();
-    builder
-        .build()
-        .configure()?
-        .use_server_name_indication(!is_ip)
-        .verify_hostname(false)
-        .connect(host, Wire::new(stream))
-        .map_err(|error| io::Error::other(format!("TLS handshake failed: {error}")))
+    identity::watch(target, builder, |builder| {
+        builder
+            .build()
+            .configure()?
+            .use_server_name_indication(!is_ip)
+            .verify_hostname(false)
+            .connect(host, Wire::new(stream))
+            .map_err(|error| io::Error::other(format!("TLS handshake failed: {error}")))
+    })
 }
 
 #[cfg(all(test, unix))]

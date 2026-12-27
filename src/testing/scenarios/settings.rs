@@ -309,7 +309,7 @@ fn a_server_can_ask_who_is_there() {
         assert_eq!(answer.status, 502, "{answer:?}");
         let text = answer.text();
         assert!(
-            text.contains("the server wants a client certificate"),
+            text.contains("client certificate, which can be added in Settings"),
             "{text}"
         );
     }

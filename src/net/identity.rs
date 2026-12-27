@@ -1,5 +1,8 @@
 //! Client certificates, for servers that want to know who is there.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::ffi::{c_int, c_void};
 use std::fs;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -9,6 +12,7 @@ use openssl::nid::Nid;
 use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::provider::Provider;
+use openssl::ssl::SslConnectorBuilder;
 use openssl::x509::X509;
 
 use super::hosts;
@@ -90,6 +94,54 @@ pub fn of(target: &Target) -> io::Result<Option<Arc<Identity>>> {
             format!("client certificate for {}: {problem}", target.host),
         )),
     }
+}
+
+/// Servers that asked for a certificate in the last handshake and got none.
+static UNANSWERED: Mutex<Option<HashSet<Target>>> = Mutex::new(None);
+
+thread_local! {
+    static IS_ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+type WhenAsked = extern "C" fn(*mut c_void, *mut *mut c_void, *mut *mut c_void) -> c_int;
+
+extern "C" {
+    // Part of OpenSSL, but not of its bindings.
+    fn SSL_CTX_set_client_cert_cb(context: *mut c_void, when_asked: Option<WhenAsked>);
+}
+
+/// OpenSSL calls this in the middle of a handshake, on the same thread, if
+/// the server wants a certificate and there is none for it.
+extern "C" fn when_asked(_: *mut c_void, _: *mut *mut c_void, _: *mut *mut c_void) -> c_int {
+    IS_ASKED.set(true);
+    // Goes on without one.
+    0
+}
+
+/// Runs a handshake and remembers whether the server asked in vain. Many
+/// servers then just close the connection, without a reason.
+pub fn watch<T>(
+    target: &Target,
+    context: SslConnectorBuilder,
+    handshake: impl FnOnce(SslConnectorBuilder) -> T,
+) -> T {
+    // The function has the type that OpenSSL expects, and lives forever.
+    unsafe { SSL_CTX_set_client_cert_cb(context.as_ptr().cast(), Some(when_asked)) };
+    IS_ASKED.set(false);
+    let result = handshake(context);
+    let mut unanswered = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let unanswered = unanswered.get_or_insert_default();
+    if IS_ASKED.get() {
+        unanswered.insert(target.clone());
+    } else {
+        unanswered.remove(target);
+    }
+    result
+}
+
+pub fn asked_in_vain(target: &Target) -> bool {
+    let unanswered = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    unanswered.as_ref().is_some_and(|all| all.contains(target))
 }
 
 /// OpenSSL writes `Aug 28 12:00:00 2026 GMT`.

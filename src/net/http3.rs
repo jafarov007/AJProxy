@@ -271,24 +271,28 @@ pub mod tests {
                     continue;
                 };
                 let quic = h3_quinn::Connection::new(quic);
-                let mut connection = h3::server::Connection::<_, Bytes>::new(quic).await.unwrap();
-                while let Ok(Some(request)) = connection.accept().await {
-                    tokio::spawn(async move {
-                        let (request, mut stream) = request.resolve_request().await.unwrap();
-                        let (parts, ()) = request.into_parts();
-                        let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
-                        while let Some(mut part) = stream.recv_data().await.unwrap() {
-                            data.extend_from_slice(&part.copy_to_bytes(part.remaining()));
-                        }
-                        let head = convert::to_response("HTTP/3 207\r\nx-a: 1").unwrap();
-                        stream.send_response(head).await.unwrap();
-                        stream.send_data(data.into()).await.unwrap();
-                        let mut trailers = http::HeaderMap::new();
-                        trailers.insert("x-end", "1".parse().unwrap());
-                        stream.send_trailers(trailers).await.unwrap();
-                        stream.finish().await.unwrap();
-                    });
-                }
+                // Other connections may come while this one is open.
+                tokio::spawn(async move {
+                    let mut connection =
+                        h3::server::Connection::<_, Bytes>::new(quic).await.unwrap();
+                    while let Ok(Some(request)) = connection.accept().await {
+                        tokio::spawn(async move {
+                            let (request, mut stream) = request.resolve_request().await.unwrap();
+                            let (parts, ()) = request.into_parts();
+                            let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
+                            while let Some(mut part) = stream.recv_data().await.unwrap() {
+                                data.extend_from_slice(&part.copy_to_bytes(part.remaining()));
+                            }
+                            let head = convert::to_response("HTTP/3 207\r\nx-a: 1").unwrap();
+                            stream.send_response(head).await.unwrap();
+                            stream.send_data(data.into()).await.unwrap();
+                            let mut trailers = http::HeaderMap::new();
+                            trailers.insert("x-end", "1".parse().unwrap());
+                            stream.send_trailers(trailers).await.unwrap();
+                            stream.finish().await.unwrap();
+                        });
+                    }
+                });
             }
         });
         Target {

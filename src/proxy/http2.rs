@@ -141,12 +141,14 @@ mod tests {
         (listener, target)
     }
 
-    /// Echoes the body after its request head, and sends trailers.
+    /// Echoes the body after its request head, and sends trailers. Takes any
+    /// number of connections, as a new one is opened when another test
+    /// changes the client certificates.
     fn origin() -> Target {
         let (listener, target) = listen();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
             let stream = AsyncStream::new(Stream::Plain(listener.accept().unwrap().0)).unwrap();
-            http2::runtime().block_on(async move {
+            http2::runtime().spawn(async move {
                 let mut connection = h2::server::handshake(stream).await.unwrap();
                 while let Some(Ok((request, mut response))) = connection.accept().await {
                     tokio::spawn(async move {
