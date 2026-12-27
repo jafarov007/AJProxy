@@ -21,7 +21,9 @@ pub struct DecoderState {
 /// What a step of the decoder makes, or why it cannot.
 pub type StepResult = Result<Vec<u8>, String>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
+)]
 #[allow(clippy::upper_case_acronyms)] // the usual names
 pub enum EncodingType {
     #[default]

@@ -1,7 +1,7 @@
 //! Which texts go into the markers.
 
 use super::*;
-use crate::intruder::{Files, Payloads};
+use crate::intruder::{Change, Files, Payloads, Source};
 use crate::ui::dialog;
 
 type Content = Option<Result<Payloads, String>>;
@@ -120,7 +120,9 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
     }
     y += 34.0;
 
-    let bottom = Rect::from_min_max(pos2(left, rest.bottom() - 34.0), rest.max);
+    let is_changed = !sets[*active].changes.is_empty();
+    let space = 34.0 + if is_changed { CHANGES } else { 0.0 };
+    let bottom = Rect::from_min_max(pos2(left, rest.bottom() - space), rest.max);
     let list = Rect::from_min_max(pos2(rest.left(), y), pos2(rest.right(), bottom.top()));
     let set = &mut sets[*active];
     // A click on a tab or a new source shows its content in the next frame.
@@ -130,13 +132,100 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
         PayloadSource::File => file(ui, list, set, files, content),
         PayloadSource::Numbers => numbers(ui, list, set, content),
     };
-    let line = Rect::from_min_size(
+    let mut line = Rect::from_min_size(
         pos2(left, (list.top() + used + 14.0).min(bottom.top() + 6.0)),
         vec2(rest.width() - 28.0, 22.0),
     );
+    if is_changed {
+        changes(ui, line, &mut set.changes, content);
+        line = line.translate(vec2(0.0, CHANGES));
+    }
+    flow_right(ui, line, 0.0, |ui| {
+        menu(ui, "add_change", btn("Add step").small().caret(), |ui| {
+            add_change(ui, &mut set.changes)
+        })
+        .on_hover_text("Changes every payload of this set before it is sent");
+    });
     flow(ui, line, 0.0, |ui| {
         check(ui, url_encode, "URL-encode in URLs and forms")
     });
+}
+
+/// Height of the steps and the example below them.
+const CHANGES: f32 = 54.0;
+
+fn add_change(ui: &mut Ui, changes: &mut Vec<Change>) {
+    let texts = [
+        ("Text before", Change::Before(String::new())),
+        ("Text after", Change::After(String::new())),
+        ("Lowercase", Change::Lowercase),
+        ("Uppercase", Change::Uppercase),
+    ];
+    for (name, change) in texts {
+        if item(ui, name, false) {
+            changes.push(change);
+        }
+    }
+    // Tokens need more than a payload.
+    for kind in EncodingType::ALL {
+        let name = match kind.is_hash() {
+            true => format!("{} hash", kind.name()),
+            false => format!("{} encode", kind.name()),
+        };
+        if kind != EncodingType::JWT && item(ui, &name, false) {
+            changes.push(Change::Encode(kind));
+        }
+    }
+}
+
+/// The steps in their order, and what becomes of the first payload.
+fn changes(ui: &mut Ui, line: Rect, changes: &mut Vec<Change>, content: &Content) {
+    let p = pal();
+    let mut removed = None;
+    let chips = Rect::from_min_size(line.min - vec2(0.0, 4.0), vec2(line.width(), 30.0));
+    place(ui, chips, "changes", |ui| {
+        egui::ScrollArea::horizontal()
+            .id_source("changes")
+            .show(ui, |ui| {
+                let space = Rect::from_min_size(ui.max_rect().min, chips.size());
+                let mut row = ui.child_ui(space, egui::Layout::left_to_right(Align::Center));
+                row.spacing_mut().item_spacing = vec2(5.0, 0.0);
+                for (i, change) in changes.iter_mut().enumerate() {
+                    if i > 0 {
+                        glyph_label(&mut row, icon::ARROW_RIGHT, 13.0, p.t1);
+                    }
+                    let text = |ui: &mut Ui, name, hint, text: &mut String| {
+                        strong(ui, name);
+                        field(76.0).mono().small().hint(hint).show(ui, text);
+                    };
+                    match change {
+                        Change::Before(value) => text(&mut row, "Before", "admin:", value),
+                        Change::After(value) => text(&mut row, "After", "!", value),
+                        Change::Lowercase => drop(strong(&mut row, "Lowercase")),
+                        Change::Uppercase => drop(strong(&mut row, "Uppercase")),
+                        Change::Encode(kind) => drop(strong(&mut row, kind.name())),
+                    }
+                    let button = icon_btn(icon::X).small().ghost();
+                    if row.add(button).on_hover_text("Remove this step").clicked() {
+                        removed = Some(i);
+                    }
+                }
+                let used = row.min_rect();
+                ui.allocate_rect(used, Sense::hover());
+            });
+    });
+    if let Some(i) = removed {
+        changes.remove(i);
+    }
+    if let Some(Ok(payloads)) = content {
+        if let Some(first) = payloads.get(0) {
+            let changed = payloads.changed(first.clone());
+            let example = line.translate(vec2(0.0, 26.0));
+            let first: String = first.chars().take(24).collect();
+            let text = format!("{first} is sent as {changed}");
+            cell(ui, example, Align::Min, &text, font(W::Mono, 12.0), p.t1);
+        }
+    }
 }
 
 /// Chooses a file and shows how it starts.
@@ -171,7 +260,10 @@ fn file(
     let below = Rect::from_min_max(pos2(rect.left(), line.bottom() + 2.0), rect.max);
     let note = match content {
         None => "Reading the file".to_string(),
-        Some(Ok(Payloads::Lines(lines))) => {
+        Some(Ok(Payloads {
+            source: Source::Lines(lines),
+            ..
+        })) => {
             let count = plural(lines.len(), "line");
             format!("{count}, {}", format_size(lines.size()))
         }

@@ -259,6 +259,14 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("09-intruder-empty", None);
         sample::attack(&mut camera.app.intruder);
         camera.shoot("09-intruder", None);
+        use crate::intruder::Change;
+        let set = &mut camera.app.intruder.payload_sets[0];
+        set.changes = vec![
+            Change::Before("acme\\".into()),
+            Change::Encode(crate::models::EncodingType::Base64),
+        ];
+        camera.shoot("09-intruder-steps", None);
+        camera.app.intruder.payload_sets[0].changes.clear();
         camera.app.intruder.is_open = true;
         camera.app.intruder.attack = None;
         camera.shoot("09-intruder-detail", Some(pos2(730.0, 280.0)));

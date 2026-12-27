@@ -2,7 +2,7 @@
 
 use super::SortColumn;
 
-use crate::intruder::{Files, Key, Numbers, Payloads, Results, View};
+use crate::intruder::{Change, Files, Key, Numbers, Payloads, Results, Source, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PayloadSource {
@@ -23,6 +23,8 @@ pub struct PayloadSet {
     pub from: String,
     pub to: String,
     pub step: String,
+    /// What is done with every payload before it is sent.
+    pub changes: Vec<Change>,
 }
 
 impl PayloadSet {
@@ -32,14 +34,15 @@ impl PayloadSet {
         files: &mut Files,
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<Result<Payloads, String>> {
-        Some(match self.source {
-            PayloadSource::List => Ok(Payloads::from_text(&self.payloads_text)),
+        let source = match self.source {
+            PayloadSource::List => Ok(Source::from_text(&self.payloads_text)),
             PayloadSource::File if self.file.is_empty() => Err("Choose a file first".into()),
-            PayloadSource::File => files.get(&self.file, wake)?.map(Payloads::Lines),
+            PayloadSource::File => files.get(&self.file, wake)?.map(Source::Lines),
             PayloadSource::Numbers => Numbers::new(&self.from, &self.to, &self.step)
-                .map(Payloads::Numbers)
+                .map(Source::Numbers)
                 .map_err(String::from),
-        })
+        };
+        Some(source.map(|source| Payloads::new(source, &self.changes)))
     }
 }
 

@@ -2,6 +2,7 @@
 
 use egui::Key;
 
+use crate::net::message::header;
 use crate::testing::*;
 use crate::ui::dialog::pretended::answer_next;
 use crate::ui::kit::{icon, icon_fill};
@@ -359,4 +360,63 @@ fn huge_lists_do_not_stop_the_window() {
         slowest < std::time::Duration::from_millis(400),
         "a frame took {slowest:?}"
     );
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn payloads_can_be_changed_before_they_are_sent() {
+    let site = Site::http();
+    let mut window = Window::open();
+    open(
+        &mut window,
+        &site,
+        "GET /echo/§x§ HTTP/1.1\r\nHost: {host}\r\nAuthorization: Basic §x§\r\n\r\n",
+        &["secret\nPa?ss"],
+    );
+    window.click("Battering ram");
+    let add = |window: &mut Window, step: &str| {
+        window.click("Add step");
+        window.click(step);
+    };
+    add(&mut window, "Text before");
+    window.fill("admin:", "admin:");
+    window.must_see(&["secret is sent as admin:secret"]);
+    add(&mut window, "Base64 encode");
+    window.must_see(&["Before", "Base64", "secret is sent as YWRtaW46c2VjcmV0"]);
+    run(&mut window, 2);
+    // The list shows what was typed, the request what was made of it.
+    window.must_see(&["Pa?ss"]);
+    let headers: Vec<_> = site
+        .received()
+        .iter()
+        .map(|r| {
+            (
+                r.target().to_string(),
+                header(&r.head, "authorization").unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("/echo/YWRtaW46c2VjcmV0", "Basic YWRtaW46c2VjcmV0"),
+        ("/echo/YWRtaW46UGE/c3M%3D", "Basic YWRtaW46UGE/c3M="),
+    ];
+    for (path, value) in expected {
+        assert!(
+            headers.iter().any(|(p, v)| p == path && v == value),
+            "{path} is not in {headers:?}"
+        );
+    }
+    // Without the first step, only the second one is left.
+    window.click_near(icon::X, "Before");
+    window.must_not_see(&["Before"]);
+    window.must_see(&["secret is sent as c2VjcmV0"]);
+    add(&mut window, "MD5 hash");
+    add(&mut window, "Uppercase");
+    window.must_see(&["secret is sent as 9E9962D184AC052CD8CC4BAC9633C848"]);
+    // Steps are saved with the tabs.
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Intruder");
+    window.must_see(&["Uppercase", "is sent as 9E9962D184"]);
 }

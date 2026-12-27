@@ -49,7 +49,8 @@ impl Plan {
         }
     }
 
-    /// The payload of each position in request number `index`. Requests are
+    /// The payload of each position in request number `index`, as it is in the
+    /// list. Requests are
     /// computed one by one, since combinations quickly run into millions.
     pub fn payloads_of(&self, index: usize) -> Vec<Option<String>> {
         let at = |position: usize, i: usize| self.payloads[position].get(i);
@@ -108,10 +109,11 @@ impl Plan {
                 return original.to_string();
             };
             let encoded = before.len() < line_end || (form && before.len() > head.len());
+            let payload = self.payloads[position].changed(payload.clone());
             if self.url_encode && encoded {
-                url_encode(payload)
+                url_encode(&payload)
             } else {
-                payload.to_string()
+                payload
             }
         });
         Draft {

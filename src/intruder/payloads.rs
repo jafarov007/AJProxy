@@ -6,30 +6,85 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::codec;
+use crate::models::EncodingType;
+
 /// The payloads of one position. Copies share the content.
 #[derive(Clone)]
-pub enum Payloads {
+pub struct Payloads {
+    pub source: Source,
+    changes: Arc<[Change]>,
+}
+
+#[derive(Clone)]
+pub enum Source {
     Lines(Arc<Lines>),
     Numbers(Numbers),
 }
 
+/// What is done with every payload before it is sent.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Change {
+    Before(String),
+    After(String),
+    Lowercase,
+    Uppercase,
+    Encode(EncodingType),
+}
+
+impl Change {
+    fn apply(&self, text: String) -> String {
+        match self {
+            Self::Before(other) => format!("{other}{text}"),
+            Self::After(other) => text + other.as_str(),
+            Self::Lowercase => text.to_lowercase(),
+            Self::Uppercase => text.to_uppercase(),
+            // Only tokens can fail, and those are not offered.
+            Self::Encode(kind) => codec::encode(*kind, text.as_bytes(), "")
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or(text),
+        }
+    }
+}
+
 impl Payloads {
+    pub fn new(source: Source, changes: &[Change]) -> Self {
+        Self {
+            source,
+            changes: changes.into(),
+        }
+    }
+
     pub fn from_text(text: &str) -> Self {
-        Self::Lines(Arc::new(Lines::new(text.as_bytes().to_vec())))
+        Self::new(Source::from_text(text), &[])
     }
 
     pub fn len(&self) -> usize {
-        match self {
-            Self::Lines(lines) => lines.len(),
-            Self::Numbers(numbers) => numbers.len(),
+        match &self.source {
+            Source::Lines(lines) => lines.len(),
+            Source::Numbers(numbers) => numbers.len(),
         }
     }
 
+    /// The payload as it is in the list.
     pub fn get(&self, index: usize) -> Option<String> {
-        match self {
-            Self::Lines(lines) => lines.get(index),
-            Self::Numbers(numbers) => numbers.get(index),
+        match &self.source {
+            Source::Lines(lines) => lines.get(index),
+            Source::Numbers(numbers) => numbers.get(index),
         }
+    }
+
+    /// The payload as it is sent.
+    pub fn changed(&self, payload: String) -> String {
+        let changes = self.changes.iter();
+        changes.fold(payload, |text, change| change.apply(text))
+    }
+}
+
+impl Source {
+    pub fn from_text(text: &str) -> Self {
+        Self::Lines(Arc::new(Lines::new(text.as_bytes().to_vec())))
     }
 }
 
@@ -267,8 +322,29 @@ mod tests {
     }
 
     #[test]
+    fn changes_are_made_in_order() {
+        use Change::*;
+        let changed = |text: &str, changes: &[Change]| {
+            let payloads = Payloads::new(Source::from_text(text), changes);
+            payloads.changed(payloads.get(0).unwrap())
+        };
+        let basic = [Before("admin:".into()), Encode(EncodingType::Base64)];
+        assert_eq!(changed("secret", &basic), "YWRtaW46c2VjcmV0");
+        let turned = [Encode(EncodingType::Base64), Before("admin:".into())];
+        assert_eq!(changed("secret", &turned), "admin:c2VjcmV0");
+        assert_eq!(changed("Ç", &[Lowercase, After("!".into())]), "ç!");
+        let hash = [Encode(EncodingType::MD5), Uppercase];
+        assert_eq!(changed("a", &hash), "0CC175B9C0F1B6A831C399E269772661");
+        assert_eq!(changed("a b", &[Encode(EncodingType::URL)]), "a%20b");
+        assert_eq!(changed("a", &[]), "a");
+    }
+
+    #[test]
     fn numbers_go_both_ways() {
-        let list = |from, to, step| all(&Payloads::Numbers(Numbers::new(from, to, step).unwrap()));
+        let list = |from, to, step| {
+            let numbers = Numbers::new(from, to, step).unwrap();
+            all(&Payloads::new(Source::Numbers(numbers), &[]))
+        };
         assert_eq!(list("1", "4", ""), ["1", "2", "3", "4"]);
         assert_eq!(list("8", "11", "2"), ["8", "10"]);
         assert_eq!(list("1", "-1", "1"), ["1", "0", "-1"]);

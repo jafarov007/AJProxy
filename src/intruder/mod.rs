@@ -5,7 +5,7 @@ mod results;
 
 pub use attack::{Attack, AttackType, Outcome, Plan};
 pub use markers::{add_marker, auto_mark, clear_markers, position_names};
-pub use payloads::{Files, Numbers, Payloads};
+pub use payloads::{Change, Files, Numbers, Payloads, Source};
 #[cfg(test)]
 pub use results::AttackResult;
 pub use results::{Groups, Key, Query, Results, View};
