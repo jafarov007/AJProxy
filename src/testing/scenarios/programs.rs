@@ -56,6 +56,7 @@ fn chrome_gets_a_profile_that_trusts_the_proxy() {
         "--proxy-bypass-list=<-loopback>".into(),
         format!("--ignore-certificate-errors-spki-list={hash}"),
         "--disable-quic".into(),
+        "--password-store=basic".into(),
         crate::browser::START_PAGE.into(),
     ] {
         assert!(calls.lines().any(|line| line == part), "{part}\n{calls}");
