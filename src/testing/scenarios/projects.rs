@@ -147,6 +147,13 @@ fn projects_can_be_deleted_and_have_possible_names() {
     window.click_nth("Default", 0);
     window.go("History");
     window.wait_for("/first");
+
+    window.go("Settings");
+    window.fill("New project", "By key");
+    assert_eq!(projects().len(), 1, "the name is not complete yet");
+    window.key(Key::Enter);
+    window.settle();
+    assert_eq!(window.app.settings.project, "By key");
 }
 
 #[test]

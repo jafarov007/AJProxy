@@ -403,6 +403,26 @@ mod tests {
     }
 
     #[test]
+    fn clients_that_never_pause_are_answered_as_well() {
+        let (origin, _) = talker();
+        let caller = caller(&origin);
+        let (response, mut sending) = call(&caller, "/restless", "application/grpc");
+        let (is_answered, answered) = std::sync::mpsc::channel::<()>();
+        let sender = std::thread::spawn(move || loop {
+            sending.send_data("tick ".into(), false).unwrap();
+            match answered.recv_timeout(CALL_PAUSE / 10) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                _ => return sending.send_data(Bytes::new(), true).unwrap(),
+            }
+        });
+        let response = http2::wait(TIMEOUT, response).unwrap();
+        assert_eq!(response.status(), 200);
+        drop(is_answered);
+        sender.join().unwrap();
+        drop(response);
+    }
+
+    #[test]
     fn calls_with_much_data_wait_for_the_slower_side() {
         let (origin, _) = talker();
         let caller = caller(&origin);

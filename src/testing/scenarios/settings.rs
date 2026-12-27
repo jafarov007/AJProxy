@@ -343,3 +343,51 @@ fn a_server_can_ask_who_is_there() {
     assert_eq!(window.curl(&[&site.url("/members")]).status, 502);
     assert!(file.exists());
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn every_certificate_stays_with_its_host() {
+    use crate::models::{ClientCertificate, Target};
+    use crate::net::identity;
+
+    let folder = crate::storage::dir();
+    std::fs::create_dir_all(&folder).unwrap();
+    let authority = crate::proxy::cert::Authority::create().unwrap();
+    let mut chosen = vec![];
+    let mut serials = vec![];
+    for name in ["ann", "bob", "eve"] {
+        let (cert, key) = authority.client_certificate(name).unwrap();
+        let file = folder.join(format!("{name}.pem"));
+        let key = key.private_key_to_pem_pkcs8().unwrap();
+        std::fs::write(&file, [cert.to_pem().unwrap(), key].concat()).unwrap();
+        serials.push(cert.to_der().unwrap());
+        chosen.push(ClientCertificate {
+            host: format!("{name}.test"),
+            files: vec![file.display().to_string()],
+            ..Default::default()
+        });
+    }
+    let shown = |host: &str| {
+        let target = Target::from_url(&format!("https://{host}/")).unwrap();
+        let identity = identity::of(&target).unwrap()?;
+        let der = identity.cert.to_der().unwrap();
+        serials.iter().position(|serial| *serial == der)
+    };
+    identity::choose(&chosen);
+    let hosts = ["ann.test", "bob.test", "eve.test", "other.test"];
+    assert_eq!(hosts.map(shown), [Some(0), Some(1), Some(2), None]);
+
+    // The files are not needed again for those that were read before.
+    for file in chosen.iter().flat_map(|c| &c.files) {
+        std::fs::remove_file(file).unwrap();
+    }
+    let version = identity::version();
+    chosen.remove(0);
+    chosen[1].host = "ann.test".into();
+    identity::choose(&chosen);
+    assert_eq!(hosts.map(shown), [Some(2), Some(1), None, None]);
+    chosen[0].enabled = false;
+    identity::choose(&chosen);
+    assert_eq!(hosts.map(shown), [Some(2), None, None, None]);
+    assert!(identity::version() > version);
+}

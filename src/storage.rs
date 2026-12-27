@@ -508,6 +508,32 @@ mod tests {
     }
 
     #[test]
+    fn names_of_projects_are_possible_on_every_system() {
+        let long = "a".repeat(101);
+        let bad = [
+            "", " a", "a ", ".a", "a.", "a/b", r"a\b", "a:b", "a*", "a?", "a\"b", "<a", "a>",
+            "a|b", "a\nb", "con", "NUL.txt", "Com1", "lpt9.a", &long,
+        ];
+        for name in bad {
+            assert!(project_name_problem(name).is_some(), "{name:?}");
+        }
+        let good = [
+            "Acme 2026",
+            "a.b",
+            "com",
+            "com10",
+            "xcom1",
+            "comx",
+            "console",
+            "\u{fc}n\u{ef}",
+            &long[1..],
+        ];
+        for name in good {
+            assert_eq!(project_name_problem(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
     fn traffic_survives_restarts_and_crashes() {
         let path = temporary("history");
         let entry = |id: u32| {
