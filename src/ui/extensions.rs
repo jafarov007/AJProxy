@@ -15,6 +15,8 @@ pub struct ExtensionsState {
     draft: String,
     shows_log: bool,
     severity: Option<&'static str>,
+    /// The selected one was just created and may be out of view.
+    is_new: bool,
 }
 
 impl ExtensionsState {
@@ -31,6 +33,7 @@ impl ExtensionsState {
             draft: String::new(),
             shows_log: false,
             severity: None,
+            is_new: false,
         }
     }
 
@@ -79,6 +82,7 @@ fn installed(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &mut
             match extensions::create("extension", None) {
                 Ok(id) => {
                     state.selected = Some(id);
+                    state.is_new = true;
                     state.reload(enabled);
                 }
                 Err(error) => toast_error(ui.ctx(), format!("Could not create a file: {error}")),
@@ -124,7 +128,11 @@ fn installed(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &mut
     let slowest = state.list.iter().filter_map(|e| per_message(e)).fold(1.0, f64::max);
     let mut change = None;
     let mut selected = None;
-    rows(ui, "extension_rows", body, 39.0, state.list.len(), |ui, i, at| {
+    let position = |state: &ExtensionsState| {
+        state.list.iter().position(|e| Some(&e.id) == state.selected.as_ref())
+    };
+    let show = std::mem::take(&mut state.is_new).then(|| position(state)).flatten();
+    rows_to(ui, "extension_rows", body, 39.0, state.list.len(), show, |ui, i, at| {
         let extension = &state.list[i];
         let is_on = enabled.contains(&extension.id);
         let is_selected = state.selected.as_ref() == Some(&extension.id);
@@ -255,6 +263,7 @@ fn source(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &[Strin
                 match extensions::create(&extension.id, Some(&extension.source)) {
                     Ok(id) => {
                         state.selected = Some(id);
+                        state.is_new = true;
                         reload = true;
                     }
                     Err(error) => toast_error(ui.ctx(), format!("Could not copy it: {error}")),

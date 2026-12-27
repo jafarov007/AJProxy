@@ -1082,6 +1082,18 @@ fn item_with(ui: &mut Ui, icon_left: Option<&str>, text: &str, on: bool, keys: &
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// The first line of the menu of a tab. Enter finishes it.
+pub fn rename(ui: &mut Ui, name: &mut String) {
+    ui.horizontal(|ui| {
+        muted(ui, "Name");
+        let response = field(170.0).show(ui, name);
+        let is_done = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+        if response.lost_focus() && is_done {
+            ui.close_menu();
+        }
+    });
+}
+
 #[derive(Default)]
 pub struct TabStrip {
     pub select: Option<usize>,

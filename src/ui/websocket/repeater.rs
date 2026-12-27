@@ -172,10 +172,7 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<WsRepeaterTab>, active: &mu
     let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
     let mut close_tab = None;
     let strip = super::super::kit::tabs(ui, rect, "ws_repeater_tabs", &names, *active, |ui, i| {
-        ui.horizontal(|ui| {
-            muted(ui, "Name");
-            field(170.0).show(ui, &mut tabs[i].name);
-        });
+        rename(ui, &mut tabs[i].name);
         if item_icon(ui, icon::X, "Close", "") {
             close_tab = Some(i);
         }

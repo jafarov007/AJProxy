@@ -277,7 +277,7 @@ pub fn websocket_url(url: &str) -> String {
 impl Default for WsRepeaterTab {
     fn default() -> Self {
         Self::new(
-            "wss://echo.websocket.events".into(),
+            String::new(),
             WsOpcode::Text,
             "{\"event\":\"ping\",\"data\":\"hello_ajproxy\"}".into(),
         )

@@ -116,10 +116,7 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut 
     let mut close = None;
     let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(10.0, 0.0));
     let result = super::kit::tabs(ui, space, "repeater_tabs", &names, *active, |ui, i| {
-        ui.horizontal(|ui| {
-            muted(ui, "Name");
-            field(170.0).show(ui, &mut tabs[i].name);
-        });
+        rename(ui, &mut tabs[i].name);
         if item_icon(ui, icon::COPY, "Copy request", "") {
             copy(ui, tabs[i].draft.text.clone(), "Request");
         }
@@ -141,7 +138,7 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut 
         *active = i;
     }
     if result.add {
-        tabs.push(RepeaterTab::blank(tabs.len() + 1));
+        tabs.push(RepeaterTab::blank(free_number(tabs)));
         *active = tabs.len() - 1;
     }
     if let Some((from, to)) = swap {
@@ -472,6 +469,12 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
     }
     tab.against = against;
     tab.is_raw = is_raw;
+}
+
+/// For the name of a new tab, so that no two are called the same.
+fn free_number(tabs: &[RepeaterTab]) -> usize {
+    let is_free = |number: &usize| tabs.iter().all(|tab| tab.name != format!("Request {number}"));
+    (tabs.len() + 1..).find(is_free).unwrap_or(1)
 }
 
 /// The version at the end of the request line.

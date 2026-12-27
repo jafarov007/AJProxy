@@ -295,8 +295,10 @@ fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[S
     *active = (*active).min(sets.len().saturating_sub(1));
     let rest = header(ui, rect, "Payloads", Tone::Plain, |ui| {
         if ui.add(btn("New set").icon(icon::PLUS).small()).clicked() {
+            let is_free = |number: &usize| sets.iter().all(|set| set.name != format!("Set {number}"));
+            let number = (sets.len() + 1..).find(is_free).unwrap_or(1);
             sets.push(PayloadSet {
-                name: format!("Set {}", sets.len() + 1),
+                name: format!("Set {number}"),
                 payloads_text: String::new(),
             });
             *active = sets.len() - 1;
@@ -349,10 +351,7 @@ fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[S
     let names: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
     let strip = Rect::from_min_size(pos2(left, y), vec2(rest.width() - 28.0, 26.0));
     if let Some(i) = plain_tabs(ui, strip, "intruder_sets", &names, *active, |ui, i| {
-        ui.horizontal(|ui| {
-            muted(ui, "Name");
-            field(170.0).show(ui, &mut sets[i].name);
-        });
+        rename(ui, &mut sets[i].name);
     }) {
         *active = i;
     }
@@ -561,7 +560,7 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
                 _ => "Payloads",
             };
             let note = if fit < grid.columns { ", more to the right" } else { "" };
-            format!("{name} 1 to {}{note}", grid.columns)
+            format!("{name} 1 to {}{note}", thousands(grid.columns))
         }
         _ => format!("{} in the order they are sent", plural(plan.len(), "request")),
     };
