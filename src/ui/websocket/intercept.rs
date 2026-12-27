@@ -1,31 +1,10 @@
 use egui::{pos2, vec2, Align, Rect, Ui};
 
 use super::*;
-use crate::proxy::store::{
-    set_ws_intercept_enabled, PendingWsFrame, WsDecision, PENDING_WS_FRAMES,
-};
+use crate::proxy::holding::{self, FrameDecision, HeldFrame};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use crate::ui::hex::hex_edit;
 use crate::ui::syntax::Language;
-
-/// Takes the frames picked by `which` out of the queue and answers each one.
-fn resolve(
-    which: impl Fn(&PendingWsFrame) -> bool,
-    mut answer: impl FnMut(&PendingWsFrame) -> WsDecision,
-) {
-    let Ok(mut queue) = PENDING_WS_FRAMES.lock() else {
-        return;
-    };
-    queue.retain(|pending| {
-        if !which(pending) {
-            return true;
-        }
-        if let Some(sender) = pending.responder.lock().ok().and_then(|mut r| r.take()) {
-            let _ = sender.send(answer(pending));
-        }
-        false
-    });
-}
 
 impl WsDraft {
     pub fn of(frame: &WsRawFrame) -> Self {
@@ -51,19 +30,19 @@ impl WsDraft {
         self.text = text;
     }
 
-    fn decision(self) -> WsDecision {
-        WsDecision::Forward(Some((self.opcode.code(), self.bytes)))
+    fn decision(self) -> FrameDecision {
+        FrameDecision::Forward(Some((self.opcode.code(), self.bytes)))
     }
 }
 
 /// Lets everything pass that is held, with the edits made so far.
 fn forward_all(state: &mut WsInterceptState) {
     let edits = std::mem::take(&mut state.edits);
-    resolve(
+    holding::FRAMES.answer(
         |_| true,
         |p| match edits.get(&p.id) {
             Some(draft) => draft.clone().decision(),
-            None => WsDecision::Forward(None),
+            None => FrameDecision::Forward(None),
         },
     );
 }
@@ -76,10 +55,7 @@ pub fn render(
     state: &mut WsInterceptState,
     connections: &[WsConnection],
 ) -> Option<WsRepeaterTab> {
-    let pending: Vec<PendingWsFrame> = PENDING_WS_FRAMES
-        .lock()
-        .map(|queue| queue.clone())
-        .unwrap_or_default();
+    let pending: Vec<HeldFrame> = holding::FRAMES.list();
     if !pending
         .iter()
         .any(|p| Some(p.id) == state.selected_frame_id)
@@ -130,7 +106,7 @@ fn toolbar(
 ) {
     bar(ui, rect, page, |ui| {
         if toggle_with(ui, &mut state.enabled, true, "Hold frames from", 9.0).changed() {
-            set_ws_intercept_enabled(state.enabled);
+            holding::hold_frames(state.enabled);
             if !state.enabled {
                 forward_all(state);
             }
@@ -143,7 +119,7 @@ fn toolbar(
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
         if ui.add(btn("Drop all").danger()).clicked() {
-            resolve(|_| true, |_| WsDecision::Drop);
+            holding::FRAMES.answer(|_| true, |_| FrameDecision::Drop);
         }
         if ui
             .add(btn("Forward all").icon(icon::FAST_FORWARD))
@@ -156,7 +132,7 @@ fn toolbar(
     });
 }
 
-fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingWsFrame], state: &mut WsInterceptState) {
+fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldFrame], state: &mut WsInterceptState) {
     let rest = header(ui, rect, "Queue", Tone::Plain, |_| {});
     if pending.is_empty() {
         let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
@@ -207,7 +183,7 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingWsFrame], state: &mut WsInte
 fn message(
     ui: &mut Ui,
     rect: Rect,
-    item: &PendingWsFrame,
+    item: &HeldFrame,
     state: &mut WsInterceptState,
     connections: &[WsConnection],
 ) -> Option<WsRepeaterTab> {
@@ -227,11 +203,11 @@ fn message(
         if ui.add(btn("Forward").icon(icon::PLAY).warm()).clicked() {
             decision = Some(match is_edited {
                 true => draft.clone().decision(),
-                false => WsDecision::Forward(None),
+                false => FrameDecision::Forward(None),
             });
         }
         if ui.add(btn("Drop").icon(icon::X).danger()).clicked() {
-            decision = Some(WsDecision::Drop);
+            decision = Some(FrameDecision::Drop);
         }
         if let Some(connection) = connection {
             if ui.add(btn("Repeater").icon(icon::REPEAT)).clicked() {
@@ -331,9 +307,9 @@ fn message(
 
     if let Some(decision) = decision {
         let mut decision = Some(decision);
-        resolve(
+        holding::FRAMES.answer(
             |p| p.id == item.id,
-            |_| decision.take().unwrap_or(WsDecision::Drop),
+            |_| decision.take().unwrap_or(FrameDecision::Drop),
         );
         state.edits.remove(&item.id);
     } else if revert || is_same(&draft, &original) {
@@ -390,7 +366,7 @@ mod tests {
         );
         draft.set_bytes(vec![0, 254]);
         assert!(
-            matches!(draft.decision(), WsDecision::Forward(Some((2, bytes))) if bytes == [0, 254])
+            matches!(draft.decision(), FrameDecision::Forward(Some((2, bytes))) if bytes == [0, 254])
         );
     }
 }

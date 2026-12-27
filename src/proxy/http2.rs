@@ -215,7 +215,7 @@ mod tests {
             .for_each(|thread| thread.join().unwrap());
 
         let mut history = Default::default();
-        super::super::store::update_captured_entries(&mut history);
+        super::super::history::update_captured_entries(&mut history);
         let entry = history
             .entries
             .iter()

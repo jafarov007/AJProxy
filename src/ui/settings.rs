@@ -295,7 +295,7 @@ fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>)
         });
     }
     if changed {
-        listener::update_match_rules(rules.clone());
+        filters::update_match_rules(rules.clone());
     }
     y + 13.0
 }
@@ -356,7 +356,7 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
         });
     }
     if changed {
-        listener::update_header_injection_rules(rules.clone());
+        filters::update_header_injection_rules(rules.clone());
     }
     y + 13.0
 }

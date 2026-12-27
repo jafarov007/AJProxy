@@ -5,12 +5,12 @@ pub mod repeater_client;
 
 use std::collections::HashMap;
 use std::io::{self, BufReader};
-use std::sync::mpsc::channel;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
 use self::protocol::{parse_close_code, read_ws_frame, WsRawFrame};
-use super::store::*;
+use super::history::*;
+use super::holding::{self, FrameDecision, HeldFrame};
 use crate::models::{WsConnection, WsDirection, WsFrameEntry, WsOpcode};
 use crate::net::connection::Stream;
 use crate::net::duplex::{split, Reader, Writer};
@@ -123,7 +123,7 @@ pub fn close_connection(id: u32) {
         sides.client.close();
         sides.server.close();
     }
-    drop_pending_ws_frames(id);
+    holding::FRAMES.release(|held| held.connection_id == id);
 }
 
 /// Sends a message to the server as if the client had sent it. Returns whether
@@ -170,7 +170,7 @@ fn finish(id: u32, result: io::Result<()>, client: &Writer, server: &Writer) {
         set_closed(id, &reason);
         client.close();
         server.close();
-        drop_pending_ws_frames(id);
+        holding::FRAMES.release(|held| held.connection_id == id);
     }
 }
 
@@ -210,7 +210,7 @@ fn forward_frames(
         // The parts of a message are sent on as they arrive, unless the
         // whole message is going to be held.
         if fragments.is_empty() {
-            holding = is_ws_intercept_enabled() && is_ws_conn_in_scope(id);
+            holding = holding::holds_frames_of(id);
         }
         let is_last = frame.fin;
         if !holding && !is_last {
@@ -226,8 +226,8 @@ fn forward_frames(
         let mut edit = None;
         if holding {
             match hold(id, direction.clone(), message.clone()) {
-                WsDecision::Drop => continue,
-                WsDecision::Forward(edited) => edit = edited,
+                FrameDecision::Drop => continue,
+                FrameDecision::Forward(edited) => edit = edited,
             }
         }
         let is_edited = edit.is_some();
@@ -261,28 +261,17 @@ fn record(id: u32, direction: WsDirection, frame: &WsRawFrame) {
     push_ws_frame(WsFrameEntry::new(id, direction, frame));
 }
 
-fn hold(connection_id: u32, direction: WsDirection, frame: WsRawFrame) -> WsDecision {
-    let (sender, decision) = channel();
-    let id = next_ws_frame_id();
-    let pending = PendingWsFrame {
-        id,
+fn hold(connection_id: u32, direction: WsDirection, frame: WsRawFrame) -> FrameDecision {
+    let held = HeldFrame {
+        id: next_ws_frame_id(),
         connection_id,
         direction,
         frame,
-        responder: Arc::new(Mutex::new(Some(sender))),
         since: std::time::Instant::now(),
     };
-    if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
-        queue.push(pending);
-    }
-    wake_ui();
-    // Holding may have been turned off, and the queue emptied, meanwhile.
-    if !is_ws_intercept_enabled() {
-        if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
-            queue.retain(|p| p.id != id);
-        }
-    }
-    decision.recv().unwrap_or(WsDecision::Forward(None))
+    holding::FRAMES
+        .ask(held, holding::holds_frames)
+        .unwrap_or(FrameDecision::Forward(None))
 }
 
 /// Compressed frames could neither be read nor edited, so the server is not

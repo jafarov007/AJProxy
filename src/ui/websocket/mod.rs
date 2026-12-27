@@ -7,7 +7,7 @@ use egui::{pos2, vec2, Color32, Painter, Rect, Shape, Stroke, Ui};
 use super::kit::*;
 use crate::codec::json;
 use crate::models::*;
-use crate::proxy::store;
+use crate::proxy::{history as captured, holding};
 
 const BAR: f32 = 46.0;
 
@@ -63,9 +63,8 @@ fn bar(ui: &mut Ui, rect: Rect, page: &mut WsSubTab, left: impl FnOnce(&mut Ui))
 
 /// Which hosts are held.
 fn scope_menu(ui: &mut Ui, connections: &[WsConnection]) {
-    let Ok(mut hosts) = store::WS_SCOPE_HOSTS.lock() else {
-        return;
-    };
+    let chosen = holding::frame_hosts();
+    let mut hosts = chosen.clone();
     let title = match &hosts[..] {
         [] => "all hosts".to_string(),
         [host] => host.clone(),
@@ -108,6 +107,9 @@ fn scope_menu(ui: &mut Ui, connections: &[WsConnection]) {
             }
         }
     });
+    if hosts != chosen {
+        holding::choose_frame_hosts(hosts);
+    }
 }
 
 /// Both sides of a connection as lines, and one message between them.

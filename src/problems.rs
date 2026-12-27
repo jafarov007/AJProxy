@@ -86,7 +86,7 @@ fn add(text: String, detail: String, host: Option<String>) {
         );
         state.list.truncate(MOST);
     }
-    crate::proxy::store::wake_ui();
+    crate::wake::wake_ui();
 }
 
 /// The newest ones first.

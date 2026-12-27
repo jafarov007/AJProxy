@@ -94,7 +94,7 @@ pub fn stores() -> Option<Vec<Store>> {
                 known.checked_at = (known.changes == changes).then(Instant::now);
                 known.is_checking = false;
             }
-            super::store::wake_ui();
+            crate::wake::wake_ui();
         });
     }
     known.stores.clone()
@@ -141,7 +141,7 @@ pub fn start(action: Action, only: Option<Kind>) {
             *job = Job::Done(outcome);
         }
         check_again();
-        super::store::wake_ui();
+        crate::wake::wake_ui();
     });
 }
 

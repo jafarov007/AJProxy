@@ -529,8 +529,8 @@ impl AppSettings {
         self.listeners.iter().find(|listener| listener.enabled)
     }
 
-    pub fn noise_flags(&self) -> crate::proxy::store::NoiseFilterFlags {
-        crate::proxy::store::NoiseFilterFlags {
+    pub fn noise_flags(&self) -> crate::proxy::filters::NoiseFilterFlags {
+        crate::proxy::filters::NoiseFilterFlags {
             filter_scripts_styles_fonts: self.filter_scripts_styles_fonts,
             filter_images_media: self.filter_images_media,
             filter_noisy_domains: self.filter_noisy_domains,

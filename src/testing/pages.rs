@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 use crate::app::AJProxyApp;
 use crate::models::*;
 use crate::proxy::cert_installer::{self, Kind, Store};
-use crate::proxy::store;
+use crate::proxy::{history, holding};
 use crate::storage::JsonFile;
 use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
@@ -171,7 +171,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     }
     sample::traffic()
         .into_iter()
-        .for_each(store::push_captured_entry);
+        .for_each(history::push_captured_entry);
     sample::findings();
     if is_wanted("01-dashboard") {
         camera.shoot("01-dashboard", Some(pos2(1359.0, 150.0)));
@@ -196,7 +196,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("03-intercept", None);
         camera.app.intercept_state.as_hex = true;
         camera.shoot("03-intercept-hex", None);
-        store::PENDING_INTERCEPTS.lock().unwrap().clear();
+        holding::REQUESTS.release(|_| true);
         camera.app.intercept_state.enabled = false;
     }
     camera.app.active_tab = Tab::SiteMap;
@@ -295,17 +295,14 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.ws_sub_tab = WsSubTab::Intercept;
         camera.app.ws_intercept_state.enabled = true;
         camera.shoot("05-websockets-intercept-empty", None);
-        store::WS_SCOPE_HOSTS
-            .lock()
-            .unwrap()
-            .push("live.acme.test".into());
+        holding::choose_frame_hosts(vec!["live.acme.test".into()]);
         sample::held_frames(live, &mut camera.app.ws_intercept_state);
         camera.shoot("05-websockets-intercept", None);
         camera.click_at(pos2(530.0, 73.0));
         camera.shoot("05-websockets-intercept-menu", None);
         camera.click_at(pos2(700.0, 860.0));
-        store::PENDING_WS_FRAMES.lock().unwrap().clear();
-        store::WS_SCOPE_HOSTS.lock().unwrap().clear();
+        holding::FRAMES.release(|_| true);
+        holding::choose_frame_hosts(vec![]);
         camera.app.ws_sub_tab = WsSubTab::Repeater;
         camera.shoot("06-websockets-repeater-empty", None);
         camera.app.ws_repeater_tabs = sample::conversation();

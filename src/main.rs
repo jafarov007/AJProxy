@@ -20,6 +20,7 @@ mod targets;
 mod testing;
 mod theme;
 mod ui;
+mod wake;
 
 use app::AJProxyApp;
 use eframe::NativeOptions;

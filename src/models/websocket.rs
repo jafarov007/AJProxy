@@ -102,7 +102,7 @@ impl WsFrameEntry {
             opcode => opcode.payload_text(&frame.payload),
         };
         Self {
-            id: crate::proxy::store::next_ws_frame_id(),
+            id: crate::proxy::history::next_ws_frame_id(),
             connection_id,
             timestamp: crate::models::now(),
             direction,

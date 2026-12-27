@@ -377,7 +377,7 @@ fn intercept_chip(ui: &mut Ui, intercept: &mut InterceptState, held: usize) {
     response.on_hover_text("Hold messages until you forward or drop them");
     if on != intercept.enabled {
         intercept.enabled = on;
-        listener::set_intercept_enabled(on);
+        crate::proxy::holding::hold_http(on);
         if !on {
             super::intercept::forward_all(intercept);
         }

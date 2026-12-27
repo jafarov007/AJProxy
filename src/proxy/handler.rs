@@ -1,12 +1,11 @@
 //! Reads requests from a client, forwards them and records both sides.
 
 use std::io::{self, BufReader, Read, Write};
-use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::filters::{apply_header_injection_rules, apply_match_replace_rules, is_noise_request};
-use super::store::*;
+use super::history::*;
+use super::holding::{self, HeldMessage, HttpDecision};
 use super::{landing, websocket};
 use crate::extensions;
 use crate::models::{origin_form, HttpEntry, Target};
@@ -225,17 +224,17 @@ pub fn forward(
     request = extensions::change_request(request, &target.host, &url);
     let mut entry = new_entry(next_entry_id(), &target, &request);
     let is_noise = is_noise_request(&entry.host, &entry.path, &request.head);
-    if holds_requests() && !is_noise {
+    if holding::holds_requests() && !is_noise {
         match hold(&entry, None, Draft::new(&request.head, &request.body)) {
-            InterceptDecision::Forward(None) => {}
-            InterceptDecision::Forward(Some(draft)) => {
+            HttpDecision::Forward(None) => {}
+            HttpDecision::Forward(Some(draft)) => {
                 request = apply_edit(request, &draft);
                 if !request.target().starts_with('/') {
                     target = Target::from_url(request.target()).unwrap_or(target);
                 }
                 entry = new_entry(entry.id, &target, &request);
             }
-            InterceptDecision::Drop => {
+            HttpDecision::Drop => {
                 entry.error = "Dropped in Intercept".into();
                 record(entry, started);
                 reply(client, "502 Bad Gateway", DROPPED)?;
@@ -249,7 +248,7 @@ pub fn forward(
     remove_header(&mut outgoing.head, "Proxy-Connection");
     remove_header(&mut outgoing.head, "Proxy-Authorization");
 
-    let is_websocket = is_ws_proxy_enabled() && websocket::is_websocket_upgrade(&outgoing.head);
+    let is_websocket = captures_frames() && websocket::is_websocket_upgrade(&outgoing.head);
     if is_websocket {
         outgoing.head = websocket::without_extensions(outgoing.head);
     }
@@ -328,7 +327,7 @@ fn deliver(
     // Bytes already read from the server because the response may change.
     let mut buffered = Vec::new();
     let is_stream = entry.content_type.starts_with("text/event-stream");
-    let may_hold = may_hold && holds_responses();
+    let may_hold = may_hold && holding::holds_responses();
     if !is_stream && (may_hold || extensions::change_responses()) {
         let complete = read_up_to(exchange, &mut buffered, MAX_HELD)?;
         if complete {
@@ -342,19 +341,19 @@ fn deliver(
                 response = changed;
                 has_changed = true;
             }
-            if may_hold && holds_responses() {
+            if may_hold && holding::holds_responses() {
                 let status = status_of(&response.head);
                 match hold(
                     entry,
                     Some(status),
                     Draft::new(&response.head, &response.body),
                 ) {
-                    InterceptDecision::Forward(None) => {}
-                    InterceptDecision::Forward(Some(draft)) => {
+                    HttpDecision::Forward(None) => {}
+                    HttpDecision::Forward(Some(draft)) => {
                         response = apply_edit(response, &draft);
                         has_changed = true;
                     }
-                    InterceptDecision::Drop => {
+                    HttpDecision::Drop => {
                         entry.error = "Response dropped in Intercept".into();
                         reply(client, "502 Bad Gateway", DROPPED)?;
                         return Ok(false);
@@ -457,29 +456,20 @@ fn apply_edit(original: Request, draft: &Draft) -> Request {
 }
 
 /// Queues a message in Intercept and waits for the user's decision.
-fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> InterceptDecision {
-    let (sender, decision) = channel();
-    let id = next_hold_id();
-    let pending = PendingIntercept {
-        id,
+fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> HttpDecision {
+    let message = HeldMessage {
+        id: holding::next_id(),
         method: entry.method.clone(),
         host: entry.host.clone(),
         path: entry.path.clone(),
         url: entry.url.clone(),
         response_status,
         draft,
-        responder: Arc::new(Mutex::new(Some(sender))),
         since: std::time::Instant::now(),
     };
-    if let Ok(mut queue) = PENDING_INTERCEPTS.lock() {
-        queue.push(pending);
-    }
-    wake_ui();
-    // Intercept may have been turned off, and the queue emptied, meanwhile.
-    if !is_intercept_enabled() {
-        resolve_pending_intercept(id, InterceptDecision::Forward(None));
-    }
-    decision.recv().unwrap_or(InterceptDecision::Forward(None))
+    holding::REQUESTS
+        .ask(message, holding::holds_http)
+        .unwrap_or(HttpDecision::Forward(None))
 }
 
 /// Answers the client directly and closes the connection.
@@ -613,30 +603,29 @@ mod tests {
         let mut client = client_pair(Some(target));
         // Other tests share the switch, so only touch this test's messages.
         let decide = |path: &str, change: fn(&mut String)| loop {
-            for item in get_pending_intercepts() {
+            for item in holding::REQUESTS.list() {
                 if item.path == path {
                     let mut draft = item.draft.clone();
                     change(&mut draft.text);
-                    resolve_pending_intercept(item.id, InterceptDecision::Forward(Some(draft)));
+                    let decision = HttpDecision::Forward(Some(draft));
+                    holding::REQUESTS.answer_one(item.id, decision);
                     return;
                 }
                 if !item.path.starts_with("/held") {
-                    resolve_pending_intercept(item.id, InterceptDecision::Forward(None));
+                    holding::REQUESTS.answer_one(item.id, HttpDecision::Forward(None));
                 }
             }
             std::thread::sleep(Duration::from_millis(2));
         };
-        set_intercept_scope(true, true);
-        set_intercept_enabled(true);
+        holding::choose_http(true, true);
+        holding::hold_http(true);
         client
             .write_all(b"GET /held HTTP/1.1\r\nHost: a\r\n\r\n")
             .unwrap();
         decide("/held", |text| *text = text.replace("/held", "/held2"));
         decide("/held2", |text| *text = text.replace("hi", "hello"));
-        set_intercept_enabled(false);
-        for item in get_pending_intercepts() {
-            resolve_pending_intercept(item.id, InterceptDecision::Forward(None));
-        }
+        holding::hold_http(false);
+        holding::REQUESTS.answer(|_| true, |_| HttpDecision::Forward(None));
         let answer = exchange(&mut client, b"", b"hello");
         assert_eq!(answer, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
         assert!(received
