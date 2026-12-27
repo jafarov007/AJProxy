@@ -3,7 +3,7 @@
 ```sh
 tools/test.py            # everything, before every commit
 tools/test.py --quick    # without the finished program in its boxes
-tools/test.py --long     # also half a million random clicks
+tools/test.py --long     # also half a million random clicks, and all tests 20 more times
 ```
 
 It ends with an error if something failed **or could not be tested**, and says
@@ -40,8 +40,11 @@ The boxes have no network and do not see your files. The internet is
   systems are untested.
 - Wayland without X11, screens with other scales in the finished program, and
   screen readers.
-- HTTP/3 and gRPC with programs that others wrote. The tests use servers of
-  the same libraries.
+- HTTP/3 with programs that others wrote. The tests use servers of the same
+  library.
+- gRPC with other programs is not part of the script. All kinds of calls were
+  tried by hand with the Python library of gRPC 1.86 on 27 December 2026.
+- Upstream proxies that others wrote. The tests have a proxy of their own.
 - Phones as clients.
 
 ## When you change something
