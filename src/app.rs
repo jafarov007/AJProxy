@@ -505,6 +505,9 @@ impl AJProxyApp {
             self.marks.clear();
             history::clear_captured_entries();
         }
+        if action.open_file {
+            traffic::export::open(ui.ctx(), &mut self.marks);
+        }
         if action.open_settings {
             self.active_tab = Tab::Settings;
         }

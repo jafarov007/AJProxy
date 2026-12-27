@@ -71,7 +71,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Shows failed requests together with the reason
 - Draws when each request started and how long it took, and limits the list to a part of the time
 - Marks requests with colors and notes, which the search and a filter find again
-- Exports as JSON or CSV
+- Exports as JSON, HAR or CSV, and opens JSON and HAR files, also those of browsers
 
 ### Intercept
 

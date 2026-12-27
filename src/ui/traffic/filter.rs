@@ -29,7 +29,11 @@ pub(super) fn toolbar(
         });
         let export = btn("Export").icon(icon::EXPORT).enabled(has_entries);
         menu(ui, "export", export, |ui| {
-            export::menu(ui, data.entries, marks)
+            export::menu(ui, data.entries, marks);
+            ui.add_space(3.0);
+            hline(ui, ui.min_rect().x_range(), ui.cursor().top());
+            ui.add_space(4.0);
+            action.open_file = item(ui, "Open a file\u{2026}", false);
         });
         ui.add_space(6.0);
         if data.hidden_as_noise > 0 {

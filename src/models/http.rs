@@ -185,6 +185,21 @@ pub fn now() -> String {
     jiff::ZonedDateTime::now().strftime(TIME).to_string()
 }
 
+/// A stored time with the offset from UTC, as other programs expect it.
+pub fn time_to_iso(time: &str) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    jiff::civil::DateTime::strptime(TIME, time)
+        .and_then(|time| time.to_zoned_datetime(zone))
+        .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string())
+        .unwrap_or_default()
+}
+
+pub fn time_from_iso(time: &str) -> Option<String> {
+    let time: jiff::Timestamp = time.trim().parse().ok()?;
+    let time = time.to_zoned_datetime(jiff::tz::TimeZone::system());
+    Some(time.strftime(TIME).to_string())
+}
+
 /// The time for traffic of today, and the date for older traffic.
 pub fn short_time(time: &str) -> &str {
     let today = now();

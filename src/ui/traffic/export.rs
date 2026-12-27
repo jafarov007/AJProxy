@@ -8,8 +8,9 @@ use crate::ui::kit::*;
 
 pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>], marks: &Marks) {
     type Render = fn(&[Arc<HttpEntry>], &Marks) -> String;
-    let formats: [(&str, &str, Render); 3] = [
+    let formats: [(&str, &str, Render); 4] = [
         ("JSON with full messages", "json", to_json),
+        ("HAR for browsers and other tools", "har", to_har),
         ("CSV table", "csv", to_csv),
         ("Plain text log", "log", to_log),
     ];
@@ -34,14 +35,15 @@ pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOn
     }
 }
 
-/// Adds traffic that was exported as JSON to the history.
+/// Adds traffic that was exported as JSON or HAR to the history.
 pub fn open(ctx: &egui::Context, marks: &mut Marks) {
-    let Some(path) = dialog::open("Open exported traffic", ("JSON", &["json"])) else {
+    let Some(path) = dialog::open("Open exported traffic", ("JSON or HAR", &["json", "har"]))
+    else {
         return;
     };
     let entries = std::fs::read(&path)
         .map_err(|error| error.to_string())
-        .and_then(|text| from_json(&text));
+        .and_then(|text| from_file(&text));
     match entries {
         Ok(entries) => {
             let count = entries.len();
@@ -54,6 +56,20 @@ pub fn open(ctx: &egui::Context, marks: &mut Marks) {
         }
         Err(error) => toast_error(ctx, format!("Could not open {}: {error}", path.display())),
     }
+}
+
+fn from_file(text: &[u8]) -> Result<Vec<(HttpEntry, Mark)>, String> {
+    // Our own files are lists, HAR files are objects.
+    let start = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+    match start.trim_ascii_start().first() {
+        Some(b'{') => crate::har::read(text),
+        _ => from_json(text),
+    }
+}
+
+fn to_har(entries: &[Arc<HttpEntry>], marks: &Marks) -> String {
+    let with_mark = |entry: &'_ Arc<HttpEntry>| mark_of(marks, entry);
+    crate::har::write(entries.iter().map(|e| (e.as_ref(), with_mark(e))))
 }
 
 /// An entry in a file, together with its mark if it has one.

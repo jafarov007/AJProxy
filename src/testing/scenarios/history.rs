@@ -223,6 +223,7 @@ fn exports_can_be_opened_again() {
     let folder = crate::storage::dir();
     for (format, name) in [
         ("JSON with full messages", "ajproxy_history.json"),
+        ("HAR for browsers and other tools", "ajproxy_history.har"),
         ("CSV table", "ajproxy_history.csv"),
         ("Plain text log", "ajproxy_history.log"),
     ] {
@@ -260,6 +261,21 @@ fn exports_can_be_opened_again() {
     window.go("History");
     window.wait("the opened requests", |w| w.app.history.entries.len() == 7);
     let after = window.entry("/json");
+    // The other format brings the same, next to what is there.
+    answer_next(Some(vec![folder.join("ajproxy_history.har")]));
+    window.click("Export");
+    window.click("Open a file\u{2026}");
+    window.wait("both files", |w| w.app.history.entries.len() == 14);
+    for at in 0..7 {
+        let entries = &window.app.history.entries;
+        let [a, b] = [at, at + 7].map(|at| serde_json::to_value(&entries[at]).unwrap());
+        for (name, value) in a.as_object().unwrap() {
+            // Requests to proxies have the whole address in the first line.
+            if name != "id" && name != "request_headers" {
+                assert_eq!(*value, b[name], "{name} of {}", entries[at].url);
+            }
+        }
+    }
     assert_eq!(
         (&after.url, &after.response_body),
         (&before.url, &before.response_body)

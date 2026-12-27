@@ -66,4 +66,5 @@ pub struct TrafficAction {
     /// The entry whose response goes to the comparer.
     pub compare: Option<u32>,
     pub open_settings: bool,
+    pub open_file: bool,
 }
