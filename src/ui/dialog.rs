@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-/// Name of a kind of file, with its possible endings.
+/// Name of a kind of file, with its possible endings. Without endings, every
+/// file can be chosen.
 pub type Kind<'a> = (&'a str, &'a [&'a str]);
 
 #[cfg_attr(test, allow(dead_code))]
@@ -17,7 +18,10 @@ mod system {
 
     pub fn open(title: &str, (kind, endings): Kind) -> Option<PathBuf> {
         let dialog = FileDialog::new().set_title(title);
-        dialog.add_filter(kind, endings).pick_file()
+        match endings {
+            [] => dialog.pick_file(),
+            _ => dialog.add_filter(kind, endings).pick_file(),
+        }
     }
 
     pub fn open_several(title: &str, (kind, endings): Kind) -> Option<Vec<PathBuf>> {

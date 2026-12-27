@@ -3,7 +3,6 @@
 mod matrix;
 mod payloads;
 mod results;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Stroke,
 
 use super::kit::*;
 use super::syntax::Language;
-use crate::intruder::{self, Attack, AttackType, Outcome, Plan};
+use crate::intruder::{self, Attack, AttackType, Groups, Key, Plan, Query};
 use crate::models::*;
 use crate::net::message::message_text;
 use crate::targets;
@@ -30,7 +29,11 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut IntruderState) -> Option<Outg
             .position_set_indices
             .push(state.position_set_indices.len() % sets);
     }
-    collect(state);
+    read_files(ui, state);
+    collect(ui, state);
+    if state.starts_when_read {
+        start(ui, state, &positions);
+    }
 
     let gap = pal().gap;
     let parts = split_y(rect, &[46.0, 0.0], gap);
@@ -47,43 +50,41 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut IntruderState) -> Option<Outg
     });
 
     let [top, bottom] = draggable(ui, "intruder_right", right, true, 252.0, 160.0);
-    let groups = Groups::new(&state.results);
     let share = if pal().is_light { 0.6374 } else { 0.6265 };
     let columns = split_x(top, &[(top.width() * share).round(), 0.0], gap_x());
-    pane(ui, columns[0], "matrix", |ui| {
-        matrix(ui, columns[0], state, &groups)
-    });
+    pane(ui, columns[0], "matrix", |ui| matrix(ui, columns[0], state));
     pane(ui, columns[1], "groups", |ui| {
-        groups_pane(ui, columns[1], state, &groups)
+        groups_pane(ui, columns[1], state)
     });
 
     let selected = state
         .selected
-        .filter(|_| state.is_open)
-        .and_then(|id| state.results.iter().position(|r| r.id == id));
+        .filter(|id| state.is_open && state.results.find(*id).is_some());
     let Some(selected) = selected else {
-        pane(ui, bottom, "results", |ui| {
-            results(ui, bottom, state, &groups)
-        });
+        pane(ui, bottom, "results", |ui| results(ui, bottom, state));
         return None;
     };
     let [left, right] = draggable(ui, "intruder_results", bottom, false, 0.52, 330.0);
-    pane(ui, left, "results", |ui| results(ui, left, state, &groups));
+    pane(ui, left, "results", |ui| results(ui, left, state));
     pane(ui, right, "result", |ui| detail(ui, right, state, selected))
 }
 
 /// Moves finished requests into the result list.
-fn collect(state: &mut IntruderState) {
+fn collect(ui: &Ui, state: &mut IntruderState) {
     let Some((finished, more)) = state.attack.as_ref().map(Attack::poll) else {
         return;
     };
+    let has_new = !finished.is_empty();
     for outcome in finished {
         if let Some(plan) = &state.plan {
-            let path = outcome.request.text.split(' ').nth(1).unwrap_or("/");
-            targets::note_test(&plan.target, path);
+            targets::note_test(&plan.target, &outcome.path);
         }
-        let result = store(outcome, &mut state.stored_bytes);
-        state.results.push(result);
+        state.results.add(outcome);
+    }
+    if has_new {
+        // More may be waiting, and nobody else asks for the next picture.
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        state.results.groups.order();
     }
     if !more {
         state.attack = None;
@@ -91,49 +92,49 @@ fn collect(state: &mut IntruderState) {
     }
 }
 
-fn store(outcome: Outcome, stored_bytes: &mut usize) -> AttackResult {
-    /// Responses beyond this total keep their size but not their body.
-    const MAX_STORED: usize = 256 * 1024 * 1024;
-
-    let mut response = outcome.result;
-    let (mut status_code, mut length) = (0, 0);
-    if let Ok(response) = &mut response {
-        status_code = response.status();
-        length = response.body.len();
-        if *stored_bytes + length > MAX_STORED {
-            response.body.clear();
-        } else {
-            *stored_bytes += length;
-        }
-    }
-    AttackResult {
-        id: outcome.index + 1,
-        payloads: outcome.payloads,
-        status_code,
-        length,
-        duration_ms: outcome.duration.as_millis() as u64,
-        request: outcome.request,
-        response,
+/// Lists on the disk are read as soon as a set uses them.
+fn read_files(ui: &Ui, state: &mut IntruderState) {
+    let used: Vec<&str> = state
+        .payload_sets
+        .iter()
+        .filter(|set| set.source == PayloadSource::File)
+        .map(|set| set.file.as_str())
+        .collect();
+    state.files.keep_only(&used);
+    for path in used.iter().filter(|path| !path.is_empty()) {
+        state.files.get(path, waker(ui));
     }
 }
 
-fn plan(state: &IntruderState) -> Result<Plan, &'static str> {
+fn waker(ui: &Ui) -> impl Fn() + Clone + Send + Sync + 'static {
+    let ctx = ui.ctx().clone();
+    move || ctx.request_repaint_after(Duration::from_millis(30))
+}
+
+/// `None` as long as a list is being read.
+fn plan(ui: &Ui, state: &mut IntruderState) -> Option<Result<Plan, String>> {
     if state.position_set_indices.is_empty() {
-        return Err("Mark at least one position in the request first");
+        return Some(Err("Mark at least one position in the request first".into()));
     }
-    let target = Target::from_url(state.target_url.trim())
-        .ok_or("Enter a target such as https://example.com")?;
-    let payloads = state
-        .position_set_indices
-        .iter()
-        .map(|i| {
-            state
-                .payload_sets
-                .get(*i)
-                .map_or("", |s| s.payloads_text.as_str())
-        })
-        .map(Plan::payloads_from_text)
-        .collect();
+    let Some(target) = Target::from_url(state.target_url.trim()) else {
+        return Some(Err("Enter a target such as https://example.com".into()));
+    };
+    // A set can be used by several positions.
+    let mut sets = vec![None; state.payload_sets.len()];
+    let mut payloads = vec![];
+    for index in &state.position_set_indices {
+        let Some(set) = state.payload_sets.get(*index) else {
+            payloads.push(intruder::Payloads::from_text(""));
+            continue;
+        };
+        if sets[*index].is_none() {
+            match set.payloads(&mut state.files, waker(ui))? {
+                Ok(payloads) => sets[*index] = Some(payloads),
+                Err(reason) => return Some(Err(format!("{}: {reason}", set.name))),
+            }
+        }
+        payloads.extend(sets[*index].clone());
+    }
     let plan = Plan {
         kind: state.attack_type,
         target,
@@ -142,20 +143,20 @@ fn plan(state: &IntruderState) -> Result<Plan, &'static str> {
         url_encode: state.url_encode,
     };
     if plan.len() == 0 {
-        return Err("Add payloads for the marked positions first");
+        return Some(Err("Add payloads for the marked positions first".into()));
     }
-    Ok(plan)
+    Some(Ok(plan))
 }
 
 fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
-    // Building the plan copies the payloads, so only do it when needed.
-    match plan(state) {
-        Ok(plan) => {
-            let ctx = ui.ctx().clone();
+    let plan = plan(ui, state);
+    state.starts_when_read = plan.is_none();
+    match plan {
+        None => {}
+        Some(Ok(plan)) => {
             let delay = Duration::from_secs_f32(state.delay_seconds);
-            state.results.clear();
+            state.results = Default::default();
             state.hidden.clear();
-            state.stored_bytes = 0;
             state.selected = None;
             state.took = None;
             state.started = Some(std::time::Instant::now());
@@ -171,12 +172,11 @@ fn start(ui: &Ui, state: &mut IntruderState, positions: &[String]) {
                 .collect();
             let plan = Arc::new(plan);
             state.plan = Some(plan.clone());
-            let wake = move || ctx.request_repaint_after(Duration::from_millis(30));
-            let attack = Attack::start(plan, state.parallel, delay, wake);
+            let attack = Attack::start(plan, state.parallel, delay, waker(ui));
             state.total = attack.total;
             state.attack = Some(attack);
         }
-        Err(reason) => toast_error(ui.ctx(), reason),
+        Some(Err(reason)) => toast_error(ui.ctx(), reason),
     }
 }
 
@@ -201,9 +201,13 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut IntruderState, positions: &[S
                 .add(btn("Start attack").icon(icon::PLAY).primary())
                 .clicked()
             {
+                // Somebody may have changed the lists since they were read.
+                state.files.check();
                 start(ui, state, positions);
             }
-            if let (Some(took), true) = (state.took, state.total > 0) {
+            if state.starts_when_read {
+                muted(ui, "Reading the list");
+            } else if let (Some(took), true) = (state.took, state.total > 0) {
                 muted(ui, format!("in {}", span(took.as_secs_f32())));
             }
         }

@@ -1,8 +1,9 @@
 //! The table of answers, and one of them in full.
 
 use super::*;
+use crate::net::Draft;
 
-pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
+pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let p = pal();
     let is_wide = rect.width() > 700.0;
     let rest = header(ui, rect, "Results", Tone::Plain, |ui| {
@@ -46,13 +47,20 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups
         let hint = "Every request of the attack is listed here with its answer.";
         return empty(ui, rest, icon::LIST_BULLETS, "No results yet", hint);
     }
-    let mut shown: Vec<usize> = (0..state.results.len())
-        .filter(|i| {
-            let result = &state.results[*i];
-            is_shown(state, result) && !state.hidden.contains(&groups.key(result))
-        })
-        .collect();
-    sort(state, groups, &mut shown);
+    let query = Query {
+        text: state.search_filter.clone(),
+        status: state.filter_status_code.clone(),
+        hidden_status: state.ignore_status_code.clone(),
+        hidden: state.hidden.clone(),
+    };
+    let is_running = state.attack.is_some();
+    let order = (state.sort, state.sort_ascending);
+    let plan = state.plan.as_deref();
+    let view = &mut state.view;
+    if !view.update(&state.results, plan, &query, order, is_running) {
+        ui.ctx().request_repaint();
+    }
+    let shown = &state.view.shown;
 
     let names = &state.columns;
     let is_narrow = rect.width() < 640.0;
@@ -101,7 +109,7 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups
     if std::mem::take(&mut state.scroll_to_selected) {
         show = shown
             .iter()
-            .position(|i| Some(state.results[*i].id) == state.selected);
+            .position(|place| Some(state.results[*place].id) == state.selected);
     }
     let mut clicked = None;
     rows_to(
@@ -128,7 +136,8 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups
                 mono.clone(),
                 weak,
             );
-            for (i, payload) in result.payloads.iter().enumerate() {
+            let payloads = plan.map_or(vec![], |plan| plan.payloads_of(result.id - 1));
+            for (i, payload) in payloads.iter().enumerate() {
                 let text = payload.as_deref().unwrap_or("");
                 cell(
                     ui,
@@ -164,61 +173,23 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups
     }
 }
 
-pub(super) fn is_shown(state: &IntruderState, result: &AttackResult) -> bool {
-    let query = state.search_filter.to_lowercase();
-    let mut payloads = result.payloads.iter().flatten();
-    (state.filter_status_code.trim().is_empty()
-        || matches_status(&state.filter_status_code, result.status_code))
-        && !matches_status(&state.ignore_status_code, result.status_code)
-        && (query.is_empty()
-            || payloads.any(|payload| payload.to_lowercase().contains(&query))
-            || result.length.to_string().contains(&query))
-}
-
-/// Matches lists such as `200,302` and classes such as `4xx`.
-fn matches_status(list: &str, status: u16) -> bool {
-    let status = status.to_string();
-    list.split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .any(|pattern| {
-            pattern.len() == status.len()
-                && pattern
-                    .chars()
-                    .zip(status.chars())
-                    .all(|(p, s)| p == s || p.eq_ignore_ascii_case(&'x'))
-        })
-}
-
-fn sort(state: &IntruderState, groups: &Groups, shown: &mut [usize]) {
-    let results = &state.results;
-    shown.sort_by_cached_key(|i| {
-        let r = &results[*i];
-        let key = match state.sort {
-            SortColumn::Status => r.status_code as u64,
-            SortColumn::Size => r.length as u64,
-            SortColumn::Time => r.duration_ms,
-            SortColumn::Rarity => groups.rank(r) as u64,
-            _ => r.id as u64,
-        };
-        (key, r.id)
-    });
-    if !state.sort_ascending {
-        shown.reverse();
-    }
-}
-
 pub(super) fn detail(
     ui: &mut Ui,
     rect: Rect,
     state: &mut IntruderState,
-    index: usize,
+    id: usize,
 ) -> Option<OutgoingRequest> {
-    let result = &state.results[index];
-    let text = match (&result.response, state.show_request) {
-        (_, true) => result.request.text.clone(),
-        (Ok(response), false) => message_text(&response.head, &response.body),
-        (Err(error), false) => error.clone(),
+    let result = state.results.find(id)?;
+    let plan = state.plan.clone()?;
+    let draft = || {
+        let request = plan.request(id - 1);
+        Draft::new(&request.head, &request.body)
+    };
+    let text = match (result.response.as_deref(), state.show_request) {
+        (_, true) => draft().text,
+        (Some(Ok(response)), false) => message_text(&response.head, &response.body),
+        (Some(Err(error)), false) => error.clone(),
+        (None, false) => String::new(),
     };
     let tone = if state.show_request {
         Tone::Request
@@ -247,11 +218,15 @@ pub(super) fn detail(
         let sides = [(true, "Request"), (false, "Response")];
         seg(ui, &mut state.show_request, &sides, true);
     });
-    match &result.response {
-        Err(error) if !state.show_request => {
+    match result.response.as_deref() {
+        None if !state.show_request => {
+            let hint = "The answers of this attack take too much space to keep all of them. Send the request again in Repeater.";
+            empty(ui, rest, icon::FILE, "This answer was not kept", hint);
+        }
+        Some(Err(error)) if !state.show_request => {
             empty(ui, rest, icon::WARNING, "The request failed", error);
         }
-        Ok(_) if !state.show_request => {
+        Some(Ok(_)) if !state.show_request => {
             crate::ui::traffic::message(ui, rest, "intruder_detail", &text);
         }
         _ => {
@@ -265,23 +240,9 @@ pub(super) fn detail(
             );
         }
     }
-    let target = state.plan.as_ref()?.target.clone();
     to_repeater.then(|| OutgoingRequest {
-        target,
-        draft: result.request.clone(),
+        target: plan.target.clone(),
+        draft: draft(),
         entry: None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_patterns() {
-        assert!(matches_status("200, 4xx", 404));
-        assert!(matches_status("200", 200));
-        assert!(!matches_status("200,4xx", 500));
-        assert!(!matches_status("", 200));
-    }
 }

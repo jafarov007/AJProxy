@@ -112,6 +112,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Marks parameters in URLs, forms and JSON automatically, or where you want
 - Sniper, Battering ram, Pitchfork and Cluster bomb
+- Payloads from a typed list, a file with millions of lines, or a range of numbers
 - Parallel requests with an adjustable delay
 - Draws every combination as a cell, and groups answers that look the same, so that the odd ones stand out
 - Filters results by status, such as `200,3xx`, or by text, and shows the complete response

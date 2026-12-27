@@ -2,7 +2,7 @@
 
 use crate::extensions::{self, Finding, Usage};
 use crate::insight::Counts;
-use crate::intruder::{Attack, AttackType, Plan};
+use crate::intruder::{Attack, AttackResult, AttackType, Payloads, Plan};
 use crate::models::*;
 use crate::net::Draft;
 use crate::proxy::history;
@@ -645,6 +645,7 @@ pub fn attack(state: &mut IntruderState) {
     let set = |name: &str, words: &str| PayloadSet {
         name: name.into(),
         payloads_text: words.replace(' ', "\n").replace('_', " "),
+        ..Default::default()
     };
     state.payload_sets = vec![set("Users", USERS), set("Passwords", PASSWORDS)];
     state.position_set_indices = vec![0, 1];
@@ -657,7 +658,7 @@ pub fn attack(state: &mut IntruderState) {
         payloads: state
             .payload_sets
             .iter()
-            .map(|set| Plan::payloads_from_text(&set.payloads_text))
+            .map(|set| Payloads::from_text(&set.payloads_text))
             .collect(),
         url_encode: true,
     };
@@ -673,22 +674,17 @@ pub fn attack(state: &mut IntruderState) {
         };
         state.results.push(AttackResult {
             id: index + 1,
-            payloads: plan
-                .payloads_of(index)
-                .into_iter()
-                .map(|p| p.map(String::from))
-                .collect(),
             status_code: status,
             length,
             duration_ms,
-            request: plan.request(index),
-            response: Ok(crate::net::Response {
+            response: Some(Box::new(Ok(crate::net::Response {
                 head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
                 body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#
                     .to_vec(),
-            }),
+            }))),
         });
     }
+    state.results.groups.order();
     state.columns = vec!["username".into(), "password".into()];
     state.set_names = vec!["Users".into(), "Passwords".into()];
     state.plan = Some(Arc::new(plan));

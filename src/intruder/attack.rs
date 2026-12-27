@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::markers::fill;
+use super::payloads::Payloads;
 use crate::models::Target;
-use crate::net::message::{header, split_text};
+use crate::net::message::{header, split_text, Request};
 use crate::net::{Client, Draft, Response};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,25 +31,18 @@ pub struct Plan {
     pub target: Target,
     pub template: Draft,
     /// The payloads of each position.
-    pub payloads: Vec<Vec<String>>,
+    pub payloads: Vec<Payloads>,
     pub url_encode: bool,
 }
 
 impl Plan {
-    pub fn payloads_from_text(text: &str) -> Vec<String> {
-        text.lines()
-            .filter(|line| !line.is_empty())
-            .map(String::from)
-            .collect()
-    }
-
     pub fn len(&self) -> usize {
         if self.payloads.is_empty() {
             return 0;
         }
-        let mut sizes = self.payloads.iter().map(Vec::len);
+        let mut sizes = self.payloads.iter().map(Payloads::len);
         match self.kind {
-            AttackType::Sniper => sizes.sum(),
+            AttackType::Sniper => sizes.fold(0, usize::saturating_add),
             AttackType::BatteringRam => sizes.next().unwrap_or(0),
             AttackType::Pitchfork => sizes.min().unwrap_or(0),
             AttackType::ClusterBomb => sizes.fold(1, usize::saturating_mul),
@@ -57,8 +51,8 @@ impl Plan {
 
     /// The payload of each position in request number `index`. Requests are
     /// computed one by one, since combinations quickly run into millions.
-    pub fn payloads_of(&self, index: usize) -> Vec<Option<&str>> {
-        let at = |position: usize, i: usize| self.payloads[position].get(i).map(String::as_str);
+    pub fn payloads_of(&self, index: usize) -> Vec<Option<String>> {
+        let at = |position: usize, i: usize| self.payloads[position].get(i);
         let positions = 0..self.payloads.len();
         match self.kind {
             AttackType::Sniper => {
@@ -96,14 +90,21 @@ impl Plan {
         }
     }
 
-    pub fn request(&self, index: usize) -> Draft {
+    /// Request number `index` as it is sent.
+    pub fn request(&self, index: usize) -> Request {
+        let mut request = self.draft(index).to_request();
+        request.fix_content_length();
+        request
+    }
+
+    fn draft(&self, index: usize) -> Draft {
         let selection = self.payloads_of(index);
         let (head, _) = split_text(&self.template.text);
         let form = header(head, "content-type")
             .is_some_and(|t| t.to_lowercase().contains("x-www-form-urlencoded"));
         let line_end = head.find('\n').unwrap_or(head.len());
         let text = fill(&self.template.text, |position, original, before| {
-            let Some(payload) = selection.get(position).copied().flatten() else {
+            let Some(payload) = selection.get(position).and_then(Option::as_ref) else {
                 return original.to_string();
             };
             let encoded = before.len() < line_end || (form && before.len() > head.len());
@@ -137,9 +138,8 @@ fn url_encode(text: &str) -> String {
 
 pub struct Outcome {
     pub index: usize,
-    /// What each position was filled with.
-    pub payloads: Vec<Option<String>>,
-    pub request: Draft,
+    /// The path that was asked for.
+    pub path: String,
     pub result: Result<Response, String>,
     pub duration: Duration,
 }
@@ -192,9 +192,17 @@ impl Attack {
     }
 
     /// Finished requests since the last call, and whether more will follow.
+    /// Fast servers answer quicker than a slow computer can list the answers,
+    /// so some may be left for the next call.
     pub fn poll(&self) -> (Vec<Outcome>, bool) {
+        const PATIENCE: Duration = Duration::from_millis(8);
+
+        let started = Instant::now();
         let mut finished = Vec::new();
         loop {
+            if started.elapsed() > PATIENCE {
+                return (finished, true);
+            }
             match self.outcomes.try_recv() {
                 Ok(outcome) => finished.push(outcome),
                 Err(std::sync::mpsc::TryRecvError::Empty) => return (finished, true),
@@ -224,21 +232,14 @@ fn work(
         if index >= plan.len() {
             return;
         }
-        let draft = plan.request(index);
-        let mut request = draft.to_request();
-        request.fix_content_length();
+        let request = plan.request(index);
         let started = Instant::now();
         let result = client
             .send(&plan.target, &request)
             .map_err(|e| e.to_string());
         let outcome = Outcome {
             index,
-            payloads: plan
-                .payloads_of(index)
-                .into_iter()
-                .map(|p| p.map(String::from))
-                .collect(),
-            request: Draft::new(&request.head, &request.body),
+            path: request.target().to_string(),
             result,
             duration: started.elapsed(),
         };
@@ -277,7 +278,7 @@ mod tests {
             },
             payloads: sets
                 .iter()
-                .map(|s| s.iter().map(|p| p.to_string()).collect())
+                .map(|set| Payloads::from_text(&set.join("\n")))
                 .collect(),
             url_encode: true,
         }
@@ -285,7 +286,7 @@ mod tests {
 
     fn lines(plan: &Plan) -> Vec<String> {
         (0..plan.len())
-            .map(|i| plan.request(i).text.split(' ').nth(1).unwrap().to_string())
+            .map(|i| plan.draft(i).text.split(' ').nth(1).unwrap().to_string())
             .collect()
     }
 
@@ -322,7 +323,7 @@ mod tests {
                 "/?a=y&b=r"
             ]
         );
-        assert_eq!(bomb.payloads_of(4), [Some("y"), Some("q")]);
+        assert_eq!(bomb.payloads_of(4), [Some("y".into()), Some("q".into())]);
         assert_eq!(plan(AttackType::ClusterBomb, &[&["x"], &[]]).len(), 0);
     }
 
@@ -331,14 +332,14 @@ mod tests {
         let mut plan = plan(AttackType::BatteringRam, &[&["a b&c'"], &["-"], &["-"]]);
         plan.template.text = "POST /§x§ HTTP/1.1\nX: §x§\n\n{\"a\":\"§x§\"}".into();
         assert_eq!(
-            plan.request(0).text,
+            plan.draft(0).text,
             "POST /a%20b%26c' HTTP/1.1\nX: a b&c'\n\n{\"a\":\"a b&c'\"}"
         );
         plan.template.text =
             "POST / HTTP/1.1\nContent-Type: application/x-www-form-urlencoded\n\na=§x§".into();
-        assert!(plan.request(0).text.ends_with("a=a%20b%26c'"));
+        assert!(plan.draft(0).text.ends_with("a=a%20b%26c'"));
         plan.url_encode = false;
-        assert!(plan.request(0).text.ends_with("a=a b&c'"));
+        assert!(plan.draft(0).text.ends_with("a=a b&c'"));
     }
 
     #[test]

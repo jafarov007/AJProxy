@@ -1,88 +1,59 @@
 //! Every request of an attack as a cell, and answers that look the same.
 
 use super::*;
+use crate::intruder::Payloads;
 
-/// Status and size. No size stands for several ones.
-type Key = (u16, Option<usize>);
-
-/// Results with the same status and size, the rare ones first.
-pub(super) struct Groups {
-    list: Vec<(Key, usize)>,
-    /// Statuses whose sizes differ too much to tell them apart.
-    mixed: Vec<u16>,
+/// The usual answer is grey, so that the others stand out.
+fn color_of(groups: &Groups, key: Key) -> egui::Color32 {
+    let p = pal();
+    match status_class(key.0) {
+        _ if groups.list.len() > 1 && is_usual(groups, key) => p.chart[0],
+        0 => p.ok,
+        class => p.chart[class],
+    }
 }
 
-impl Groups {
-    pub(super) fn new(results: &[AttackResult]) -> Self {
-        const MAX_SIZES: usize = 6;
-        let mut counts: BTreeMap<u16, BTreeMap<usize, usize>> = BTreeMap::new();
-        for result in results {
-            let sizes = counts.entry(result.status_code).or_default();
-            *sizes.entry(result.length).or_default() += 1;
-        }
-        let mut list = vec![];
-        let mut mixed = vec![];
-        for (status, sizes) in counts {
-            if sizes.len() > MAX_SIZES {
-                mixed.push(status);
-                list.push(((status, None), sizes.values().sum()));
-            } else {
-                list.extend(sizes.into_iter().map(|(size, n)| ((status, Some(size)), n)));
-            }
-        }
-        list.sort_by_key(|(key, count)| (*count, *key));
-        Self { list, mixed }
-    }
-
-    pub(super) fn key(&self, result: &AttackResult) -> Key {
-        let is_mixed = self.mixed.contains(&result.status_code);
-        (result.status_code, (!is_mixed).then_some(result.length))
-    }
-
-    pub(super) fn rank(&self, result: &AttackResult) -> usize {
-        let key = self.key(result);
-        self.list
-            .iter()
-            .position(|(other, _)| *other == key)
-            .unwrap_or(0)
-    }
-
-    /// The usual answer is grey, so that the others stand out.
-    fn color(&self, key: Key) -> egui::Color32 {
-        let p = pal();
-        let is_usual =
-            self.list.len() > 1 && self.list.last().is_some_and(|(last, _)| *last == key);
-        match status_class(key.0) {
-            _ if is_usual => p.chart[0],
-            0 => p.ok,
-            class => p.chart[class],
-        }
-    }
+fn is_usual(groups: &Groups, key: Key) -> bool {
+    groups.list.last().is_some_and(|(last, _)| *last == key)
 }
 
 /// Places of the requests in the matrix.
 struct Grid {
     columns: usize,
     rows: usize,
+    /// One request after the other, without a meaning of the rows.
+    wraps: bool,
 }
 
 impl Grid {
     pub(super) fn new(plan: &Plan) -> Self {
+        /// Longer rows would only be a line of dots.
+        const WIDEST: usize = 2000;
+
         let columns = match plan.kind {
-            AttackType::ClusterBomb => plan.payloads.last().map_or(1, Vec::len),
-            AttackType::Sniper => plan.payloads.iter().map(Vec::len).max().unwrap_or(1),
-            _ => 30.min(plan.len()),
+            AttackType::ClusterBomb => plan.payloads.last().map_or(1, Payloads::len),
+            AttackType::Sniper => plan.payloads.iter().map(Payloads::len).max().unwrap_or(1),
+            _ => usize::MAX,
+        };
+        let wraps = columns > WIDEST;
+        let columns = match wraps {
+            true => 30.min(plan.len()),
+            false => columns,
         };
         let columns = columns.max(1);
         let rows = match plan.kind {
-            AttackType::Sniper => plan.payloads.len(),
+            AttackType::Sniper if !wraps => plan.payloads.len(),
             _ => plan.len().div_ceil(columns),
         };
-        Self { columns, rows }
+        Self {
+            columns,
+            rows,
+            wraps,
+        }
     }
 
     pub(super) fn place(&self, plan: &Plan, index: usize) -> (usize, usize) {
-        if plan.kind != AttackType::Sniper {
+        if self.wraps || plan.kind != AttackType::Sniper {
             return (index % self.columns, index / self.columns);
         }
         let mut left = index;
@@ -96,16 +67,17 @@ impl Grid {
     }
 
     pub(super) fn index(&self, plan: &Plan, column: usize, row: usize) -> Option<usize> {
-        if plan.kind != AttackType::Sniper {
+        if self.wraps || plan.kind != AttackType::Sniper {
             return Some(row * self.columns + column).filter(|i| *i < plan.len());
         }
-        let before: usize = plan.payloads.iter().take(row).map(Vec::len).sum();
+        let before: usize = plan.payloads.iter().take(row).map(Payloads::len).sum();
         (column < plan.payloads.get(row)?.len()).then_some(before + column)
     }
 }
 
-pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
+pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let p = pal();
+    let groups = &state.results.groups;
     let kind = state
         .plan
         .as_ref()
@@ -125,12 +97,13 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
     let small = font(W::Medium, 11.5);
     let row_name = |row: usize| -> String {
         match plan.kind {
+            _ if grid.wraps => (row * grid.columns + 1).to_string(),
             AttackType::Sniper => state.columns.get(row).cloned().unwrap_or_default(),
             AttackType::ClusterBomb if plan.payloads.len() > 1 => {
                 let payloads = plan.payloads_of(row * grid.columns);
                 let names: Vec<_> = payloads[..payloads.len() - 1]
                     .iter()
-                    .map(|p| p.unwrap_or_default())
+                    .map(|p| p.as_deref().unwrap_or_default())
                     .collect();
                 names.join(" | ")
             }
@@ -149,7 +122,7 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
     );
     let fit = (room.x / step.x) as usize;
     let title = match plan.kind {
-        AttackType::ClusterBomb | AttackType::Sniper => {
+        AttackType::ClusterBomb | AttackType::Sniper if !grid.wraps => {
             let name = match state.set_names.last() {
                 Some(name) if plan.kind == AttackType::ClusterBomb => name.as_str(),
                 _ => "Payloads",
@@ -174,8 +147,7 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
         p.t2,
     );
 
-    let by_index: std::collections::HashMap<usize, &AttackResult> =
-        state.results.iter().map(|r| (r.id - 1, r)).collect();
+    let answer_to = |index: usize| state.results.find(index + 1);
     let selected = state.selected.map(|id| grid.place(&plan, id - 1));
     let mut clicked = None;
     let mut hovered = None;
@@ -233,11 +205,11 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
                             pos2(origin.x + column as f32 * step.x, y),
                             cell_size,
                         );
-                        match by_index.get(&index) {
+                        match answer_to(index) {
                             Some(result) => {
                                 let key = groups.key(result);
-                                let mut color = groups.color(key);
-                                if groups.list.last().is_some_and(|(last, _)| *last == key) {
+                                let mut color = color_of(groups, key);
+                                if is_usual(groups, key) {
                                     color = mix(p.panel, color, 0.55);
                                 }
                                 if state.hidden.contains(&key) {
@@ -270,7 +242,7 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
         let payloads: Vec<_> = plan.payloads_of(index).into_iter().flatten().collect();
         // Stars mark strong text in tips.
         let names = payloads.join(", ").replace('*', "∗");
-        let answer = match by_index.get(&index) {
+        let answer = match answer_to(index) {
             Some(r) => format!(
                 "*{}*, {}, {}",
                 status_label(r.status_code),
@@ -287,15 +259,16 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups:
             &[&format!("*{names}*"), &answer],
         );
     }
-    if let Some(id) = clicked.filter(|id| by_index.contains_key(&(id - 1))) {
+    if let Some(id) = clicked.filter(|id| state.results.find(*id).is_some()) {
         state.selected = Some(id);
         state.is_open = true;
         state.scroll_to_selected = true;
     }
 }
 
-pub(super) fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState, groups: &Groups) {
+pub(super) fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let p = pal();
+    let groups = &state.results.groups;
     let rest = header(ui, rect, "Answers that look the same", Tone::Plain, |ui| {
         if ui.available_width() > 54.0 {
             muted(ui, "rare first");
@@ -345,7 +318,7 @@ pub(super) fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState, gr
             let width = (*count as f32 / most * room).max(3.0);
             let bar = Rect::from_min_size(pos2(left, line.center().y - 5.0), vec2(width, 10.0));
             ui.painter()
-                .rect_filled(bar, Rounding::same(1.5), groups.color(*key));
+                .rect_filled(bar, Rounding::same(1.5), color_of(groups, *key));
         }
         let at = pos2(space.left() + 18.0, y + 8.0);
         let text = "Uncheck a group to hide it below.";
@@ -357,42 +330,21 @@ pub(super) fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState, gr
 mod tests {
     use super::*;
 
-    fn result(id: usize, status_code: u16, length: usize) -> AttackResult {
-        AttackResult {
-            id,
-            payloads: vec![],
-            status_code,
-            length,
-            duration_ms: 1,
-            request: Default::default(),
-            response: Err(String::new()),
-        }
-    }
-
-    #[test]
-    fn rare_answers_come_first() {
-        let mut results: Vec<_> = (1..=9).map(|id| result(id, 401, 198)).collect();
-        results.push(result(10, 302, 640));
-        let groups = Groups::new(&results);
-        assert_eq!(groups.list, [((302, Some(640)), 1), ((401, Some(198)), 9)]);
-        // Pages that contain the payload differ in size every time.
-        let results: Vec<_> = (1..=20).map(|id| result(id, 200, id)).collect();
-        assert_eq!(Groups::new(&results).list, [((200, None), 20)]);
-    }
-
     #[test]
     fn requests_have_their_place_in_the_matrix() {
-        let set = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
-        for (kind, columns, rows) in [
-            (AttackType::ClusterBomb, 5, 3),
-            (AttackType::Sniper, 5, 2),
-            (AttackType::Pitchfork, 3, 1),
+        let set = |n: usize| Payloads::from_text(&"x\n".repeat(n));
+        for (kind, sizes, columns, rows) in [
+            (AttackType::ClusterBomb, [3, 5], 5, 3),
+            (AttackType::Sniper, [3, 5], 5, 2),
+            (AttackType::Pitchfork, [3, 5], 3, 1),
+            (AttackType::ClusterBomb, [2, 2001], 30, 134),
+            (AttackType::Sniper, [3, 2001], 30, 67),
         ] {
             let plan = Plan {
                 kind,
                 target: Target::from_url("http://a").unwrap(),
                 template: Default::default(),
-                payloads: vec![set(3), set(5)],
+                payloads: sizes.map(set).to_vec(),
                 url_encode: false,
             };
             let grid = Grid::new(&plan);
