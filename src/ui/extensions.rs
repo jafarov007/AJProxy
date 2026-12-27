@@ -10,7 +10,7 @@ const SEVERITIES: [&str; 4] = ["high", "medium", "low", "info"];
 
 pub struct ExtensionsState {
     list: Vec<Arc<Extension>>,
-    selected: Option<String>,
+    pub selected: Option<String>,
     /// The source of the selected extension while it is edited.
     draft: String,
     shows_log: bool,

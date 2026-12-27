@@ -115,6 +115,8 @@ mod tests {
         let expected = "{\n  \"z\": 1.10,\n  \"a\": [\n    {},\n    [],\n    \"x, {\\\"y\\\"}: z\"\n  ],\n  \"n\": 12345678901234567890\n}";
         assert_eq!(indent(text).as_deref(), Some(expected));
         assert_eq!(indent(expected).as_deref(), Some(expected));
+        // The end of an empty string is not taken for its content.
+        assert_eq!(indent(r#"{"":[""],"b":1}"#).unwrap(), "{\n  \"\": [\n    \"\"\n  ],\n  \"b\": 1\n}");
         assert_eq!(indent("{\"a\":"), None);
         assert_eq!(indent("plain"), None);
         assert_eq!(indent("12"), None);

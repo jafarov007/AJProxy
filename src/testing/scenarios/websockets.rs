@@ -180,6 +180,13 @@ fn the_repeater_has_conversations() {
     window.ctrl(Key::Enter);
     window.wait_for(r#"echo: {   "hello": 1 }"#);
     window.must_see(&["2 sent, 3 received"]);
+    // Looking at the captured addresses, or choosing the same, changes nothing.
+    let address = window.app.ws_repeater_tabs[0].target_url.clone();
+    let _other = Socket::open(&window, &site, "/other");
+    window.click("Captured");
+    window.wait_for("/other");
+    window.click_nth(&address, 1);
+    window.must_see(&["2 sent, 3 received", "Connected"]);
     window.click_nth("Again", 0);
     window.wait_for("3 sent, 4 received");
     window.click("Ping");
@@ -189,6 +196,9 @@ fn the_repeater_has_conversations() {
     window.must_see(&["Not connected", "Disconnected."]);
     window.click(icon::ERASER);
     window.must_see(&["Nothing sent yet"]);
+    window.click("Captured");
+    window.click(&format!("ws://{}/other", site.host()));
+    assert!(window.app.ws_repeater_tabs[0].target_url.ends_with("/other"));
     // The history has the same messages.
     window.click("History");
     window.wait_for(r#"echo: {"hello":1}"#);

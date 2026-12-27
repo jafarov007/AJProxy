@@ -56,6 +56,14 @@ fn steps_can_be_chosen_by_hand() {
     window.click("Add step");
     window.click("Hex decode");
     window.must_see(&["This step failed"]);
+    // The output as new input is examined afresh.
+    decoder(&mut window, "6447567a64413d3d");
+    window.click("Find the steps automatically");
+    window.right_click("Base64 decode");
+    window.click("Remove this step");
+    window.must_not_see(&["Steps were found automatically"]);
+    window.click(icon::ARROWS_LEFT_RIGHT);
+    window.must_see(&["Steps were found automatically"]);
 }
 
 #[test]
@@ -116,7 +124,7 @@ fn two_texts_are_compared() {
 fn captured_messages_are_compared() {
     let site = Site::http();
     let mut window = Window::open();
-    window.visit(&[site.url("/api/orders/1"), site.url("/api/orders/2")]);
+    window.visit(&[site.url("/api/orders/1"), site.url("/api/orders/2"), site.url("/1")]);
     window.go("Comparer");
     window.click_nth("Text", 0);
     window.fill("Number, host or path", "orders/1");
@@ -127,4 +135,9 @@ fn captured_messages_are_compared() {
     window.click("Response 2");
     window.click("Request 2   /api/orders/2");
     window.must_see(&["Request 2", "GET http://127"]);
+    // The number that was typed comes before newer paths with this number.
+    window.click("Request 2");
+    window.fill("Number, host or path", "1");
+    let (first, second) = (window.leftmost("Response 1   /api/orders/1"), window.leftmost("Response 3   /1"));
+    assert!(first.y < second.y);
 }

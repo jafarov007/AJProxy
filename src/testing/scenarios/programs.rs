@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::proxy::cert_installer;
 use crate::testing::*;
 
 /// The only folder in which programs are found.
@@ -155,4 +156,25 @@ fn the_system_is_asked_with_plain_arguments() {
     assert_eq!(lines[5], crate::proxy::cert::get_cert_path().to_string_lossy());
     window.click("Remove trust");
     window.wait_for("No longer trusted by the system");
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn stores_are_not_asked_all_the_time() {
+    let programs = Programs::with(&["certutil"]);
+    make_profiles();
+    let real = std::fs::canonicalize(programs.0.join("certutil")).unwrap();
+    std::fs::remove_file(programs.0.join("certutil")).unwrap();
+    programs.pretend("certutil", &format!("exec {} \"$@\"", real.display()));
+    let mut window = Window::open();
+    window.go("Settings");
+    window.wait_for("Chrome and Chromium");
+    window.wait("quiet", |_| !cert_installer::is_checking());
+    let before = programs.calls("certutil").len();
+    assert!(before > 0);
+    for _ in 0..40 {
+        window.settle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(programs.calls("certutil").len(), before, "one answer is enough for a while");
 }

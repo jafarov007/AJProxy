@@ -3,7 +3,7 @@
 use egui::Key;
 
 use crate::testing::*;
-use crate::ui::kit::icon;
+use crate::ui::kit::{icon, icon_fill};
 
 /// The list is at the bottom left.
 fn click_in_payloads(window: &mut Window) {
@@ -95,7 +95,7 @@ fn attacks_can_be_stopped_and_mistakes_are_explained() {
     let mut window = Window::open();
     open(&mut window, &site, "GET /slow/§100§ HTTP/1.1\r\nHost: {host}\r\n\r\n", &[]);
     window.click("Start attack");
-    window.must_see(&["Add payloads for the marked positions first"]);
+    window.must_see(&["Add payloads for the marked positions first", icon_fill::WARNING]);
     window.click_nth("Clear", 0);
     window.must_not_see(&["§100§"]);
     window.click("Start attack");

@@ -239,6 +239,7 @@ fn noise_is_hidden_but_still_passes() {
     window.curl(&[&site.url("/logo.png")]);
     window.go("History");
     window.wait_for("hidden as noise");
+    window.must_see(&["Everything captured so far is hidden"]);
     window.must_not_see(&["/style.css"]);
     window.click("2 hidden as noise");
     window.must_see(&["Noise filters"]);

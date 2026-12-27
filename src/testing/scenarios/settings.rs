@@ -98,6 +98,10 @@ fn rules_change_requests() {
             let at = kinds.iter().filter(|r| r.left() < 400.0).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
             assert!(last > 0);
             window.click_at(at.center());
+            // Only the present kind has a check mark.
+            let marks: Vec<_> = window.find_all(icon::CHECK).into_iter().filter(|r| r.left() > at.left() && r.right() < at.right() + 120.0).collect();
+            assert_eq!(marks.len(), 1, "{marks:?}");
+            assert!((marks[0].center().y - window.find_all("Header").iter().map(|r| r.center().y).fold(0.0, f32::max)).abs() < 40.0);
             window.click(kind);
         }
     }

@@ -126,7 +126,17 @@ fn edits_are_not_lost_by_accident() {
     window.click("Secrets in responses");
     window.must_see(&["Edit a copy", "AWS access key"]);
     window.click("Edit a copy");
-    // The copy is selected and in view.
+    // The copy is selected and in view, however long the list is.
+    for number in 1..5 {
+        window.click("New extension");
+        window.must_see(&["My extension"]);
+        assert_eq!(window.app.extensions.selected.as_deref(), Some(format!("extension-{}", number + 1).as_str()));
+        let row = window.find_all(&(4 + number).to_string());
+        assert!(row.iter().any(|row| row.bottom() < 290.0), "the new one is not in view");
+    }
+    window.scroll(egui::pos2(400.0, 200.0), -40.0);
+    window.click("Secrets in responses");
+    window.click("Edit a copy");
     window.must_see(&["Save", "5"]);
     assert_eq!(window.find_all("Secrets in responses").len(), 3);
     let folder = crate::storage::dir().join("extensions");

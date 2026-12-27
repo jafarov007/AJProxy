@@ -316,5 +316,11 @@ mod tests {
         assert_eq!(color_of("\"id\""), Some(pal().key));
         assert_eq!(color_of("\"x\""), Some(pal().string));
         assert_eq!(color_of("12"), Some(pal().number));
+        // Lines in the middle of a value count as JSON, too.
+        for line in ["[\"x\"]", "}, \"x\"", "  1, \"x\": 2"] {
+            let job = highlight(&format!("HTTP/1.1 200 OK\n\n{line}"), Language::Http);
+            let is_colored = |s: &egui::text::LayoutSection| &job.text[s.byte_range.clone()] == "\"x\"";
+            assert!(job.sections.iter().any(is_colored), "{line}");
+        }
     }
 }

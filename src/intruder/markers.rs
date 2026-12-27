@@ -163,6 +163,10 @@ mod tests {
             ["Position 1", "user", "page", "session", "Authorization", "name", "n", "name 2"]
         );
         assert_eq!(position_names("no § here"), [""; 0]);
+        // What cannot be a name is not one.
+        assert_eq!(position_names(&format!("{}=§1§", "a".repeat(41))), ["Position 1"]);
+        assert_eq!(position_names("=§1§"), ["Position 1"]);
+        assert_eq!(position_names("a/b=§1§"), ["Position 1"]);
     }
 
     #[test]

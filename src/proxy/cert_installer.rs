@@ -111,6 +111,11 @@ pub fn check_again() {
 }
 
 #[cfg(test)]
+pub fn is_checking() -> bool {
+    KNOWN.lock().unwrap().is_checking
+}
+
+#[cfg(test)]
 pub fn pretend(stores: Vec<Store>) {
     if let Ok(mut known) = KNOWN.lock() {
         known.stores = Some(stores);

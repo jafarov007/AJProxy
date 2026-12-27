@@ -64,6 +64,7 @@ fn every_protocol_works() {
     open(&mut window, &site, "GET /echo/x HTTP/1.1\r\nHost: {host}\r\nX-A: 1\r\n\r\n");
     send(&mut window);
     window.must_see(&["HTTP/1.1 200 OK"]);
+    window.must_not_see(&["The request failed"]);
     window.click("HTTP/1.1");
     window.click("HTTP/2");
     send(&mut window);
