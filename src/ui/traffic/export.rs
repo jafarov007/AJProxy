@@ -3,7 +3,7 @@ use std::sync::Arc;
 use egui::Ui;
 
 use crate::models::HttpEntry;
-use crate::ui::widgets::*;
+use crate::ui::kit::*;
 
 pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
     type Render = fn(&[Arc<HttpEntry>]) -> String;
@@ -13,8 +13,7 @@ pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
         ("Plain text log", "log", to_log),
     ];
     for (label, extension, render) in formats {
-        if ui.button(label).clicked() {
-            ui.close_menu();
+        if item(ui, label, false) {
             save(ui.ctx(), "ajproxy_history", extension, || render(entries));
         }
     }
@@ -33,6 +32,31 @@ pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOn
         Ok(()) => toast(ctx, format!("Saved to {}", path.display())),
         Err(e) => toast_error(ctx, format!("Could not save {}: {e}", path.display())),
     }
+}
+
+/// Adds traffic that was exported as JSON to the history.
+pub fn open(ctx: &egui::Context) {
+    let dialog = rfd::FileDialog::new()
+        .set_title("Open exported traffic")
+        .add_filter("JSON", &["json"]);
+    let Some(path) = dialog.pick_file() else {
+        return;
+    };
+    let entries = std::fs::read(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|text| from_json(&text));
+    match entries {
+        Ok(entries) => {
+            let count = entries.len();
+            crate::proxy::store::import_entries(entries);
+            toast(ctx, format!("{} opened", plural(count, "request")));
+        }
+        Err(error) => toast_error(ctx, format!("Could not open {}: {error}", path.display())),
+    }
+}
+
+fn from_json(text: &[u8]) -> Result<Vec<HttpEntry>, String> {
+    serde_json::from_slice(text).map_err(|error| format!("this is not exported traffic ({error})"))
 }
 
 fn to_json(entries: &[Arc<HttpEntry>]) -> String {
@@ -89,7 +113,22 @@ fn to_log(entries: &[Arc<HttpEntry>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::csv_row;
+    use super::*;
+
+    #[test]
+    fn exported_traffic_can_be_read_again() {
+        let entry = HttpEntry {
+            id: 7,
+            url: "https://a.test/".into(),
+            request_body: b"a=1".to_vec(),
+            response_body: vec![0xff, 0x00, 0x10],
+            ..Default::default()
+        };
+        let read = from_json(to_json(&[Arc::new(entry)]).as_bytes()).unwrap();
+        assert_eq!(read[0].request_body, b"a=1");
+        assert_eq!(read[0].response_body, [0xff, 0x00, 0x10]);
+        assert!(from_json(b"[1, 2]").is_err());
+    }
 
     #[test]
     fn csv_escapes_quotes() {

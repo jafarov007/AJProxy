@@ -1,17 +1,17 @@
-use std::collections::HashMap;
+use egui::{pos2, vec2, Align, Rect, Ui};
 
-use egui::{Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
-
-use super::widgets::*;
+use super::hex::hex_edit;
+use super::kit::*;
+use super::syntax::Language;
 use crate::models::*;
 use crate::net::Draft;
 use crate::proxy::listener::{self, InterceptDecision, PendingIntercept};
-use crate::theme::*;
 
 type Handoff = Option<(Tool, OutgoingRequest)>;
 
-pub fn render(ui: &mut Ui, state: &mut InterceptState, settings: &mut AppSettings) -> Handoff {
-    let mut handoff = None;
+const HELD_ROW: f32 = 55.0;
+
+pub fn render(ui: &mut Ui, rect: Rect, state: &mut InterceptState, settings: &mut AppSettings, noise: usize) -> Handoff {
     let pending = listener::get_pending_intercepts();
     if !pending
         .iter()
@@ -23,81 +23,32 @@ pub fn render(ui: &mut Ui, state: &mut InterceptState, settings: &mut AppSetting
         .edits
         .retain(|id, _| pending.iter().any(|p| p.id == *id));
 
-    ui.horizontal(|ui| {
-        if ui
-            .add(secondary(with_icon(
-                icon::SLIDERS_HORIZONTAL,
-                "Rules and scope",
-            )))
-            .clicked()
-        {
-            state.show_rules_modal = true;
-        }
-        if !pending.is_empty() {
-            ui.label(RichText::new(format!("{} held", pending.len())).color(ACCENT_ORANGE));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(danger("Drop all")).clicked() {
-                    for item in &pending {
-                        listener::resolve_pending_intercept(item.id, InterceptDecision::Drop);
-                    }
-                }
-                if ui
-                    .add(secondary(with_icon(icon::FAST_FORWARD, "Forward all")))
-                    .clicked()
-                {
-                    forward_all(state);
-                }
-            });
-        }
-    });
-    ui.add_space(2.0);
-
-    if pending.is_empty() {
-        surface().show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            if state.enabled {
-                empty_state(
-                    ui,
-                    icon::HAND_PALM,
-                    "Waiting for the next message",
-                    "It will be held here until you forward or drop it.",
-                );
-            } else {
-                empty_state(
-                    ui,
-                    icon::HAND_PALM,
-                    "Intercept is off",
-                    "Requests pass straight through. Turn the switch on to hold them here.",
-                );
+    let [left, right] = draggable(ui, "intercept", rect, false, 380.0, 330.0);
+    let parts = split_y(left, &[0.0, 225.0], pal().gap);
+    pane(ui, parts[0], "queue", |ui| queue(ui, parts[0], &pending, state));
+    pane(ui, parts[1], "held", |ui| rules(ui, parts[1], settings, noise));
+    pane(ui, right, "message", |ui| {
+        let selected = pending
+            .iter()
+            .find(|p| Some(p.id) == state.selected_paused_id);
+        match selected {
+            Some(item) => message(ui, right, item, state),
+            None => {
+                let (title, hint) = match state.enabled {
+                    true => (
+                        "Waiting for the next message",
+                        "It will be held here until you forward or drop it.",
+                    ),
+                    false => (
+                        "Intercept is off",
+                        "Requests pass straight through. Turn the switch at the top on to hold them here.",
+                    ),
+                };
+                empty(ui, right, icon::HAND_PALM, title, hint);
+                None
             }
-        });
-    } else {
-        egui::SidePanel::left("intercept_queue")
-            .resizable(true)
-            .show_separator_line(false)
-            .default_width(360.0)
-            .width_range(240.0..=600.0)
-            .frame(egui::Frame::none().inner_margin(Margin {
-                right: 8.0,
-                ..Margin::ZERO
-            }))
-            .show_inside(ui, |ui| {
-                pane(ui, "Queue", |_| {}, |ui| queue(ui, &pending, state));
-            });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none())
-            .show_inside(ui, |ui| {
-                if let Some(item) = pending
-                    .iter()
-                    .find(|p| Some(p.id) == state.selected_paused_id)
-                {
-                    handoff = held_message(ui, item, &mut state.edits);
-                }
-            });
-    }
-
-    rules_window(ui.ctx(), state, settings);
-    handoff
+        }
+    })
 }
 
 /// Releases every held message, with the edits made so far.
@@ -108,133 +59,188 @@ pub fn forward_all(state: &mut InterceptState) {
     }
 }
 
-fn queue(ui: &mut Ui, pending: &[PendingIntercept], state: &mut InterceptState) {
-    ScrollArea::vertical()
-        .id_source("intercept_queue_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Frame::none()
-                .inner_margin(Margin::same(6.0))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for item in pending {
-                        let is_selected = state.selected_paused_id == Some(item.id);
-                        let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 46.0),
-                            Sense::click(),
-                        );
-                        let fill = match (is_selected, response.hovered()) {
-                            (true, _) => ROW_SELECTED,
-                            (_, true) => BG_RAISED,
-                            _ => BG_SURFACE,
-                        };
-                        ui.painter().rect_filled(rect, Rounding::same(RADIUS), fill);
-                        let mut row = ui.child_ui(
-                            rect.shrink2(Vec2::new(10.0, 5.0)),
-                            egui::Layout::top_down(egui::Align::Min),
-                        );
-                        row.spacing_mut().item_spacing.y = 2.0;
-                        row.horizontal(|ui| {
-                            ui.set_height(17.0);
-                            match item.response_status {
-                                Some(status) => {
-                                    badge(ui, &status.to_string(), status_color(status));
-                                }
-                                None => {
-                                    ui.add(super::traffic::table::method_label(&item.method));
-                                }
-                            }
-                            ui.add(
-                                egui::Label::new(RichText::new(&item.host).color(TEXT_0))
-                                    .truncate(true),
-                            );
-                        });
-                        row.add(egui::Label::new(mono(&item.path).color(TEXT_2)).truncate(true));
-                        if response.on_hover_text(&item.url).clicked() {
-                            state.selected_paused_id = Some(item.id);
-                        }
-                    }
-                });
-        });
+fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingIntercept], state: &mut InterceptState) {
+    let rest = header(ui, rect, "Queue", Tone::Plain, |ui| {
+        if pending.is_empty() {
+            return;
+        }
+        if ui.add(btn("Drop all").small().danger()).clicked() {
+            for item in pending {
+                listener::resolve_pending_intercept(item.id, InterceptDecision::Drop);
+            }
+        }
+        let forward = btn("Forward all").icon(icon::FAST_FORWARD).small();
+        if ui.add(forward).clicked() {
+            forward_all(state);
+        }
+    });
+    if pending.is_empty() {
+        let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
+        cell(ui, line, Align::Min, "Nothing is held", font(W::Regular, 13.0), pal().t2);
+        return;
+    }
+    rows(ui, "queue", rest, HELD_ROW, pending.len(), |ui, i, at| {
+        let item = &pending[i];
+        let is_on = state.selected_paused_id == Some(item.id);
+        let status = item.response_status.map(status_label);
+        let (first, place) = match &status {
+            Some(status) => (status.as_str(), "Response from"),
+            None => (item.method.as_str(), "Request to"),
+        };
+        let response = held_row(
+            ui,
+            ("held", item.id),
+            at,
+            is_on,
+            status.is_none(),
+            &[(first, W::MonoBold), (&item.path, W::Mono)],
+            &format!("{place} {}", item.host),
+            &format!("{} s", item.since.elapsed().as_secs()),
+        );
+        if response.on_hover_text(&item.url).clicked() {
+            state.selected_paused_id = Some(item.id);
+        }
+    });
 }
 
-fn held_message(ui: &mut Ui, item: &PendingIntercept, edits: &mut HashMap<u32, Draft>) -> Handoff {
+fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
+    let rest = header(ui, rect, "What is held", Tone::Plain, |_| {});
+    let left = rest.left() + 18.0;
+    let width = rest.width() - 36.0;
+    let line = |y: f32, height: f32| Rect::from_min_size(pos2(left, rest.top() + y), vec2(width, height));
+    flow(ui, line(0.0, 32.0), 0.0, |ui| {
+        toggle_with(ui, &mut settings.intercept_requests, true, "Requests", 9.0)
+    });
+    flow(ui, line(32.0, 32.0), 0.0, |ui| {
+        toggle_with(ui, &mut settings.intercept_responses, true, "Responses", 9.0)
+    });
+    let title = "Never decrypt these hosts";
+    cell(ui, line(74.0, 17.0), Align::Min, title, font(W::Regular, 12.0), pal().t2);
+    flow(ui, line(97.0, 30.0), 0.0, |ui| {
+        field(width)
+            .mono()
+            .hint("*.example.com, bank.com")
+            .show(ui, &mut settings.passthrough_hosts)
+            .on_hover_text("Their TLS traffic passes through untouched. Separate hosts with commas.")
+    });
+    let mut text = "Event streams and responses above 10 MB are never held.".to_string();
+    if noise > 0 {
+        text += &format!(" {} passed as noise.", plural(noise, "request"));
+    }
+    paragraph(ui, line(137.0, 0.0).min, width, &text, 12.0, pal().t2);
+}
+
+fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut InterceptState) -> Handoff {
+    let p = pal();
     let is_request = item.response_status.is_none();
-    let mut draft = edits.get(&item.id).unwrap_or(&item.draft).clone();
-    let is_edited = edits.contains_key(&item.id);
+    let is_edited = state.edits.contains_key(&item.id);
+    let mut draft = state.edits.get(&item.id).unwrap_or(&item.draft).clone();
     let mut decision = None;
     let mut revert = false;
     let mut tool = None;
-    pane_with(
-        ui,
+
+    let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + 56.0);
+    let space = Rect::from_min_max(bar.min, pos2(bar.right() - 10.0, bar.bottom()));
+    let mut end = space.right();
+    flow_right(ui, space, 7.0, |ui| {
+        let forward = ui.add(btn("Forward").icon(icon::PLAY).warm());
+        if forward.clicked() {
+            decision = Some(InterceptDecision::Forward(is_edited.then(|| draft.clone())));
+        }
+        if ui.add(btn("Drop").icon(icon::X).danger()).clicked() {
+            decision = Some(InterceptDecision::Drop);
+        }
         if is_request {
-            "Held request"
-        } else {
-            "Held response"
-        },
-        &mut draft,
-        |ui, draft| {
-            if ui.add(primary(with_icon(icon::PLAY, "Forward"))).clicked() {
-                let edited = is_edited.then(|| draft.clone());
-                decision = Some(InterceptDecision::Forward(edited));
+            if ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked() {
+                tool = Some(Tool::Intruder);
             }
-            if ui.add(danger(with_icon(icon::X, "Drop"))).clicked() {
-                decision = Some(InterceptDecision::Drop);
+            if ui.add(btn("Repeater").icon(icon::REPEAT)).clicked() {
+                tool = Some(Tool::Repeater);
             }
-            if is_request {
-                if icon_button(ui, icon::CROSSHAIR, "Send to Intruder").clicked() {
-                    tool = Some(Tool::Intruder);
-                }
-                if icon_button(ui, icon::REPEAT, "Send to Repeater").clicked() {
-                    tool = Some(Tool::Repeater);
-                }
-            }
-            if is_edited {
-                revert = icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Undo all edits").clicked();
-                ui.label(RichText::new("Edited").color(ACCENT_ORANGE));
-            }
-        },
-        |ui, draft| draft_edit(ui, "intercept_message", draft),
-    );
+        }
+        if is_edited {
+            let undo = btn("Undo edits").icon(icon::ARROW_COUNTER_CLOCKWISE);
+            revert = ui.add(undo.ghost()).clicked();
+        }
+        end = ui.min_rect().left();
+    });
+    let line = |y: f32| Rect::from_min_max(pos2(bar.left() + 18.0, bar.top() + y), pos2(end - 12.0, bar.top() + y + 19.0));
+    let title = match item.response_status {
+        Some(status) => format!("{} from {}", status_label(status), item.host),
+        None => format!("{} to {}", item.method, item.host),
+    };
+    cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
+    let waiting = item.since.elapsed().as_secs();
+    let text = format!("The browser has been waiting for {waiting} s");
+    cell(ui, line(27.5), Align::Min, &text, font(W::Regular, 12.0), p.t2);
+
+    let changes = changes_between(ui, &item.draft.text, &draft.text, Compared::Request);
+    let (title, tone) = match is_request {
+        true => ("Request", Tone::Request),
+        false => ("Response", Tone::Response),
+    };
+    let rest = header(ui, rest, title, tone, |ui| {
+        seg(ui, &mut state.as_hex, &[(false, "Text"), (true, "Hex")], true);
+        if !changes.is_empty() {
+            label(ui, count_changes(&changes), W::Semi, 12.5, tone.color());
+        } else if is_edited {
+            label(ui, "Edited", W::Semi, 12.5, tone.color());
+        }
+    });
+    draft_edit(ui, rest, "intercept_message", &mut draft, state.as_hex, &Notes::of(&changes, tone));
+
     if let Some(decision) = decision {
         listener::resolve_pending_intercept(item.id, decision);
-        edits.remove(&item.id);
+        state.edits.remove(&item.id);
     } else if revert || draft == item.draft {
-        edits.remove(&item.id);
+        state.edits.remove(&item.id);
     } else {
-        edits.insert(item.id, draft.clone());
+        state.edits.insert(item.id, draft.clone());
     }
     let target = Target::from_url(&item.url)?;
-    Some((tool?, OutgoingRequest { target, draft }))
+    Some((tool?, OutgoingRequest { target, draft, entry: None }))
 }
 
-fn rules_window(ctx: &egui::Context, state: &mut InterceptState, settings: &mut AppSettings) {
-    egui::Window::new(strong("Intercept rules and scope").size(15.0))
-        .open(&mut state.show_rules_modal)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size([460.0, 240.0])
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            checkbox(ui, &mut settings.intercept_requests, "Hold requests");
-            checkbox(ui, &mut settings.intercept_responses, "Hold responses");
-            ui.label(muted(
-                "Event streams and responses above 10 MB are never held.",
-            ));
-            ui.add_space(8.0);
-            ui.label(strong("Never decrypt these hosts"));
-            ui.label(muted(
-                "Their TLS traffic is passed through untouched. Separate with commas.",
-            ));
-            mono_field(
-                ui,
-                &mut settings.passthrough_hosts,
-                "*.example.com, bank.com",
-                f32::INFINITY,
-            );
-            ui.add_space(8.0);
-            ui.label(muted(
-                "Match and replace rules apply to all traffic and live in Settings.",
-            ));
-        });
+/// A message to edit. The bytes of a binary body can only be changed as hex.
+pub fn draft_edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, as_hex: bool, notes: &Notes) {
+    if as_hex {
+        let request = draft.to_request();
+        let mut bytes = request.head.into_bytes();
+        bytes.extend_from_slice(b"\r\n\r\n");
+        bytes.extend_from_slice(&request.body);
+        if hex_edit(ui, rect, id, &mut bytes, true) {
+            *draft = from_bytes(&bytes);
+        }
+        return;
+    }
+    let mut rest = rect;
+    if let Some(body) = &draft.binary_body {
+        let text = format!("Binary body, {}. Switch to Hex to change it.", format_size(body.len()));
+        let at = rect.min + vec2(12.0, 10.0);
+        rest.min.y += notice(ui, at, rect.width() - 24.0, icon::FILE, &text, pal().res) + 12.0;
+    }
+    code_edit(ui, rest, id, &mut draft.text, Language::Http, notes);
+}
+
+fn from_bytes(bytes: &[u8]) -> Draft {
+    let end = memchr::memmem::find(bytes, b"\r\n\r\n");
+    let (head, body) = match end {
+        Some(end) => (&bytes[..end], &bytes[end + 4..]),
+        None => (bytes, &[][..]),
+    };
+    Draft::new(&String::from_utf8_lossy(head), body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edited_bytes_become_a_message() {
+        let draft = from_bytes(b"POST / HTTP/1.1\r\nA: b\r\n\r\n\xff\x00");
+        assert_eq!(draft.binary_body.as_deref(), Some(&[0xff, 0][..]));
+        let draft = from_bytes(b"POST / HTTP/1.1\r\nA: b\r\n\r\nx=1");
+        assert_eq!(draft.to_request().body, b"x=1");
+        assert_eq!(draft.to_request().head, "POST / HTTP/1.1\r\nA: b");
+    }
 }

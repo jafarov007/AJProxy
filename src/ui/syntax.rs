@@ -6,7 +6,7 @@
 
 use egui::text::LayoutJob;
 use egui::util::cache::{ComputerMut, FrameCache};
-use egui::{Color32, FontId, TextFormat};
+use egui::{Color32, TextFormat};
 use std::sync::Arc;
 
 use crate::theme::*;
@@ -14,74 +14,121 @@ use crate::theme::*;
 /// Larger texts are shown without colours to keep typing and scrolling smooth.
 const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
 const FONT_SIZE: f32 = 12.5;
+pub const LINE_HEIGHT: f32 = 19.5;
+
+/// What a text is taken for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Language {
+    /// A request or response with its headers.
+    #[default]
+    Http,
+    /// Only a body.
+    Body,
+    Script,
+    Plain,
+}
 
 #[derive(Default)]
 struct Highlighter;
 
-impl ComputerMut<&str, LayoutJob> for Highlighter {
-    fn compute(&mut self, text: &str) -> LayoutJob {
-        highlight(text)
+/// The colours are part of the result, so they are part of the key, too.
+type Key<'a> = (&'a str, Language, bool);
+
+impl ComputerMut<Key<'_>, LayoutJob> for Highlighter {
+    fn compute(&mut self, (text, language, _): Key<'_>) -> LayoutJob {
+        highlight(text, language)
     }
 }
 
-pub fn http_layouter(ui: &egui::Ui, text: &str, wrap_width: f32) -> Arc<egui::Galley> {
+pub fn layouter(ui: &egui::Ui, text: &str, language: Language, wrap_width: f32) -> Arc<egui::Galley> {
+    let key = (text, language, pal().is_light);
     let mut job = ui.memory_mut(|m| {
         m.caches
             .cache::<FrameCache<LayoutJob, Highlighter>>()
-            .get(text)
+            .get(key)
     });
     job.wrap.max_width = wrap_width;
     job.wrap.break_anywhere = true;
     ui.fonts(|f| f.layout_job(job))
 }
 
-fn put(job: &mut LayoutJob, text: &str, color: Color32) {
-    if text.is_empty() {
-        return;
+struct Writer {
+    job: LayoutJob,
+    /// Between two § signs, which mark the positions of Intruder.
+    in_marker: bool,
+    /// The last text was the end of a mark.
+    ended: bool,
+}
+
+impl Writer {
+    fn put(&mut self, text: &str, color: Color32) {
+        self.put_with(text, color, W::Mono);
     }
-    // Intruder position markers stand out wherever they appear.
-    for (i, part) in text.split('§').enumerate() {
-        if i > 0 {
-            let mut marker = TextFormat::simple(FontId::monospace(FONT_SIZE), ACCENT_ORANGE);
-            marker.background = tint(ACCENT_ORANGE);
-            job.append("§", 0.0, marker);
-        }
-        if !part.is_empty() {
-            job.append(
-                part,
-                0.0,
-                TextFormat::simple(FontId::monospace(FONT_SIZE), color),
-            );
+
+    fn put_with(&mut self, text: &str, color: Color32, weight: W) {
+        let p = pal();
+        for part in text.split_inclusive('§') {
+            let (plain, sign) = match part.strip_suffix('§') {
+                Some(plain) => (plain, "§"),
+                None => (part, ""),
+            };
+            // The closing sign belongs to the marked part, the opening one
+            // starts it.
+            for (text, is_sign) in [(plain, false), (sign, true)] {
+                if text.is_empty() {
+                    continue;
+                }
+                let marked = self.in_marker || is_sign;
+                let mut format = TextFormat::simple(font(weight, FONT_SIZE), color);
+                format.line_height = Some(LINE_HEIGHT);
+                if marked {
+                    format.color = p.on;
+                    format.background = p.req;
+                }
+                // Room for the ends of the mark behind the text.
+                let starts = is_sign && !self.in_marker;
+                let space = if starts || std::mem::take(&mut self.ended) { 2.0 } else { 0.0 };
+                self.job.append(text, space, format);
+                self.ended = is_sign && self.in_marker;
+                self.in_marker ^= is_sign;
+            }
         }
     }
 }
 
-fn highlight(text: &str) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    if text.len() > MAX_HIGHLIGHT_BYTES {
-        put(&mut job, text, TEXT_1);
-        return job;
+fn highlight(text: &str, language: Language) -> LayoutJob {
+    let p = pal();
+    let mut out = Writer {
+        job: LayoutJob::default(),
+        in_marker: false,
+        ended: false,
+    };
+    if text.len() > MAX_HIGHLIGHT_BYTES || language == Language::Plain {
+        out.put(text, if language == Language::Plain { p.t0 } else { p.t1 });
+        return out.job;
     }
 
-    let mut in_body = false;
+    let mut in_body = language == Language::Body;
     for (index, raw) in text.split_inclusive('\n').enumerate() {
         let line = raw.trim_end_matches(['\r', '\n']);
-        if in_body {
-            body_line(&mut job, line);
+        if language == Language::Script {
+            script_line(&mut out, line);
+        } else if in_body {
+            body_line(&mut out, line);
         } else if line.is_empty() {
             in_body = true;
         } else if index == 0 && is_start_line(line) {
-            start_line(&mut job, line);
+            start_line(&mut out, line);
         } else if let Some((name, value)) = line.split_once(':') {
-            put(&mut job, name, SYNTAX_KEY);
-            put(&mut job, ":", TEXT_2);
-            put(&mut job, value, SYNTAX_VAL);
+            out.put(name, p.key);
+            out.put(":", p.t2);
+            out.put(value, p.t1);
         } else {
-            body_line(&mut job, line);
+            body_line(&mut out, line);
         }
-        put(&mut job, &raw[line.len()..], TEXT_2);
+        out.put(&raw[line.len()..], p.t2);
     }
-    job
+    out.job
 }
 
 fn is_start_line(line: &str) -> bool {
@@ -91,82 +138,119 @@ fn is_start_line(line: &str) -> bool {
             .is_some_and(|(method, _)| method.chars().all(|c| c.is_ascii_uppercase()))
 }
 
-fn start_line(job: &mut LayoutJob, line: &str) {
+fn start_line(out: &mut Writer, line: &str) {
+    let p = pal();
     let is_response = line.starts_with("HTTP/");
     for (i, part) in line.split_inclusive(' ').enumerate() {
-        let word = part.trim_end();
-        let color = match (is_response, i) {
-            (true, 0) => TEXT_2,
-            (true, 1) => status_color(word.parse().unwrap_or(0)),
-            (false, 0) => method_color(word),
-            (false, _) if word.starts_with("HTTP/") => TEXT_2,
-            _ => TEXT_0,
-        };
-        put(job, part, color);
+        let is_version = part.starts_with("HTTP/") && (is_response == (i == 0));
+        match (is_version, is_response || i == 0) {
+            (true, _) => out.put(part, p.t2),
+            (_, true) => out.put_with(part, p.t0, W::MonoBold),
+            _ => out.put(part, p.t1),
+        }
     }
 }
 
-fn body_line(job: &mut LayoutJob, line: &str) {
+fn body_line(out: &mut Writer, line: &str) {
     let trimmed = line.trim_start();
     if trimmed.starts_with('<') {
-        markup_line(job, line);
+        markup_line(out, line);
     } else if trimmed.starts_with(['{', '[', '"', '}', ']']) || line.contains("\":") {
-        json_line(job, line);
+        json_line(out, line);
     } else if line.contains('=') && !line.contains(' ') {
-        form_line(job, line);
+        form_line(out, line);
     } else {
-        put(job, line, TEXT_1);
+        out.put(line, pal().t1);
     }
 }
 
-fn form_line(job: &mut LayoutJob, line: &str) {
+fn form_line(out: &mut Writer, line: &str) {
+    let p = pal();
     for (i, pair) in line.split('&').enumerate() {
         if i > 0 {
-            put(job, "&", TEXT_2);
+            out.put("&", p.t2);
         }
         match pair.split_once('=') {
             Some((key, value)) => {
-                put(job, key, SYNTAX_KEY);
-                put(job, "=", TEXT_2);
-                put(job, value, SYNTAX_VAL);
+                out.put(key, p.key);
+                out.put("=", p.t2);
+                out.put(value, p.t1);
             }
-            None => put(job, pair, SYNTAX_VAL),
+            None => out.put(pair, p.t1),
         }
     }
 }
 
-fn markup_line(job: &mut LayoutJob, line: &str) {
+fn markup_line(out: &mut Writer, line: &str) {
+    let p = pal();
     for part in line.split_inclusive('>') {
         match part.find('<') {
             Some(at) => {
-                put(job, &part[..at], TEXT_1);
-                put(job, &part[at..], SYNTAX_KEY);
+                out.put(&part[..at], p.t1);
+                out.put(&part[at..], p.key);
             }
-            None => put(job, part, TEXT_1),
+            None => out.put(part, p.t1),
         }
     }
 }
 
-fn json_line(job: &mut LayoutJob, line: &str) {
+fn json_line(out: &mut Writer, line: &str) {
+    let p = pal();
     let mut rest = line;
     while let Some(first) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || "+-._".contains(c);
         let (len, color) = if first == '"' {
             let len = string_end(rest);
             let is_key = rest[len..].trim_start().starts_with(':');
-            (len, if is_key { SYNTAX_KEY } else { SYNTAX_STRING })
+            (len, if is_key { p.key } else { p.string })
+        } else if is_word(first) {
+            let len = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            (len, p.number)
         } else {
-            let len = rest.find('"').unwrap_or(rest.len());
-            let token = rest[..len].trim_matches(|c: char| " \t:,[]{}".contains(c));
-            (
-                len,
-                if token.is_empty() {
-                    TEXT_2
-                } else {
-                    SYNTAX_NUMBER
-                },
-            )
+            let len = rest
+                .find(|c| c == '"' || is_word(c))
+                .unwrap_or(rest.len());
+            (len, p.t1)
         };
-        put(job, &rest[..len], color);
+        out.put(&rest[..len], color);
+        rest = &rest[len..];
+    }
+}
+
+/// Lines of extensions: comments, strings and the words of the language.
+fn script_line(out: &mut Writer, line: &str) {
+    const WORDS: [&str; 17] = [
+        "let", "const", "fn", "for", "in", "if", "else", "while", "loop", "return", "break",
+        "continue", "switch", "throw", "try", "catch", "import",
+    ];
+    let p = pal();
+    let mut rest = line;
+    while let Some(first) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let (len, color) = if rest.starts_with("//") {
+            (rest.len(), p.t2)
+        } else if first == '"' {
+            (string_end(rest), p.string)
+        } else if is_word(first) {
+            let len = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            let color = match &rest[..len] {
+                word if WORDS.contains(&word) => p.key,
+                "true" | "false" => p.number,
+                _ if first.is_ascii_digit() => p.number,
+                _ => p.t1,
+            };
+            (len, color)
+        } else {
+            let mut end = rest.len();
+            for (at, c) in rest.char_indices().skip(1) {
+                if c == '"' || is_word(c) || rest[at..].starts_with("//") {
+                    end = at;
+                    break;
+                }
+            }
+            (end, p.t1)
+        };
+        out.put(&rest[..len], color);
         rest = &rest[len..];
     }
 }
@@ -200,21 +284,37 @@ mod tests {
             "HTTP/1.1 200 OK\r\n\r\n<p class=\"x\">merhaba</p> son",
             "HTTP/1.1 200\r\n\r\n{\"unterminated",
             "yalnızca metin\n\n\nson",
+            "fn f() { // not \"text\"\n  let x = \"a // b\"; §x§ + 1.5 }",
         ] {
-            assert_eq!(highlight(text).text, text);
+            for language in [Language::Http, Language::Body, Language::Script, Language::Plain] {
+                assert_eq!(highlight(text, language).text, text);
+            }
         }
     }
 
     #[test]
+    fn markers_cover_what_is_between_them() {
+        let job = highlight("GET /?a=§1§&b=2 HTTP/1.1\n\n", Language::Http);
+        let marked: String = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == pal().req)
+            .map(|s| &job.text[s.byte_range.clone()])
+            .collect();
+        assert_eq!(marked, "§1§");
+    }
+
+    #[test]
     fn json_keys_and_values_differ() {
-        let job = highlight("HTTP/1.1 200 OK\n\n{\"id\": \"x\"}");
+        let job = highlight("HTTP/1.1 200 OK\n\n{\"id\": \"x\", \"n\": 12}", Language::Http);
         let color_of = |needle: &str| {
             job.sections
                 .iter()
                 .find(|s| &job.text[s.byte_range.clone()] == needle)
                 .map(|s| s.format.color)
         };
-        assert_eq!(color_of("\"id\""), Some(SYNTAX_KEY));
-        assert_eq!(color_of("\"x\""), Some(SYNTAX_STRING));
+        assert_eq!(color_of("\"id\""), Some(pal().key));
+        assert_eq!(color_of("\"x\""), Some(pal().string));
+        assert_eq!(color_of("12"), Some(pal().number));
     }
 }

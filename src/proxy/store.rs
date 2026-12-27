@@ -1,3 +1,4 @@
+use std::time::Instant;
 use crate::capture::{Log, Snapshot};
 use crate::models::WsRecord;
 use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
@@ -118,6 +119,7 @@ pub struct PendingIntercept {
     pub response_status: Option<u16>,
     pub draft: Draft,
     pub responder: Arc<Mutex<Option<Sender<InterceptDecision>>>>,
+    pub since: Instant,
 }
 
 pub enum WsDecision {
@@ -133,6 +135,7 @@ pub struct PendingWsFrame {
     pub direction: crate::models::WsDirection,
     pub frame: crate::proxy::websocket::protocol::WsRawFrame,
     pub responder: Arc<Mutex<Option<Sender<WsDecision>>>>,
+    pub since: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -404,6 +407,23 @@ pub fn push_captured_entry(entry: HttpEntry) {
     if let Ok(mut traffic) = TRAFFIC.lock() {
         let size = entry_size(&entry);
         traffic.push(entry, size);
+    }
+    wake_ui();
+}
+
+/// Adds traffic of an earlier session under new numbers.
+pub fn import_entries(entries: Vec<HttpEntry>) {
+    let archives = ARCHIVES.lock();
+    if let Ok(mut traffic) = TRAFFIC.lock() {
+        for mut entry in entries {
+            entry.id = next_entry_id();
+            let size = entry_size(&entry);
+            let entry = Arc::new(entry);
+            if let Some(archive) = archives.as_ref().ok().and_then(|a| a.traffic.as_ref()) {
+                archive.append(entry.clone());
+            }
+            traffic.push(entry, size);
+        }
     }
     wake_ui();
 }

@@ -133,7 +133,6 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
- "egui-phosphor",
  "egui_extras",
  "flate2",
  "gtk",
@@ -151,6 +150,7 @@ dependencies = [
  "openssl",
  "postcard",
  "quinn",
+ "raster",
  "regex",
  "rfd",
  "rhai",
@@ -1406,15 +1406,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui-phosphor"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c873785789bc94a14dcbbd361cda1e498957fa1b4ec389ba650fd651849463b"
-dependencies = [
- "egui",
-]
-
-[[package]]
 name = "egui-wgpu"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1579,8 +1570,6 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.27.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b381f8b149657a4acf837095351839f32cd5c4aec1817fc4df84e18d76334176"
 dependencies = [
  "ab_glyph",
  "ahash",
@@ -4130,6 +4119,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "raster"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "image",
 ]
 
 [[package]]

@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use super::store::{
     NoiseFilterFlags, HEADER_INJECTION_RULES, MATCH_REPLACE_RULES, NOISE_FILTER_SETTINGS,
     PASSTHROUGH_HOSTS,
 };
-use crate::models::InterceptRule;
+use crate::models::{HeaderInjectionRule, InterceptRule};
 use crate::net::message::{header, Request};
 
 pub fn is_passthrough_domain(target_host: &str) -> bool {
@@ -27,6 +30,11 @@ pub fn is_passthrough_domain(target_host: &str) -> bool {
 /// Whether a message is hidden from the lists and never held. For requests
 /// `content_type` is the type the browser is about to load, if known.
 pub fn is_noise(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: &str) -> bool {
+    noise_kind(flags, host, path, content_type).is_some()
+}
+
+/// Which of the three filters hides a message.
+pub fn noise_kind(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: &str) -> Option<usize> {
     const CODE: [&str; 9] = [
         "js", "mjs", "cjs", "css", "woff", "woff2", "ttf", "otf", "eot",
     ];
@@ -52,20 +60,57 @@ pub fn is_noise(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: 
     let kind = content_type.to_lowercase();
     let host = host.to_lowercase();
 
-    (flags.filter_scripts_styles_fonts
+    let is_code = flags.filter_scripts_styles_fonts
         && (CODE.contains(&extension.as_str())
             || ["javascript", "ecmascript", "text/css"]
                 .iter()
                 .any(|t| kind.contains(t))
-            || kind.starts_with("font/")))
-        || (flags.filter_images_media
-            && (MEDIA.contains(&extension.as_str())
-                || ["image/", "video/", "audio/"]
-                    .iter()
-                    .any(|t| kind.starts_with(t))))
-        || (flags.filter_noisy_domains
-            && (host == "challenges.cloudflare.com"
-                || host.split('.').any(|label| DOMAINS.contains(&label))))
+            || kind.starts_with("font/"));
+    let is_media = flags.filter_images_media
+        && (MEDIA.contains(&extension.as_str())
+            || ["image/", "video/", "audio/"]
+                .iter()
+                .any(|t| kind.starts_with(t)));
+    let is_noisy_host = flags.filter_noisy_domains
+        && (host == "challenges.cloudflare.com"
+            || host.split('.').any(|label| DOMAINS.contains(&label)));
+    [is_code, is_media, is_noisy_host].iter().position(|is| *is)
+}
+
+/// How often each rule changed a request, by its content.
+static USES: Mutex<BTreeMap<[String; 3], u64>> = Mutex::new(BTreeMap::new());
+
+fn key_of_rule(rule: &InterceptRule) -> [String; 3] {
+    [rule.match_type.clone(), rule.pattern.clone(), rule.action.clone()]
+}
+
+fn key_of_header(rule: &HeaderInjectionRule) -> [String; 3] {
+    [format!("+{}", rule.scope), rule.header_name.clone(), rule.header_value.clone()]
+}
+
+fn count_use(key: [String; 3]) {
+    if let Ok(mut uses) = USES.lock() {
+        *uses.entry(key).or_default() += 1;
+    }
+}
+
+fn uses(key: &[String; 3]) -> u64 {
+    USES.lock().map_or(0, |uses| uses.get(key).copied().unwrap_or(0))
+}
+
+pub fn uses_of_rule(rule: &InterceptRule) -> u64 {
+    uses(&key_of_rule(rule))
+}
+
+pub fn uses_of_header(rule: &HeaderInjectionRule) -> u64 {
+    uses(&key_of_header(rule))
+}
+
+#[cfg(test)]
+pub fn pretend_uses(rule: &InterceptRule, header: &HeaderInjectionRule, counts: [u64; 2]) {
+    let mut uses = USES.lock().unwrap();
+    uses.insert(key_of_rule(rule), counts[0]);
+    uses.insert(key_of_header(header), counts[1]);
 }
 
 /// Browsers announce what a request is for in Sec-Fetch-Dest. The Accept
@@ -90,12 +135,16 @@ pub fn apply_match_replace_rules(mut request: Request) -> Request {
         return request;
     };
     for rule in rules.iter().filter(|r| r.enabled && !r.pattern.is_empty()) {
-        apply_rule(&mut request, rule);
+        if apply_rule(&mut request, rule) {
+            count_use(key_of_rule(rule));
+        }
     }
     request
 }
 
-fn apply_rule(request: &mut Request, rule: &InterceptRule) {
+/// Returns whether there was something to replace.
+fn apply_rule(request: &mut Request, rule: &InterceptRule) -> bool {
+    let before = request.clone();
     let line_end = request.head.find("\r\n").unwrap_or(request.head.len());
     let (line, headers) = request.head.split_at(line_end);
     let kind = rule.match_type.as_str();
@@ -116,6 +165,7 @@ fn apply_rule(request: &mut Request, rule: &InterceptRule) {
         );
     }
     request.head = line + headers.as_str();
+    *request != before
 }
 
 /// Works on bytes, so binary bodies survive.
@@ -145,6 +195,7 @@ pub fn apply_header_injection_rules(target_host: &str, mut headers: String) -> S
                     || target_host.to_lowercase().contains(&scope.to_lowercase());
 
                 if matches_scope {
+                    count_use(key_of_header(rule));
                     let header_line =
                         format!("{}: {}", rule.header_name.trim(), rule.header_value.trim());
                     let lower_name = rule.header_name.trim().to_lowercase();

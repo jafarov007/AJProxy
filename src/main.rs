@@ -1,15 +1,18 @@
 mod app;
 mod browser;
 mod capture;
-mod extensions;
+mod changes;
 mod codec;
 mod comparer;
+mod extensions;
+mod insight;
 mod intruder;
 mod models;
 mod net;
 mod proxy;
 mod repeater;
 mod storage;
+mod targets;
 mod theme;
 mod ui;
 
@@ -51,12 +54,11 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             // Enable image loading for egui_extras
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            theme::apply_theme(&cc.egui_ctx);
             Box::new(AJProxyApp::new(&cc.egui_ctx))
         }),
     )
 }
 
 fn app_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../logo.png")).unwrap_or_default()
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo/app.png")).unwrap_or_default()
 }

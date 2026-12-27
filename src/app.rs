@@ -1,20 +1,20 @@
 use eframe::App;
-use egui::{self, CentralPanel, Frame, Key, Margin, Modifiers, SidePanel, Stroke, TopBottomPanel};
-use std::collections::{HashMap, HashSet};
+use egui::{self, CentralPanel, Frame, Key, Modifiers, Rect};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::capture::Snapshot;
+use crate::insight::Stats;
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
-use crate::proxy::filters::is_noise;
+use crate::proxy::filters::noise_kind;
 use crate::proxy::store::{self, NoiseFilterFlags};
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
-use crate::ui::widgets::{show_toast, toast_error};
+use crate::ui::toast::{show_toast, toast_error};
 use crate::ui::{
-    bruteforce, comparer, dashboard, decoder, extensions, intercept, repeater, settings, sidebar,
-    sitemap, status_bar, top_bar, traffic, websocket,
+    bruteforce, comparer, dashboard, decoder, extensions, intercept, kit, repeater, settings,
+    shell, sitemap, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -23,8 +23,12 @@ pub struct AJProxyApp {
     /// The history without noise, for the noise settings next to it.
     pub visible: Vec<Arc<HttpEntry>>,
     pub visible_noise: Option<NoiseFilterFlags>,
-    /// Version of the history that the target map shows.
-    pub sitemap_version: u64,
+    /// How many requests each noise filter hides.
+    pub hidden: [usize; 3],
+    /// Changes with every change of `visible`.
+    pub visible_version: u64,
+    /// Numbers for the dashboard, with what they were made from.
+    pub stats: (Stats, (u64, usize)),
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
     pub detail_view: traffic::DetailView,
@@ -34,8 +38,7 @@ pub struct AJProxyApp {
     pub bruteforce_state: BruteForceState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
-    pub sitemap_nodes: Vec<SiteMapNode>,
-    pub sitemap_search: String,
+    pub target_map: sitemap::TargetMap,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -51,10 +54,12 @@ pub struct AJProxyApp {
     /// The setting that was last put into effect.
     kept_traffic: Option<bool>,
     is_saving_traffic: bool,
+    system_is_dark: bool,
 }
 
 impl AJProxyApp {
     pub fn new(ctx: &egui::Context) -> Self {
+        // Fonts have to be there before the first frame.
         let waker = ctx.clone();
         // Bursts of traffic are shown together.
         store::set_waker(move || waker.request_repaint_after(Duration::from_millis(50)));
@@ -71,6 +76,31 @@ impl AJProxyApp {
             toast_error(ctx, format!("The open tabs could not be read: {problem}"));
         }
         let mut workspace = workspace.unwrap_or_default();
+        let tests = std::mem::take(&mut workspace.tests);
+        let mut app = Self::with(
+            settings,
+            workspace,
+            settings_file,
+            workspace_file,
+        );
+        crate::targets::restore_tests(tests);
+        store::update_match_rules(app.settings.match_rules.clone());
+        store::update_header_injection_rules(app.settings.header_injection_rules.clone());
+        if let Ok(mut hosts) = store::WS_SCOPE_HOSTS.lock() {
+            hosts.clone_from(&app.settings.ws_scope_hosts);
+        }
+        crate::theme::follow(ctx, app.settings.appearance, false);
+        app.follow_keep_traffic(ctx);
+        crate::proxy::listener::sync_listeners(&app.settings.listeners);
+        app
+    }
+
+    pub fn with(
+        settings: AppSettings,
+        mut workspace: Workspace,
+        settings_file: JsonFile,
+        workspace_file: JsonFile,
+    ) -> Self {
         if workspace.repeater_tabs.is_empty() {
             workspace.repeater_tabs.push(RepeaterTab::blank(1));
         }
@@ -78,12 +108,14 @@ impl AJProxyApp {
             workspace.sockets.push(WsRepeaterTab::default());
         }
 
-        let mut app = Self {
+        Self {
             active_tab: Tab::Dashboard,
             history: Snapshot::default(),
             visible: vec![],
             visible_noise: None,
-            sitemap_version: 0,
+            hidden: [0; 3],
+            visible_version: 0,
+            stats: Default::default(),
             selected_entry: None,
             filter_state: FilterState::default(),
             detail_view: traffic::DetailView::default(),
@@ -93,8 +125,7 @@ impl AJProxyApp {
             bruteforce_state: workspace.intruder,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
-            sitemap_nodes: vec![],
-            sitemap_search: String::new(),
+            target_map: Default::default(),
             extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
             settings,
             ws_sub_tab: WsSubTab::default(),
@@ -109,15 +140,8 @@ impl AJProxyApp {
             saved_at: Instant::now(),
             kept_traffic: None,
             is_saving_traffic: false,
-        };
-        store::update_match_rules(app.settings.match_rules.clone());
-        store::update_header_injection_rules(app.settings.header_injection_rules.clone());
-        if let Ok(mut hosts) = store::WS_SCOPE_HOSTS.lock() {
-            hosts.clone_from(&app.settings.ws_scope_hosts);
+            system_is_dark: false,
         }
-        app.follow_keep_traffic(ctx);
-        crate::proxy::listener::sync_listeners(&app.settings.listeners);
-        app
     }
 
     fn follow_keep_traffic(&mut self, ctx: &egui::Context) {
@@ -150,6 +174,7 @@ impl AJProxyApp {
                 "repeater_tabs": self.repeater_tabs,
                 "sockets": self.ws_repeater_tabs,
                 "intruder": self.bruteforce_state,
+                "tests": crate::targets::tests(),
             }))?;
         }
         Ok(())
@@ -166,8 +191,11 @@ impl AJProxyApp {
         let noise = self.settings.noise_flags();
         let has_new = store::update_captured_entries(&mut self.history);
         if has_new || self.visible_noise.as_ref() != Some(&noise) {
-            let is_visible =
-                |e: &&Arc<HttpEntry>| !is_noise(&noise, &e.host, &e.path, &e.content_type);
+            let mut hidden = [0; 3];
+            let is_visible = |e: &&Arc<HttpEntry>| {
+                let kind = noise_kind(&noise, &e.host, &e.path, &e.content_type);
+                kind.map(|kind| hidden[kind] += 1).is_none()
+            };
             self.visible = self
                 .history
                 .entries
@@ -175,73 +203,19 @@ impl AJProxyApp {
                 .filter(is_visible)
                 .cloned()
                 .collect();
+            self.hidden = hidden;
             // Filter results of the previous settings are of no use.
             self.filter_state.shown = Default::default();
             self.visible_noise = Some(noise);
+            self.visible_version += 1;
         }
+        websocket::repeater::receive(&mut self.ws_repeater_tabs);
         self.ws_connections = store::get_ws_connections();
         store::update_ws_frames(&mut self.ws_frames);
     }
 
     /// Groups captured paths by origin, keeping what the user expanded or
     /// scoped out in the previous tree.
-    pub fn rebuild_sitemap(&mut self) {
-        let mut origins: HashMap<String, HashMap<&str, usize>> = HashMap::new();
-        for entry in &self.history.entries {
-            let origin = Target::from_url(&entry.url)
-                .map(|t| t.url())
-                .unwrap_or_else(|| entry.host.clone());
-            *origins
-                .entry(origin)
-                .or_default()
-                .entry(entry.path.split('?').next().unwrap_or("/"))
-                .or_default() += 1;
-        }
-
-        let previous: HashMap<String, SiteMapNode> = self
-            .sitemap_nodes
-            .drain(..)
-            .map(|n| (n.full_path.clone(), n))
-            .collect();
-        let mut nodes: Vec<SiteMapNode> = origins
-            .into_iter()
-            .map(|(origin, paths)| {
-                let old = previous.get(&origin);
-                let out_of_scope: HashSet<&str> = old
-                    .iter()
-                    .flat_map(|n| n.children.iter().filter(|c| !c.in_scope))
-                    .map(|c| c.full_path.as_str())
-                    .collect();
-                let mut children: Vec<SiteMapNode> = paths
-                    .into_iter()
-                    .map(|(path, count)| {
-                        let full_path = format!("{origin}{path}");
-                        let in_scope = !out_of_scope.contains(full_path.as_str());
-                        SiteMapNode {
-                            name: path.to_string(),
-                            full_path,
-                            request_count: count,
-                            in_scope,
-                            expanded: false,
-                            children: vec![],
-                        }
-                    })
-                    .collect();
-                children.sort_by(|a, b| a.name.cmp(&b.name));
-                SiteMapNode {
-                    name: origin.clone(),
-                    request_count: children.iter().map(|c| c.request_count).sum(),
-                    in_scope: old.map_or(true, |n| n.in_scope),
-                    expanded: old.map_or(true, |n| n.expanded),
-                    full_path: origin,
-                    children,
-                }
-            })
-            .collect();
-        nodes.sort_by(|a, b| a.name.cmp(&b.name));
-        self.sitemap_nodes = nodes;
-    }
-
     fn open_in(&mut self, tool: Tool, mut request: OutgoingRequest) {
         request.draft.text = origin_form(&request.draft.text);
         match tool {
@@ -253,6 +227,9 @@ impl AJProxyApp {
                 );
                 let text = format!("{}\r\n\r\n{body}", head.trim_end_matches(['\r', '\n']));
                 let mut tab = RepeaterTab::blank(self.repeater_tabs.len() + 1);
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                tab.name = repeater::tab_name(path, &request.target.host);
+                tab.origin = request.entry.map(|id| (id, text.clone()));
                 tab.target_host = request.target.host;
                 tab.target_port = request.target.port;
                 tab.is_tls = request.target.is_tls;
@@ -272,19 +249,17 @@ impl AJProxyApp {
         }
     }
 
+    fn request_of(&self, id: u32) -> Option<OutgoingRequest> {
+        let entry = self.history.entries.iter().find(|e| e.id == id)?;
+        Some(OutgoingRequest {
+            target: Target::from_url(&entry.url)?,
+            draft: Draft::new(&entry.request_head(), &entry.request_body),
+            entry: Some(id),
+        })
+    }
+
     fn open_entry_in(&mut self, id: u32, tool: Tool) {
-        let request = self
-            .history
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|entry| {
-                Some(OutgoingRequest {
-                    target: Target::from_url(&entry.url)?,
-                    draft: Draft::new(&entry.request_head(), &entry.request_body),
-                })
-            });
-        if let Some(request) = request {
+        if let Some(request) = self.request_of(id) {
             self.open_in(tool, request);
         }
     }
@@ -301,7 +276,7 @@ impl AJProxyApp {
             Key::Num8,
             Key::Num9,
         ];
-        for (key, tab) in DIGITS.into_iter().zip(sidebar::shortcut_tabs()) {
+        for (key, tab) in DIGITS.into_iter().zip(shell::shortcut_tabs()) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
                 self.active_tab = tab;
             }
@@ -320,159 +295,229 @@ impl App for AJProxyApp {
         store::stop_archives(false);
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Other threads wake the UI. This only catches what has no event, such
         // as a listener that stopped.
         ctx.request_repaint_after(Duration::from_secs(1));
-        self.sync_live_traffic();
-        self.handle_shortcuts(ctx);
+        let system = frame.info().system_theme;
+        self.system_is_dark = system == Some(eframe::Theme::Dark);
         self.follow_keep_traffic(ctx);
         if self.saved_at.elapsed() > Duration::from_secs(2) {
             if let Err(error) = self.save() {
                 toast_error(ctx, format!("Could not save the settings: {error}"));
             }
         }
+        self.show(ctx);
+    }
+}
 
-        let paused = store::pending_intercept_count();
-        let paused_frames = store::pending_ws_frame_count();
-
-        SidePanel::left("sidebar")
-            .resizable(false)
-            .exact_width(if self.settings.sidebar_collapsed {
-                56.0
-            } else {
-                204.0
-            })
-            .frame(
-                Frame::none()
-                    .fill(BG_SURFACE)
-                    .inner_margin(Margin::symmetric(8.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                sidebar::render(
-                    ui,
-                    &mut self.active_tab,
-                    &mut self.settings.sidebar_collapsed,
-                    paused,
-                    paused_frames,
-                );
-            });
-
-        TopBottomPanel::top("top_bar")
-            .exact_height(52.0)
-            .frame(
-                Frame::none()
-                    .fill(BG_BASE)
-                    .inner_margin(Margin::symmetric(16.0, 0.0)),
-            )
-            .show(ctx, |ui| {
-                top_bar::render(
-                    ui,
-                    self.active_tab,
-                    &mut self.intercept_state,
-                    &self.settings,
-                );
-            });
-
-        TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
-            .frame(
-                Frame::none()
-                    .fill(BG_SURFACE)
-                    .stroke(Stroke::NONE)
-                    .inner_margin(Margin::symmetric(12.0, 0.0)),
-            )
-            .show(ctx, |ui| {
-                let open_sockets = self
-                    .ws_connections
-                    .iter()
-                    .filter(|c| c.status.starts_with("Active"))
-                    .count();
-                status_bar::render(
-                    ui,
-                    &self.settings,
-                    &self.history,
-                    self.visible.len(),
-                    paused,
-                    open_sockets,
-                );
-            });
-
+impl AJProxyApp {
+    /// Draws the window.
+    pub fn show(&mut self, ctx: &egui::Context) {
+        crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);
+        self.sync_live_traffic();
+        self.handle_shortcuts(ctx);
         CentralPanel::default()
-            .frame(Frame::none().fill(BG_BASE).inner_margin(Margin::same(12.0)))
-            .show(ctx, |ui| match self.active_tab {
-                Tab::Dashboard => {
-                    if let Some(tab) = dashboard::render(ui, &self.visible, &self.settings) {
-                        self.active_tab = tab;
-                    }
-                }
-                Tab::Traffic => {
-                    let hidden = self.history.entries.len() - self.visible.len();
-                    let action = traffic::render(
-                        ui,
-                        &self.visible,
-                        self.history.version,
-                        hidden,
-                        &mut self.selected_entry,
-                        &mut self.filter_state,
-                        &mut self.detail_view,
-                    );
-                    if action.clear_history {
-                        self.selected_entry = None;
-                        store::clear_captured_entries();
-                    }
-                    if let Some((id, tool)) = action.send_to {
-                        self.open_entry_in(id, tool);
-                    }
-                }
-                Tab::Intercept => {
-                    let action =
-                        intercept::render(ui, &mut self.intercept_state, &mut self.settings);
-                    if let Some((tool, request)) = action {
-                        self.open_in(tool, request);
-                    }
-                }
-                Tab::WebSockets => websocket::render(
-                    ui,
-                    &mut self.ws_sub_tab,
-                    &mut self.ws_history_state,
-                    &mut self.ws_intercept_state,
-                    &mut self.ws_repeater_tabs,
-                    &mut self.active_ws_repeater_tab,
-                    &self.ws_connections,
-                    &self.ws_frames,
-                ),
-                Tab::Repeater => {
-                    let action = repeater::render(
-                        ui,
-                        &mut self.repeater_tabs,
-                        &mut self.active_repeater_tab,
-                    );
-                    if let Some(request) = action {
-                        self.open_in(Tool::Intruder, request);
-                    }
-                }
-                Tab::BruteForce => bruteforce::render(ui, &mut self.bruteforce_state),
-                Tab::Decoder => decoder::render(ui, &mut self.decoder_state),
-                Tab::Comparer => comparer::render(ui, &mut self.comparer_state),
-                Tab::SiteMap => {
-                    if self.sitemap_version != self.history.version {
-                        self.sitemap_version = self.history.version;
-                        self.rebuild_sitemap();
-                    }
-                    sitemap::render(ui, &mut self.sitemap_nodes, &mut self.sitemap_search)
-                }
-                Tab::Modules => {
-                    let enabled = &mut self.settings.enabled_extensions;
-                    let shown = extensions::render(ui, &mut self.extensions, enabled);
-                    if shown.is_some() {
-                        self.selected_entry = shown;
-                        self.active_tab = Tab::Traffic;
-                    }
-                }
-                Tab::Settings => settings::render(ui, &mut self.settings),
-            });
-
+            .frame(Frame::none().fill(pal().bg))
+            .show(ctx, |ui| self.window(ui));
         show_toast(ctx);
+    }
+
+    fn window(&mut self, ui: &mut egui::Ui) {
+        let held = store::pending_intercept_count();
+        let held_frames = store::pending_ws_frame_count();
+        let window = ui.max_rect();
+        let narrow = &mut self.settings.sidebar_collapsed;
+        let width = if *narrow {
+            shell::NARROW_RAIL
+        } else {
+            shell::RAIL
+        };
+        let (rail, rest) = window.split_left_right_at_x(window.left() + width);
+        let (top, rest) = rest.split_top_bottom_at_y(rest.top() + shell::TOP);
+        shell::rail(ui, rail, &mut self.active_tab, narrow, held, held_frames);
+        let action = shell::top_bar(
+            ui,
+            top,
+            self.active_tab,
+            &mut self.intercept_state,
+            &mut self.settings,
+            &self.history.entries,
+            held,
+        );
+        if let Some(tab) = action.go_to {
+            self.active_tab = tab;
+        }
+        let gap = pal().gap;
+        let main = Rect::from_min_max(rest.min, rest.max - egui::vec2(gap, gap));
+        kit::place(ui, main.expand2(egui::vec2(gap, gap)), "page", |ui| {
+            self.page(ui, main)
+        });
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        match self.active_tab {
+            Tab::Dashboard => self.dashboard(ui, rect),
+            Tab::Traffic => self.traffic(ui, rect),
+            Tab::Intercept => {
+                let noise = self.history.entries.len() - self.visible.len();
+                let state = &mut self.intercept_state;
+                let handoff = intercept::render(ui, rect, state, &mut self.settings, noise);
+                if let Some((tool, request)) = handoff {
+                    self.open_in(tool, request);
+                }
+            }
+            Tab::SiteMap => self.target_map(ui, rect),
+            Tab::Repeater => {
+                let tabs = &mut self.repeater_tabs;
+                let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
+                if let Some(request) = request {
+                    self.open_in(Tool::Intruder, request);
+                }
+            }
+            Tab::BruteForce => {
+                let request = bruteforce::render(ui, rect, &mut self.bruteforce_state);
+                if let Some(request) = request {
+                    self.open_in(Tool::Repeater, request);
+                }
+            }
+            Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
+            Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
+            Tab::Modules => {
+                let enabled = &mut self.settings.enabled_extensions;
+                let shown = extensions::render(ui, rect, &mut self.extensions, enabled);
+                if shown.is_some() {
+                    self.selected_entry = shown;
+                    self.filter_state = FilterState::default();
+                    self.active_tab = Tab::Traffic;
+                }
+            }
+            Tab::Settings => settings::render(ui, rect, &mut self.settings, self.hidden),
+            Tab::WebSockets => websocket::render(
+                ui,
+                rect,
+                &mut self.ws_sub_tab,
+                &mut self.ws_history_state,
+                &mut self.ws_intercept_state,
+                &mut self.ws_repeater_tabs,
+                &mut self.active_ws_repeater_tab,
+                &self.ws_connections,
+                &self.ws_frames,
+            ),
+        }
+    }
+
+    fn dashboard(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let output = crate::extensions::output();
+        let made_from = (self.visible_version, output.findings.len());
+        if self.stats.1 != made_from {
+            self.stats = (Stats::new(&self.visible, &output.findings), made_from);
+        }
+        drop(output);
+        let action = dashboard::render(ui, rect, &self.visible, &self.stats.0, &self.settings);
+        let Some(action) = action else {
+            return;
+        };
+        let filter = &mut self.filter_state;
+        let mut fresh = FilterState::default();
+        match action {
+            dashboard::Action::Open(tab) => {
+                self.active_tab = tab;
+                return;
+            }
+            dashboard::Action::OpenFile => {
+                traffic::export::open(ui.ctx());
+                return;
+            }
+            dashboard::Action::History => {}
+            dashboard::Action::Time(from, to) => fresh.time = Some((from, to)),
+            dashboard::Action::Host(host, class) => {
+                fresh.host_filters.extend((!host.is_empty()).then_some(host));
+                let class = class.map(|class| [2, 3, 4, 5, 0][class]);
+                fresh.status_classes.extend(class);
+            }
+            dashboard::Action::Entries(name, entries) => fresh.only = Some((name, entries)),
+            dashboard::Action::Entry(id) => self.selected_entry = Some(id),
+        }
+        *filter = fresh;
+        self.active_tab = Tab::Traffic;
+    }
+
+    fn traffic(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.filter_state
+            .out_of_scope
+            .clone_from(&self.settings.out_of_scope);
+        let data = traffic::View {
+            entries: &self.visible,
+            version: self.visible_version,
+            hidden_as_noise: self.history.entries.len() - self.visible.len(),
+            older_removed: self.history.dropped,
+        };
+        let action = traffic::render(
+            ui,
+            rect,
+            &data,
+            &mut self.selected_entry,
+            &mut self.filter_state,
+            &mut self.detail_view,
+        );
+        if action.clear_history {
+            self.selected_entry = None;
+            self.filter_state.time = None;
+            self.filter_state.only = None;
+            store::clear_captured_entries();
+        }
+        if action.open_settings {
+            self.active_tab = Tab::Settings;
+        }
+        if let Some(id) = action.compare {
+            self.compare(id);
+        }
+        if let Some((id, tool)) = action.send_to {
+            self.open_entry_in(id, tool);
+        }
+    }
+
+    fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let (map, entries) = (&mut self.target_map, &self.visible);
+        let scope = &mut self.settings.out_of_scope;
+        match sitemap::render(ui, rect, map, entries, self.visible_version, scope) {
+            Some(sitemap::Action::Requests(name, entries)) => {
+                self.filter_state = FilterState {
+                    only: Some((name, entries)),
+                    ..Default::default()
+                };
+                self.active_tab = Tab::Traffic;
+            }
+            Some(sitemap::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+            Some(sitemap::Action::Try(id, method)) => {
+                if let Some(mut request) = self.request_of(id) {
+                    let text = &mut request.draft.text;
+                    let end = text.find(' ').unwrap_or(0);
+                    text.replace_range(..end, &method);
+                    self.open_in(Tool::Repeater, request);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Puts a response into the free side of the comparer.
+    fn compare(&mut self, id: u32) {
+        let Some(entry) = self.history.entries.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let state = &mut self.comparer_state;
+        let raw = entry.raw_response();
+        let text = crate::codec::json::indent_message(&raw).unwrap_or(raw);
+        let label = format!("Response {id}");
+        if !state.left_text.is_empty() && state.right_text.is_empty() {
+            (state.right_text, state.right_label) = (text, label);
+            state.is_editing = false;
+        } else {
+            (state.left_text, state.left_label) = (text, label);
+            state.right_text.clear();
+        }
+        self.active_tab = Tab::Comparer;
     }
 }

@@ -17,9 +17,20 @@ use crate::net::duplex::{split, Reader, Writer};
 use crate::net::message::{header, header_has_token};
 
 lazy_static::lazy_static! {
-    /// Both sides of every open connection, to close them from the UI.
-    static ref OPEN: Mutex<HashMap<u32, [Arc<Writer>; 2]>> = Mutex::new(HashMap::new());
+    /// Every open connection, to close it or to send something from the UI.
+    static ref OPEN: Mutex<HashMap<u32, Sides>> = Mutex::new(HashMap::new());
 }
+
+#[derive(Clone)]
+struct Sides {
+    client: Arc<Writer>,
+    server: Arc<Writer>,
+    upload: Arc<InParts>,
+}
+
+/// Whether only a part of a message was sent on so far. No other message may
+/// come in between.
+type InParts = Mutex<bool>;
 
 pub fn is_websocket_upgrade(head: &str) -> bool {
     header_has_token(head, "connection", "upgrade")
@@ -39,8 +50,14 @@ pub fn relay(
     let (client_reader, client_writer) = split(client)?;
     let (server_reader, server_writer) = split(server)?;
     let id = next_ws_conn_id();
+    let upload_parts = Arc::new(InParts::default());
     if let Ok(mut open) = OPEN.lock() {
-        open.insert(id, [client_writer.clone(), server_writer.clone()]);
+        let sides = Sides {
+            client: client_writer.clone(),
+            server: server_writer.clone(),
+            upload: upload_parts.clone(),
+        };
+        open.insert(id, sides);
     }
     push_ws_connection(WsConnection {
         id,
@@ -59,7 +76,7 @@ pub fn relay(
             let direction = WsDirection::ClientToServer;
             finish(
                 id,
-                forward_frames(id, direction, client_reader, &to),
+                forward_frames(id, direction, client_reader, &to, &upload_parts),
                 &from,
                 &to,
             );
@@ -70,6 +87,7 @@ pub fn relay(
         WsDirection::ServerToClient,
         server_reader,
         &client_writer,
+        &InParts::default(),
     );
     finish(id, result, &client_writer, &server_writer);
     let _ = upload.join();
@@ -104,9 +122,44 @@ pub fn relay_raw(client: BufReader<Stream>, server: BufReader<Stream>) -> io::Re
 pub fn close_connection(id: u32) {
     set_closed(id, "Closed by you");
     if let Some(sides) = OPEN.lock().ok().and_then(|mut open| open.remove(&id)) {
-        sides.iter().for_each(|side| side.close());
+        sides.client.close();
+        sides.server.close();
     }
     drop_pending_ws_frames(id);
+}
+
+/// Sends a message to the server as if the client had sent it. Returns whether
+/// the connection is still open.
+pub fn send_as_client(id: u32, opcode: &WsOpcode, payload: Vec<u8>) -> bool {
+    let Some(sides) = OPEN.lock().ok().and_then(|open| open.get(&id).cloned()) else {
+        return false;
+    };
+    let mut mask = [0; 4];
+    if openssl::rand::rand_bytes(&mut mask).is_err() {
+        return false;
+    }
+    let frame = WsRawFrame {
+        fin: true,
+        reserved: 0,
+        opcode_u8: opcode.code(),
+        mask_key: Some(mask),
+        payload,
+    };
+    // A slow server must not stop the window.
+    thread::spawn(move || {
+        for _ in 0..500 {
+            if let Ok(in_parts) = sides.upload.lock() {
+                if !*in_parts {
+                    if sides.server.write_all(&frame.to_bytes()).is_ok() {
+                        record(id, WsDirection::ClientToServer, &frame);
+                    }
+                    return;
+                }
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    true
 }
 
 /// Called when one direction ends. After a close frame the other direction
@@ -130,7 +183,16 @@ fn forward_frames(
     direction: WsDirection,
     mut from: Reader,
     to: &Writer,
+    in_parts: &InParts,
 ) -> io::Result<()> {
+    let send = |frames: &[&WsRawFrame]| {
+        let mut in_parts = in_parts.lock().unwrap_or_else(|e| e.into_inner());
+        for frame in frames {
+            to.write_all(&frame.to_bytes())?;
+            *in_parts = !frame.fin;
+        }
+        io::Result::Ok(())
+    };
     let mut fragments: Vec<WsRawFrame> = Vec::new();
     let mut holding = false;
     loop {
@@ -154,7 +216,7 @@ fn forward_frames(
             holding = is_ws_intercept_enabled() && is_ws_conn_in_scope(id);
         }
         if !holding {
-            to.write_all(&frame.to_bytes())?;
+            send(&[&frame])?;
         }
         let is_last = frame.fin;
         fragments.push(frame);
@@ -168,14 +230,12 @@ fn forward_frames(
             match hold(id, direction.clone(), message.clone()) {
                 WsDecision::Drop => continue,
                 WsDecision::Forward(None) => {
-                    for part in &parts {
-                        to.write_all(&part.to_bytes())?;
-                    }
+                    send(&parts.iter().collect::<Vec<_>>())?;
                 }
                 WsDecision::Forward(Some((opcode, payload))) => {
                     message.opcode_u8 = opcode;
                     message.payload = payload;
-                    to.write_all(&message.to_bytes())?;
+                    send(&[&message])?;
                 }
             }
         }
@@ -205,6 +265,7 @@ fn hold(connection_id: u32, direction: WsDirection, frame: WsRawFrame) -> WsDeci
         direction,
         frame,
         responder: Arc::new(Mutex::new(Some(sender))),
+        since: std::time::Instant::now(),
     };
     if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
         queue.push(pending);
@@ -314,6 +375,34 @@ mod tests {
             .collect();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].payload, "hello");
+    }
+
+    #[test]
+    fn a_message_can_be_sent_for_the_client() {
+        let (mut client, near_client) = pair();
+        let (mut server, near_server) = pair();
+        thread::spawn(move || relay(near_client, near_server, "ws://t/three", "t", "/three"));
+        let key = Some([1, 2, 3, 4]);
+        let parts = [frame(false, 1, key, b"he"), frame(true, 0, key, b"llo")];
+        client.write_all(&parts[0].to_bytes()).unwrap();
+        let mut received = vec![0; parts[0].to_bytes().len()];
+        server.read_exact(&mut received).unwrap();
+
+        // It waits until the client has finished its own message.
+        let id = get_ws_connections()
+            .iter()
+            .find(|c| c.url == "ws://t/three")
+            .unwrap()
+            .id;
+        assert!(send_as_client(id, &WsOpcode::Text, b"again".to_vec()));
+        thread::sleep(std::time::Duration::from_millis(50));
+        client.write_all(&parts[1].to_bytes()).unwrap();
+        let first = read_ws_frame(&mut server).unwrap();
+        assert_eq!((first.opcode_u8, &first.payload[..]), (0, &b"llo"[..]));
+        let second = read_ws_frame(&mut server).unwrap();
+        assert_eq!((second.opcode_u8, &second.payload[..]), (1, &b"again"[..]));
+        assert!(second.mask_key.is_some());
+        assert!(!send_as_client(u32::MAX, &WsOpcode::Text, vec![]));
     }
 
     #[test]
