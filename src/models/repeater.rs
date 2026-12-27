@@ -28,10 +28,20 @@ pub struct RepeaterTab {
     /// Sends exactly what is written, whatever sessions there are.
     #[serde(default)]
     pub without_session: bool,
+    /// Whether it is sent at the same moment as others.
+    #[serde(default)]
+    pub in_group: bool,
+    /// How often it is sent then.
+    #[serde(default = "once")]
+    pub copies: String,
     #[serde(skip)]
     pub as_hex: bool,
     #[serde(skip)]
     pub is_raw: bool,
+}
+
+fn once() -> String {
+    "1".into()
 }
 
 fn first_send() -> Option<usize> {
@@ -56,6 +66,8 @@ pub struct RepeaterAnswer {
     pub is_error: bool,
     /// The session it was sent with, and what that did.
     pub session: Option<(String, crate::session::Note)>,
+    /// How it was sent together with others.
+    pub spread: Option<crate::net::together::Spread>,
 }
 
 impl RepeaterAnswer {
@@ -68,6 +80,7 @@ impl RepeaterAnswer {
             duration_ms,
             is_error: true,
             session: None,
+            spread: None,
         }
     }
 }
@@ -75,6 +88,12 @@ impl RepeaterAnswer {
 impl RepeaterTab {
     pub fn find(&self, number: usize) -> Option<&RepeaterSend> {
         self.sends.iter().find(|send| send.number == number)
+    }
+
+    /// How often it is sent with the group, if that is written properly.
+    pub fn copies(&self) -> Option<usize> {
+        let copies = self.copies.trim().parse().ok();
+        copies.filter(|copies| (1..=100).contains(copies))
     }
 
     pub fn blank(number: usize) -> Self {
@@ -95,6 +114,8 @@ impl RepeaterTab {
             unsent: None,
             origin: None,
             without_session: false,
+            in_group: false,
+            copies: once(),
             as_hex: false,
             is_raw: false,
         }

@@ -187,18 +187,7 @@ impl Client {
         head: String,
         body: Box<dyn StreamBody>,
     ) -> io::Result<Exchange> {
-        let framing = match Framing::of_response(request.method(), &head)? {
-            _ if body.is_empty() => Framing::Length(0),
-            // The length is unknown, but the end is not.
-            Framing::UntilClose => Framing::Chunked,
-            framing => framing,
-        };
-        Ok(Exchange {
-            head,
-            body: Body::Stream { framing, body },
-            ahead: Default::default(),
-            read_timeout: self.timeout,
-        })
+        Exchange::streamed(request, head, body, self.timeout)
     }
 
     fn http2_connection(&self, key: &Key) -> io::Result<http2::Connection> {
@@ -248,12 +237,7 @@ impl Client {
             Some(found) => found,
             None => {
                 let mut connection = connect_by(&key.1, target, self.timeout, Offer::Http1)?;
-                let head = round_trip(&mut connection, &bytes)?.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "the server closed the connection",
-                    )
-                })?;
+                let head = round_trip(&mut connection, &bytes)?.ok_or_else(closed)?;
                 (connection, head)
             }
         };
@@ -277,20 +261,12 @@ impl Client {
     }
 
     pub fn send(&self, target: &Target, request: &Request) -> io::Result<Response> {
-        let mut exchange = self.start(target, request)?;
-        let body = exchange.read_to_end()?;
-        if let Some(trailers) = exchange.trailers()? {
-            exchange.head += &convert::header_lines(&trailers);
-        }
-        Ok(Response {
-            head: std::mem::take(&mut exchange.head),
-            body,
-        })
+        self.start(target, request)?.finish()
     }
 }
 
 /// Says what can be done if the server wants a client certificate.
-fn explain(target: &Target, error: io::Error) -> io::Error {
+pub fn explain(target: &Target, error: io::Error) -> io::Error {
     let text = error.to_string();
     // The second one is the same in QUIC, which has only numbers.
     let is_refused = ["certificate required", "0x174"]
@@ -318,7 +294,69 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The complete response from a stream.
+pub fn streamed(
+    request: &Request,
+    head: String,
+    body: http2::Body,
+    timeout: Duration,
+) -> io::Result<Response> {
+    Exchange::streamed(request, head, Box::new(body), timeout)?.finish()
+}
+
+/// The complete response from a connection that is not used again.
+pub fn finish_http1(
+    request: &Request,
+    head: String,
+    connection: BufReader<Stream>,
+    timeout: Duration,
+) -> io::Result<Response> {
+    let state = BodyState::new(Framing::of_response(request.method(), &head)?);
+    let exchange = Exchange {
+        head,
+        body: Body::Http1 {
+            state,
+            connection: Some(connection),
+            reuse: None,
+            idle_timeout: timeout,
+        },
+        ahead: Default::default(),
+        read_timeout: timeout,
+    };
+    exchange.finish()
+}
+
 impl Exchange {
+    fn finish(mut self) -> io::Result<Response> {
+        let body = self.read_to_end()?;
+        if let Some(trailers) = self.trailers()? {
+            self.head += &convert::header_lines(&trailers);
+        }
+        Ok(Response {
+            head: std::mem::take(&mut self.head),
+            body,
+        })
+    }
+
+    fn streamed(
+        request: &Request,
+        head: String,
+        body: Box<dyn StreamBody>,
+        read_timeout: Duration,
+    ) -> io::Result<Self> {
+        let framing = match Framing::of_response(request.method(), &head)? {
+            _ if body.is_empty() => Framing::Length(0),
+            // The length is unknown, but the end is not.
+            Framing::UntilClose => Framing::Chunked,
+            framing => framing,
+        };
+        Ok(Self {
+            head,
+            body: Body::Stream { framing, body },
+            ahead: Default::default(),
+            read_timeout,
+        })
+    }
     /// `Chunked` means that the length is not known in advance.
     pub fn framing(&self) -> Framing {
         match &self.body {
@@ -457,6 +495,20 @@ impl Drop for Exchange {
 fn round_trip(connection: &mut BufReader<Stream>, request: &[u8]) -> io::Result<Option<String>> {
     connection.get_mut().write_all(request)?;
     connection.get_mut().flush()?;
+    next_head(connection)
+}
+
+/// The head of the response, for which the server may take its time.
+pub fn receive_head(connection: &mut BufReader<Stream>) -> io::Result<String> {
+    next_head(connection)?.ok_or_else(closed)
+}
+
+fn closed() -> io::Error {
+    let text = "the server closed the connection";
+    io::Error::new(io::ErrorKind::UnexpectedEof, text)
+}
+
+fn next_head(connection: &mut BufReader<Stream>) -> io::Result<Option<String>> {
     loop {
         let head = read_head(connection)?;
         // Interim responses such as 100 Continue come before the real one.

@@ -249,6 +249,23 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         }
         sample::sends(&mut camera.app.repeater_tabs[0]);
         camera.shoot("08-repeater", None);
+        for (tab, copies) in camera.app.repeater_tabs.iter_mut().zip(["5", "1"]) {
+            (tab.in_group, tab.copies) = (true, copies.into());
+            tab.target_host = "api.acme.test".into();
+        }
+        let tab = &mut camera.app.repeater_tabs[0];
+        let is_shown = |send: &&mut RepeaterSend| Some(send.number) == tab.shown;
+        let shown = tab.sends.iter_mut().find(is_shown).unwrap();
+        shown.answer.as_mut().unwrap().spread = Some(crate::net::together::Spread {
+            count: 6,
+            packets: 1,
+            took: Default::default(),
+        });
+        camera.shoot("08-repeater-group", None);
+        for tab in &mut camera.app.repeater_tabs {
+            tab.in_group = false;
+        }
+        camera.app.repeater_tabs[1].target_host.clear();
         camera.app.active_repeater_tab = 1;
         crate::ui::toast::toast(&camera.ctx, "Request copied");
         camera.shoot("08-repeater-empty", None);

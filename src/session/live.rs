@@ -486,6 +486,13 @@ impl Live {
         }
     }
 
+    /// The request with everything that it gets from this session, for those
+    /// who send it themselves. Logs in before if that is needed.
+    pub fn fill(&self, origin: Origin, target: &Target, request: &Request) -> io::Result<Request> {
+        let (result, filled, _) = self.send(origin, target, request, |_| Ok(()), |_, ()| false);
+        result.map(|()| filled)
+    }
+
     fn can_try_again(&self, session: &Session, attempt: u64, name: &str) -> bool {
         let state = lock(&self.state);
         let is_new = state.logged_in_at.is_some_and(|at| at.elapsed() < TRUSTED);

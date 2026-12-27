@@ -596,6 +596,7 @@ pub fn sends(tab: &mut RepeaterTab) {
             duration_ms,
             is_error: false,
             session: None,
+            spread: None,
         }
     };
     let bad = r#"{"error":"amount must be positive"}"#;

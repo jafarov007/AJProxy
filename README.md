@@ -99,6 +99,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Keeps every send with what you changed, and marks the differences to an earlier request and response
 - In HTTP/1.1, sends exactly what you typed, including unusual, duplicate or wrong headers
 - HTTP/1.1, HTTP/2 or HTTP/3, as the request line says
+- Sends the requests of several tabs at once to test for race conditions, and says how close together they left. With HTTP/2 their ends share one packet
 - Copies a request as a `curl` command
 
 ### Intruder

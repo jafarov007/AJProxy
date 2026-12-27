@@ -1,4 +1,5 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::intercept::draft_edit;
@@ -8,8 +9,9 @@ use crate::changes::Change;
 use crate::codec::json;
 use crate::models::*;
 use crate::net::message::message_text;
+use crate::net::together::Spread;
 use crate::net::Draft;
-use crate::repeater::{as_curl, InFlight};
+use crate::repeater::{as_curl, InFlight, Outgoing};
 use crate::session::{self, Origin};
 use crate::targets;
 
@@ -22,6 +24,7 @@ pub fn render(
     rect: Rect,
     tabs: &mut Vec<RepeaterTab>,
     active: &mut usize,
+    out_of_scope: &BTreeSet<String>,
 ) -> Option<(Tool, OutgoingRequest)> {
     if tabs.is_empty() {
         tabs.push(RepeaterTab::blank(1));
@@ -34,7 +37,8 @@ pub fn render(
     let mut to = None;
     pane(ui, top, "target", |ui| {
         let (strip, bar) = top.split_top_bottom_at_y(top.top() + 42.0);
-        if let Some(i) = tab_strip(ui, strip, tabs, active) {
+        let end = group_bar(ui, strip, tabs, *active, out_of_scope);
+        if let Some(i) = tab_strip(ui, strip.with_max_x(end), tabs, active) {
             to = Some((Tool::Session, outgoing(&tabs[i])));
         }
         hline(ui, bar.x_range(), bar.top());
@@ -67,37 +71,42 @@ fn outgoing(tab: &RepeaterTab) -> OutgoingRequest {
 }
 
 fn receive(tab: &mut RepeaterTab) {
-    let Some(reply) = tab.in_flight.as_ref().and_then(|f| f.poll()) else {
+    let Some(flight) = &mut tab.in_flight else {
         return;
     };
-    tab.in_flight = None;
-    let duration_ms = reply.duration.as_millis() as u64;
-    let session = reply.session;
-    let answer = match reply.result {
-        Ok(response) => {
-            let text = message_text(&response.head, &response.body);
-            RepeaterAnswer {
-                indented: json::indent_message(&text),
-                text,
-                status: response.status(),
-                size: response.body.len(),
-                duration_ms,
-                is_error: false,
-                session,
+    while let Some(reply) = flight.poll() {
+        let duration_ms = reply.duration.as_millis() as u64;
+        let answer = match reply.result {
+            Ok(response) => {
+                let text = message_text(&response.head, &response.body);
+                RepeaterAnswer {
+                    indented: json::indent_message(&text),
+                    text,
+                    status: response.status(),
+                    size: response.body.len(),
+                    duration_ms,
+                    is_error: false,
+                    session: None,
+                    spread: None,
+                }
             }
+            Err(error) => RepeaterAnswer::failed(error, duration_ms),
+        };
+        if let Some(send) = tab.sends.iter_mut().find(|s| s.number == reply.number) {
+            send.answer = Some(RepeaterAnswer {
+                session: reply.session,
+                spread: reply.spread,
+                ..answer
+            });
         }
-        Err(error) => RepeaterAnswer {
-            session,
-            ..RepeaterAnswer::failed(error, duration_ms)
-        },
-    };
-    if let Some(send) = tab.sends.last_mut() {
-        send.answer = Some(answer);
+    }
+    if flight.is_over() {
+        tab.in_flight = None;
     }
 }
 
-fn send(ui: &Ui, tab: &mut RepeaterTab) {
-    let ctx = ui.ctx().clone();
+/// Notes a send in the list of the tab.
+fn prepare(tab: &mut RepeaterTab) -> Outgoing {
     let target = tab.target();
     let mut draft = tab.draft.clone();
     let mut request = draft.to_request();
@@ -110,18 +119,11 @@ fn send(ui: &Ui, tab: &mut RepeaterTab) {
         }
     }
     targets::note_test(&target, request.target());
-    let flight = InFlight::send(
-        target,
-        &draft,
-        tab.fix_content_length,
-        !tab.without_session,
-        move || ctx.request_repaint(),
-    );
     let number = tab.sends.last().map_or(1, |s| s.number + 1);
     tab.sends.push(RepeaterSend {
         number,
         draft,
-        target: tab.target().url(),
+        target: target.url(),
         answer: None,
     });
     if tab.sends.len() > MAX_SENDS {
@@ -129,7 +131,122 @@ fn send(ui: &Ui, tab: &mut RepeaterTab) {
     }
     tab.shown = Some(number);
     tab.unsent = None;
-    tab.in_flight = Some(flight);
+    Outgoing {
+        number,
+        target,
+        request,
+        with_session: !tab.without_session,
+    }
+}
+
+fn send(ui: &Ui, tab: &mut RepeaterTab) {
+    let ctx = ui.ctx().clone();
+    let outgoing = prepare(tab);
+    tab.in_flight = Some(InFlight::send(outgoing, move || ctx.request_repaint()));
+}
+
+fn send_group(ui: &Ui, tabs: &mut [RepeaterTab]) {
+    let mut group: Vec<_> = tabs.iter_mut().filter(|tab| tab.in_group).collect();
+    let outgoing = group.iter_mut().map(|tab| {
+        let copies = tab.copies().unwrap_or(1);
+        (0..copies).map(|_| prepare(tab)).collect()
+    });
+    let outgoing = outgoing.collect();
+    let ctx = ui.ctx().clone();
+    let flights = InFlight::send_together(outgoing, move || ctx.request_repaint());
+    for (tab, flight) in group.into_iter().zip(flights) {
+        tab.in_flight = Some(flight);
+    }
+}
+
+/// How close together the requests were, in words.
+fn describe_spread(spread: &Spread) -> String {
+    let took = spread.took.as_micros();
+    match (spread.packets, took) {
+        (1, _) => format!("{} ends in one packet", spread.count),
+        (_, 0..=999) => format!("{} ends within {took} µs", spread.count),
+        _ => format!(
+            "{} ends within {:.1} ms",
+            spread.count,
+            took as f64 / 1000.0
+        ),
+    }
+}
+
+/// Which tabs are sent at once, and the button for it. Returns where the
+/// room for the tabs ends.
+fn group_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    tabs: &mut [RepeaterTab],
+    active: usize,
+    out_of_scope: &BTreeSet<String>,
+) -> f32 {
+    let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
+    let mut end = right.right();
+    flow_right(ui, right, 7.0, |ui| {
+        let group = || tabs.iter().filter(|tab| tab.in_group);
+        let count: usize = group().map(|tab| tab.copies().unwrap_or(0)).sum();
+        let is_busy = group().any(|tab| tab.in_flight.is_some());
+        let outside = group().map(|tab| tab.target().url());
+        let outside = outside.into_iter().find(|url| out_of_scope.contains(url));
+        let is_incomplete = |tab: &RepeaterTab| tab.target_host.trim().is_empty();
+        let problem = match () {
+            () if is_busy => Some("Answers are still coming".to_string()),
+            () if outside.is_some() => outside.map(|url| format!("{url} is out of scope")),
+            () if group().any(is_incomplete) => Some("Enter a host in every tab first".into()),
+            () if group().any(|tab| tab.copies().is_none()) => {
+                Some("Each one can be sent 1 to 100 times".into())
+            }
+            () => None,
+        };
+        let spread = tabs[active]
+            .shown
+            .and_then(|number| tabs[active].find(number));
+        let spread = spread.and_then(|send| send.answer.as_ref()?.spread);
+        let has_group = count > 1 || group().count() > 1;
+        if has_group {
+            let button = btn(format!("Send {count} at once"))
+                .icon(icon::LIGHTNING)
+                .small();
+            let response = ui.add(button.enabled(problem.is_none()));
+            let hint = "Holds back the end of each request until the server has all the rest, and then sends all ends at the same moment";
+            if response
+                .on_hover_text(problem.as_deref().unwrap_or(hint))
+                .clicked()
+            {
+                send_group(ui, tabs);
+            }
+        }
+        let button = btn("At once").small().ghost().caret();
+        menu(ui, "group", button, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            muted(ui, "Send these at the same moment, for race conditions");
+            for tab in tabs.iter_mut() {
+                ui.horizontal(|ui| {
+                    ui.set_height(30.0);
+                    let name: String = tab.name.chars().take(26).collect();
+                    check(ui, &mut tab.in_group, &name);
+                    if tab.in_group {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            muted(ui, "times");
+                            let is_wrong = tab.copies().is_none();
+                            field(46.0).mono().wrong(is_wrong).show(ui, &mut tab.copies);
+                        });
+                    }
+                });
+            }
+        });
+        if let Some(spread) = &spread {
+            let hint = match spread.packets {
+                1 => "The server got the ends of all requests with one packet, whatever happened on the way",
+                _ => "With HTTP/2, the ends of all requests to a server fit into one packet",
+            };
+            muted(ui, describe_spread(spread)).on_hover_text(hint);
+        }
+        end = ui.min_rect().left();
+    });
+    end
 }
 
 /// Returns the tab that becomes a part of a login.
@@ -145,32 +262,52 @@ fn tab_strip(
     let mut swap = None;
     let mut close = None;
     let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(10.0, 0.0));
-    let result = super::kit::tabs(ui, space, "repeater_tabs", &names, *active, |ui, i| {
-        rename(ui, &mut tabs[i].name);
-        if item_icon(ui, icon::COPY, "Copy request", "") {
-            copy(ui, tabs[i].draft.text.clone(), "Request");
-        }
-        if item_icon(ui, icon::TERMINAL_WINDOW, "Copy as cURL", "") {
-            copy(
-                ui,
-                as_curl(&tabs[i].target(), &tabs[i].draft),
-                "cURL command",
-            );
-        }
-        if item_icon(ui, icon::KEY, "Use to log in", "") {
-            to_session = Some(i);
-        }
-        if i > 0 && item_icon(ui, icon::ARROW_LEFT, "Move left", "") {
-            swap = Some((i, i - 1));
-        }
-        if i + 1 < count && item_icon(ui, icon::ARROW_RIGHT, "Move right", "") {
-            swap = Some((i, i + 1));
-        }
-        if item_icon(ui, icon::X, "Close", "") {
-            close = Some(i);
-        }
-    });
+    let marked: Vec<bool> = tabs.iter().map(|tab| tab.in_group).collect();
+    let mut join = None;
+    let result = marked_tabs(
+        ui,
+        space,
+        "repeater_tabs",
+        &names,
+        *active,
+        &marked,
+        |ui, i| {
+            rename(ui, &mut tabs[i].name);
+            let text = match marked[i] {
+                true => "Do not send at once",
+                false => "Send at once with others",
+            };
+            if item_icon(ui, icon::LIGHTNING, text, "") {
+                join = Some(i);
+            }
+            if item_icon(ui, icon::COPY, "Copy request", "") {
+                copy(ui, tabs[i].draft.text.clone(), "Request");
+            }
+            if item_icon(ui, icon::TERMINAL_WINDOW, "Copy as cURL", "") {
+                copy(
+                    ui,
+                    as_curl(&tabs[i].target(), &tabs[i].draft),
+                    "cURL command",
+                );
+            }
+            if item_icon(ui, icon::KEY, "Use to log in", "") {
+                to_session = Some(i);
+            }
+            if i > 0 && item_icon(ui, icon::ARROW_LEFT, "Move left", "") {
+                swap = Some((i, i - 1));
+            }
+            if i + 1 < count && item_icon(ui, icon::ARROW_RIGHT, "Move right", "") {
+                swap = Some((i, i + 1));
+            }
+            if item_icon(ui, icon::X, "Close", "") {
+                close = Some(i);
+            }
+        },
+    );
 
+    if let Some(i) = join {
+        tabs[i].in_group = !tabs[i].in_group;
+    }
     if let Some(i) = result.select {
         *active = i;
     }
@@ -250,7 +387,7 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         if tab.in_flight.is_some() {
             if ui.add(btn("Cancel").icon(icon::X).danger()).clicked() {
                 tab.in_flight = None;
-                if let Some(send) = tab.sends.last_mut() {
+                for send in tab.sends.iter_mut().filter(|send| send.answer.is_none()) {
                     send.answer = Some(RepeaterAnswer::failed("cancelled".into(), 0));
                 }
             }
@@ -431,6 +568,9 @@ fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
             let session = send.answer.as_ref().and_then(|a| a.session.as_ref());
             if session.is_some_and(|(_, note)| note.was_repeated) {
                 line.note = format!("logged in again, {}", line.note);
+            }
+            if let Some(spread) = send.answer.as_ref().and_then(|a| a.spread) {
+                line.note = format!("one of {} at once", spread.count);
             }
             let mut x = left;
             if !line.old.is_empty() {

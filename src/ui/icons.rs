@@ -38,6 +38,7 @@ pub mod icon {
     pub const HOURGLASS: &str = "\u{e2b2}";
     pub const INFO: &str = "\u{e2ce}";
     pub const KEY: &str = "\u{e2d6}";
+    pub const LIGHTNING: &str = "\u{e2de}";
     pub const LIST_BULLETS: &str = "\u{e2f2}";
     pub const MAGNIFYING_GLASS: &str = "\u{e30c}";
     pub const MOON: &str = "\u{e330}";

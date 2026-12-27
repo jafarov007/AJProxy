@@ -488,7 +488,9 @@ impl AJProxyApp {
             Tab::TargetMap => self.target_map(ui, rect),
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
-                let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
+                let active = &mut self.active_repeater_tab;
+                let scope = &self.settings.out_of_scope;
+                let request = repeater::render(ui, rect, tabs, active, scope);
                 if let Some((tool, request)) = request {
                     self.open_in(tool, request);
                 }
