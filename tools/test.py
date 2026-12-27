@@ -63,6 +63,13 @@ def clicks():
     return True, "480,000 random clicks and keys"
 
 
+def other_systems():
+    ok, text = run("tools/other_systems.py")
+    if "NOT TESTED" in text:
+        return None, text.strip()
+    return ok, "the types fit on Windows and macOS" if ok else text.strip()
+
+
 def release():
     ok, text = run("cargo", "build", "--release", "--locked")
     return ok, "built" if ok else text[-3000:]
@@ -101,11 +108,13 @@ def main():
         # The release has a folder of its own, so it can be built meanwhile.
         building = None if quick else pool.submit(release)
         holes = pool.submit(known_holes)
+        others = pool.submit(other_systems)
         show("Linter", linter())
         show("Pages, tools and proxy", tests())
         if "--long" in sys.argv:
             show("Random clicks", clicks())
         show("Known security holes", holes.result())
+        show("Other systems", others.result())
         if building:
             built = building.result()
             show("Release", built)

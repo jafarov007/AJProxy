@@ -108,7 +108,7 @@ pub fn check_again() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub fn is_checking() -> bool {
     KNOWN.lock().unwrap().is_checking
 }

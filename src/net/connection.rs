@@ -223,11 +223,10 @@ fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStrea
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn signals_do_not_end_a_connection() {
         use std::os::unix::thread::JoinHandleExt;

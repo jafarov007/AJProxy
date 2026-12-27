@@ -13,8 +13,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 home = "0.5"
 rfd = "0.18"
-wry = "0.38"
-tao = "0.26"
+wry = "0.58"
+tao = "0.38"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 h2 = "0.4"
 http = "1"
@@ -39,8 +39,8 @@ rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-webkit2gtk = "2.0"
+gtk = "0.19"
+webkit2gtk = "3"
 
 [dev-dependencies]
 raster = { path = "tools/raster" }

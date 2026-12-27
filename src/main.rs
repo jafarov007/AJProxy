@@ -14,6 +14,8 @@ mod repeater;
 mod storage;
 mod targets;
 #[cfg(test)]
+// Some scenarios need the programs of Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod testing;
 mod theme;
 mod ui;
