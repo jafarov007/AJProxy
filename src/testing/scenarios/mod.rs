@@ -17,11 +17,13 @@ mod load;
 mod looks;
 mod problems;
 mod programs;
+mod projects;
 mod repeater;
 mod settings;
 mod start;
 mod targets;
 mod tools;
+mod upstream;
 mod websockets;
 
 use std::path::{Path, PathBuf};

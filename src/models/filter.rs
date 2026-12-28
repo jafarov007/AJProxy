@@ -27,6 +27,10 @@ pub struct FilterCriteria {
     pub time: Option<(i64, i64)>,
     pub out_of_scope: std::collections::BTreeSet<String>,
     pub only: Option<(String, std::sync::Arc<std::collections::HashSet<u32>>)>,
+    /// The ones with the chosen marks, if any are chosen.
+    pub marked: Option<std::collections::BTreeSet<u32>>,
+    /// The ones whose note contains the search text.
+    pub noted: std::collections::BTreeSet<u32>,
 }
 
 #[derive(Default)]
@@ -48,6 +52,8 @@ pub struct FilterState {
     pub time: Option<(i64, i64)>,
     /// Exactly these requests, with a name for them.
     pub only: Option<(String, std::sync::Arc<std::collections::HashSet<u32>>)>,
+    pub mark_filters: Vec<super::MarkColor>,
+    pub only_with_note: bool,
     pub sort: SortColumn,
     pub sort_ascending: bool,
     pub shown: crate::capture::Filtered<super::HttpEntry, FilterCriteria, (SortColumn, bool)>,
@@ -60,4 +66,5 @@ pub struct TrafficAction {
     /// The entry whose response goes to the comparer.
     pub compare: Option<u32>,
     pub open_settings: bool,
+    pub open_file: bool,
 }

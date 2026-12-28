@@ -223,7 +223,8 @@ fn pass_through(mut client: TcpStream, target: &Target, announce: bool) {
     let server =
         match crate::net::connection::connect(&plain, Duration::from_secs(600), Offer::Http1) {
             Ok(server) => server,
-            Err(_) => {
+            Err(error) => {
+                problems::note(&format!("No connection to {}: {error}", target.host));
                 if announce {
                     let _ =
                         client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");

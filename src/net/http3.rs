@@ -9,12 +9,13 @@ use bytes::{Buf, Bytes};
 use h3::client::{RequestStream, SendRequest};
 use h3_quinn::{OpenStreams, RecvStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use super::connection::addresses;
 use super::convert;
 use super::http2::{runtime, wait_for, Failure, StreamBody};
+use super::identity;
 use super::message::Request;
 use crate::models::Target;
 
@@ -41,7 +42,7 @@ impl Connection {
         }
         let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
         for address in addresses(target)? {
-            match wait_for(CONNECT_TIMEOUT, connect(address, target.host_name())) {
+            match wait_for(CONNECT_TIMEOUT, connect(address, target)) {
                 Ok(Ok(connection)) => return Ok(connection),
                 Ok(Err(error)) => last_error = error,
                 Err(_) => {
@@ -96,14 +97,14 @@ impl Connection {
     }
 }
 
-async fn connect(address: SocketAddr, name: &str) -> io::Result<Connection> {
+async fn connect(address: SocketAddr, target: &Target) -> io::Result<Connection> {
     let own = match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
     let endpoint = quinn::Endpoint::client(own)?;
     let quic = endpoint
-        .connect_with(tls_config()?, address, name)
+        .connect_with(tls_config(target)?, address, target.host_name())
         .map_err(to_io)?
         .await
         .map_err(to_io)?;
@@ -114,14 +115,26 @@ async fn connect(address: SocketAddr, name: &str) -> io::Result<Connection> {
     Ok(Connection { quic, sender })
 }
 
-fn tls_config() -> io::Result<quinn::ClientConfig> {
+fn tls_config(target: &Target) -> io::Result<quinn::ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(to_io)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAll(provider)))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(AcceptAll(provider)));
+    let mut config = match identity::of(target)? {
+        None => config.with_no_client_auth(),
+        Some(identity) => {
+            let certs = std::iter::once(&identity.cert).chain(&identity.chain);
+            let certs: Result<Vec<_>, _> = certs
+                .map(|cert| cert.to_der().map(CertificateDer::from))
+                .collect();
+            let key = PrivatePkcs8KeyDer::from(identity.key.private_key_to_pkcs8()?);
+            config
+                .with_client_auth_cert(certs?, key.into())
+                .map_err(to_io)?
+        }
+    };
     config.alpn_protocols = vec![b"h3".to_vec()];
     let config = quinn::crypto::rustls::QuicClientConfig::try_from(config).map_err(to_io)?;
     let mut config = quinn::ClientConfig::new(Arc::new(config));
@@ -209,6 +222,11 @@ pub mod tests {
 
     /// Echoes the body after its request head, and sends trailers.
     pub fn origin() -> Target {
+        origin_for(None)
+    }
+
+    /// With an authority, only its clients get in.
+    fn origin_for(authority: Option<&crate::proxy::cert::Authority>) -> Target {
         use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::X509};
         let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
         let mut cert = X509::builder().unwrap();
@@ -220,15 +238,26 @@ pub mod tests {
         cert.set_pubkey(&key).unwrap();
         cert.sign(&key, MessageDigest::sha256()).unwrap();
         let cert = CertificateDer::from(cert.build().to_der().unwrap());
-        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.private_key_to_pkcs8().unwrap());
+        let key = PrivatePkcs8KeyDer::from(key.private_key_to_pkcs8().unwrap());
 
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        let config = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key.into())
             .unwrap();
+        let config = match authority {
+            None => config.with_no_client_auth(),
+            Some(authority) => {
+                let mut roots = rustls::RootCertStore::empty();
+                let root = authority.cert.to_der().unwrap();
+                roots.add(CertificateDer::from(root)).unwrap();
+                let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    provider,
+                );
+                config.with_client_cert_verifier(verifier.build().unwrap())
+            }
+        };
+        let mut config = config.with_single_cert(vec![cert], key.into()).unwrap();
         config.alpn_protocols = vec![b"h3".to_vec()];
         let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
         let config = quinn::ServerConfig::with_crypto(Arc::new(config));
@@ -237,25 +266,33 @@ pub mod tests {
         let port = endpoint.local_addr().unwrap().port().to_string();
         runtime().spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
-                let quic = h3_quinn::Connection::new(incoming.await.unwrap());
-                let mut connection = h3::server::Connection::<_, Bytes>::new(quic).await.unwrap();
-                while let Ok(Some(request)) = connection.accept().await {
-                    tokio::spawn(async move {
-                        let (request, mut stream) = request.resolve_request().await.unwrap();
-                        let (parts, ()) = request.into_parts();
-                        let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
-                        while let Some(mut part) = stream.recv_data().await.unwrap() {
-                            data.extend_from_slice(&part.copy_to_bytes(part.remaining()));
-                        }
-                        let head = convert::to_response("HTTP/3 207\r\nx-a: 1").unwrap();
-                        stream.send_response(head).await.unwrap();
-                        stream.send_data(data.into()).await.unwrap();
-                        let mut trailers = http::HeaderMap::new();
-                        trailers.insert("x-end", "1".parse().unwrap());
-                        stream.send_trailers(trailers).await.unwrap();
-                        stream.finish().await.unwrap();
-                    });
-                }
+                // Without the certificate that it wants, there is no connection.
+                let Ok(quic) = incoming.await else {
+                    continue;
+                };
+                let quic = h3_quinn::Connection::new(quic);
+                // Other connections may come while this one is open.
+                tokio::spawn(async move {
+                    let mut connection =
+                        h3::server::Connection::<_, Bytes>::new(quic).await.unwrap();
+                    while let Ok(Some(request)) = connection.accept().await {
+                        tokio::spawn(async move {
+                            let (request, mut stream) = request.resolve_request().await.unwrap();
+                            let (parts, ()) = request.into_parts();
+                            let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
+                            while let Some(mut part) = stream.recv_data().await.unwrap() {
+                                data.extend_from_slice(&part.copy_to_bytes(part.remaining()));
+                            }
+                            let head = convert::to_response("HTTP/3 207\r\nx-a: 1").unwrap();
+                            stream.send_response(head).await.unwrap();
+                            stream.send_data(data.into()).await.unwrap();
+                            let mut trailers = http::HeaderMap::new();
+                            trailers.insert("x-end", "1".parse().unwrap());
+                            stream.send_trailers(trailers).await.unwrap();
+                            stream.finish().await.unwrap();
+                        });
+                    }
+                });
             }
         });
         Target {
@@ -288,6 +325,39 @@ pub mod tests {
         threads
             .into_iter()
             .for_each(|thread| thread.join().unwrap());
+    }
+
+    #[test]
+    fn servers_can_ask_for_a_certificate() {
+        use crate::models::ClientCertificate;
+        use crate::proxy::cert::Authority;
+        let authority = Authority::create().unwrap();
+        let (cert, key) = authority.client_certificate("Ann").unwrap();
+        let pem = [
+            cert.to_pem().unwrap(),
+            key.private_key_to_pem_pkcs8().unwrap(),
+        ];
+        let name = format!("ajproxy-http3-{}.pem", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, pem.concat()).unwrap();
+
+        let target = origin_for(Some(&authority));
+        let request = Request {
+            head: "GET / HTTP/3\r\nHost: a.test".into(),
+            body: vec![],
+        };
+        let client = Client::new(TIMEOUT);
+        let error = client.send(&target, &request).err().unwrap().to_string();
+        assert!(error.contains("client certificate"), "{error}");
+        identity::choose(&[ClientCertificate {
+            // Other tests run at the same time, and must not notice it.
+            host: target.host_and_port(),
+            files: vec![file.display().to_string()],
+            ..Default::default()
+        }]);
+        let response = client.send(&target, &request).unwrap();
+        assert!(response.head.starts_with("HTTP/3 207"));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

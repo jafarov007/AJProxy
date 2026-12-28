@@ -5,9 +5,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::{history, hosts};
+use super::history;
 use crate::models::WsDirection;
-use crate::net::Draft;
+use crate::net::{hosts, Draft};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use crate::wake::wake_ui;
 

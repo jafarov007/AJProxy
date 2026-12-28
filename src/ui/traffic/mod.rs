@@ -32,16 +32,18 @@ pub struct View<'a> {
     pub older_removed: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     ui: &mut Ui,
     rect: Rect,
     data: &View,
+    marks: &mut Marks,
     selected: &mut Option<u32>,
     filter: &mut FilterState,
     view: &mut DetailView,
 ) -> TrafficAction {
     let mut action = TrafficAction::default();
-    let shown = filter.update_shown(data.entries, data.version);
+    let shown = filter.update_shown(data.entries, data.version, marks);
     let moved = keyboard(ui, &shown, selected, &mut action);
     let current = selected.and_then(|id| data.entries.iter().find(|e| e.id == id));
     let (list, detail) = match current {
@@ -54,7 +56,7 @@ pub fn render(
     pane(ui, list, "history", |ui| {
         let mut top = list.top();
         let bar = Rect::from_min_size(list.min, vec2(list.width(), 46.0));
-        toolbar(ui, bar, data, filter, &mut action);
+        toolbar(ui, bar, data, marks, filter, &mut action);
         top += 46.0;
         if filter.active_count() > 0 {
             let bar = Rect::from_min_size(pos2(list.left(), top), vec2(list.width(), 32.0));
@@ -74,7 +76,16 @@ pub fn render(
         time_strip(ui, strip, data, filter);
         top += 54.0;
         let rest = Rect::from_min_max(pos2(list.left(), top), list.max);
-        table(ui, rest, &shown, selected, moved, filter, &mut action);
+        table(
+            ui,
+            rest,
+            &shown,
+            marks,
+            selected,
+            moved,
+            filter,
+            &mut action,
+        );
     });
     if let (Some(entry), Some(rect)) = (current, detail) {
         details(ui, rect, entry, selected, view, &mut action);

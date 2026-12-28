@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::io::{self, Read, Write};
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ use crate::models::Target;
 pub const STREAM_WINDOW: u32 = 2 * 1024 * 1024;
 pub const CONNECTION_WINDOW: u32 = 16 * 1024 * 1024;
 pub const MAX_HEADERS: u32 = 256 * 1024;
+/// How often to look whether the client is still there.
+pub const GLANCE: Duration = Duration::from_secs(1);
 
 pub fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -211,6 +213,129 @@ impl Connection {
     }
 }
 
+impl Connection {
+    /// Sends a request whose client is not done with it, and waits for the
+    /// head of the response as long as the client does. Takes the upload
+    /// once nothing can be tried again.
+    pub fn send_open(
+        &self,
+        target: &Target,
+        request: &Request,
+        upload: &mut Option<Upload>,
+        timeout: Duration,
+        has_left: &mut dyn FnMut() -> bool,
+    ) -> Result<(String, Body), Failure> {
+        let message = convert::to_request(target, request).map_err(Failure::Final)?;
+        let sender = self.0.clone();
+        let mut sender = wait(timeout, sender.ready()).map_err(Failure::Unused)?;
+        let (mut response, server) = sender
+            .send_request(message, false)
+            .map_err(|error| Failure::Final(to_io(error)))?;
+        if let Some(upload) = upload.take() {
+            let first = Bytes::copy_from_slice(&request.body);
+            runtime().spawn(upload.pass_on(first, server));
+        }
+        let response = loop {
+            match wait_for(GLANCE, &mut response) {
+                Ok(response) => break response.map_err(|e| Failure::Final(to_io(e)))?,
+                Err(_) if has_left() => return Err(Failure::Final(client_left())),
+                Err(_) => {}
+            }
+        };
+        let (parts, body) = response.into_parts();
+        Ok((convert::response_head("HTTP/2", &parts), Body::new(body)))
+    }
+}
+
+pub fn client_left() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "the client ended it")
+}
+
+/// The rest of a request that its client is still sending, as in gRPC calls
+/// where both sides talk at the same time.
+pub struct Upload {
+    client: RecvStream,
+    copy: UploadCopy,
+}
+
+/// What has passed of an upload.
+#[derive(Clone, Default)]
+pub struct UploadCopy(Arc<(Mutex<Passed>, Condvar)>);
+
+#[derive(Default)]
+struct Passed {
+    data: Vec<u8>,
+    limit: usize,
+    is_over: bool,
+}
+
+impl UploadCopy {
+    fn passed(&self) -> MutexGuard<'_, Passed> {
+        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The start of the data. Waits a moment for the end, as the last bytes
+    /// may still be on their way when the response is complete.
+    pub fn take(&self) -> Vec<u8> {
+        let (_, over) = &*self.0;
+        let mut passed = over
+            .wait_timeout_while(self.passed(), GLANCE, |passed| !passed.is_over)
+            .map_or_else(|error| error.into_inner().0, |(passed, _)| passed);
+        // Nobody looks at what still comes.
+        passed.limit = 0;
+        std::mem::take(&mut passed.data)
+    }
+}
+
+impl Upload {
+    /// Keeps up to `limit` bytes for display.
+    pub fn new(client: RecvStream, limit: usize) -> Self {
+        let copy = UploadCopy::default();
+        copy.passed().limit = limit;
+        Self { client, copy }
+    }
+
+    pub fn copy(&self) -> UploadCopy {
+        self.copy.clone()
+    }
+
+    /// Sends what comes from the client, after the `first` bytes, and as
+    /// fast as the server reads.
+    async fn pass_on(mut self, first: Bytes, mut server: SendStream<Bytes>) {
+        if self.pass_all(first, &mut server).await.is_err() {
+            // The client has left, or the server wants no more.
+            server.send_reset(h2::Reason::CANCEL);
+        }
+        self.copy.passed().is_over = true;
+        self.copy.0 .1.notify_all();
+    }
+
+    async fn pass_all(
+        &mut self,
+        first: Bytes,
+        server: &mut SendStream<Bytes>,
+    ) -> Result<(), h2::Error> {
+        send_all(server, first).await?;
+        while let Some(data) = self.client.data().await {
+            let data = data?;
+            {
+                let mut passed = self.copy.passed();
+                let keep = data
+                    .len()
+                    .min(passed.limit.saturating_sub(passed.data.len()));
+                passed.data.extend_from_slice(&data[..keep]);
+            }
+            let length = data.len();
+            send_all(server, data).await?;
+            self.client.flow_control().release_capacity(length)?;
+        }
+        match self.client.trailers().await? {
+            Some(trailers) => server.send_trailers(trailers),
+            None => server.send_data(Bytes::new(), true),
+        }
+    }
+}
+
 fn is_unused(error: &h2::Error) -> bool {
     error.reason() == Some(h2::Reason::REFUSED_STREAM)
         || error.is_go_away() && error.is_remote() && error.reason() == Some(h2::Reason::NO_ERROR)
@@ -228,6 +353,13 @@ impl Body {
             stream,
             current: Bytes::new(),
         }
+    }
+}
+
+impl Body {
+    /// What has arrived but was not read, and the rest.
+    pub fn into_rest(self) -> (Bytes, RecvStream) {
+        (self.current, self.stream)
     }
 }
 
@@ -259,18 +391,19 @@ impl StreamBody for Body {
 
 /// Sends as fast as the peer reads.
 pub fn send(stream: &mut SendStream<Bytes>, data: &[u8], timeout: Duration) -> io::Result<()> {
-    let mut data = Bytes::copy_from_slice(data);
-    wait(timeout, async {
-        while !data.is_empty() {
-            stream.reserve_capacity(data.len());
-            let available = match stream.capacity() {
-                0 => std::future::poll_fn(|cx| stream.poll_capacity(cx))
-                    .await
-                    .unwrap_or_else(|| Err(h2::Reason::CANCEL.into()))?,
-                available => available,
-            };
-            stream.send_data(data.split_to(available.min(data.len())), false)?;
-        }
-        Ok(())
-    })
+    wait(timeout, send_all(stream, Bytes::copy_from_slice(data)))
+}
+
+pub async fn send_all(stream: &mut SendStream<Bytes>, mut data: Bytes) -> Result<(), h2::Error> {
+    while !data.is_empty() {
+        stream.reserve_capacity(data.len());
+        let available = match stream.capacity() {
+            0 => std::future::poll_fn(|cx| stream.poll_capacity(cx))
+                .await
+                .unwrap_or_else(|| Err(h2::Reason::CANCEL.into()))?,
+            available => available,
+        };
+        stream.send_data(data.split_to(available.min(data.len())), false)?;
+    }
+    Ok(())
 }

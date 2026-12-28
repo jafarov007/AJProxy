@@ -7,6 +7,8 @@ use std::time::Duration;
 use openssl::ssl::{SslConnector, SslMethod, SslStream, SslVerifyMode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use super::identity;
+use super::upstream::{self, Route};
 use crate::models::Target;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,39 +171,66 @@ pub fn addresses(target: &Target) -> io::Result<impl Iterator<Item = SocketAddr>
     (target.host_name(), port).to_socket_addrs()
 }
 
-/// Opens a connection to the target. Certificates are not verified, because
-/// test systems often use self-signed ones.
+/// Opens a connection to the target, through the upstream proxy if there is
+/// one. Certificates are not verified, because test systems often use
+/// self-signed ones.
 pub fn connect(
     target: &Target,
     io_timeout: Duration,
     offer: Offer,
 ) -> io::Result<BufReader<Stream>> {
-    let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
-    let mut stream = None;
-    for address in addresses(target)? {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-            Ok(connected) => {
-                stream = Some(connected);
-                break;
-            }
-            Err(error) => last_error = error,
-        }
-    }
-    let stream = stream.ok_or(last_error)?;
+    connect_by(&upstream::route(target)?, target, io_timeout, offer)
+}
+
+pub fn connect_by(
+    route: &Route,
+    target: &Target,
+    io_timeout: Duration,
+    offer: Offer,
+) -> io::Result<BufReader<Stream>> {
+    let stream = match route {
+        Route::Direct => dial(addresses(target)?)?,
+        Route::Tunnel(proxy) | Route::Forward(proxy) => proxy
+            .addresses()
+            .and_then(dial)
+            .map_err(|error| proxy.explain(error))?,
+    };
     stream.set_nodelay(true)?;
+    if let Route::Tunnel(proxy) = route {
+        proxy.open_tunnel(&stream, target)?;
+    }
     stream.set_read_timeout(Some(io_timeout))?;
     stream.set_write_timeout(Some(io_timeout))?;
 
     let stream = if target.is_tls {
-        Stream::Tls(Box::new(start_tls(target.host_name(), stream, offer)?))
+        Stream::Tls(Box::new(start_tls(target, stream, offer)?))
     } else {
         Stream::Plain(stream)
     };
     Ok(BufReader::with_capacity(16 * 1024, stream))
 }
 
-fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStream<Wire>> {
+fn dial(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
+    let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(connected) => return Ok(connected),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn start_tls(target: &Target, stream: TcpStream, offer: Offer) -> io::Result<SslStream<Wire>> {
+    let host = target.host_name();
     let mut builder = SslConnector::builder(SslMethod::tls())?;
+    if let Some(identity) = identity::of(target)? {
+        builder.set_certificate(&identity.cert)?;
+        builder.set_private_key(&identity.key)?;
+        for cert in &identity.chain {
+            builder.add_extra_chain_cert(cert.clone())?;
+        }
+    }
     builder.set_verify(SslVerifyMode::NONE);
     match offer {
         // Old servers never see the extension this way.
@@ -210,13 +239,15 @@ fn start_tls(host: &str, stream: TcpStream, offer: Offer) -> io::Result<SslStrea
         Offer::Both => builder.set_alpn_protos(b"\x02h2\x08http/1.1")?,
     }
     let is_ip = host.parse::<std::net::IpAddr>().is_ok();
-    builder
-        .build()
-        .configure()?
-        .use_server_name_indication(!is_ip)
-        .verify_hostname(false)
-        .connect(host, Wire::new(stream))
-        .map_err(|error| io::Error::other(format!("TLS handshake failed: {error}")))
+    identity::watch(target, builder, |builder| {
+        builder
+            .build()
+            .configure()?
+            .use_server_name_indication(!is_ip)
+            .verify_hostname(false)
+            .connect(host, Wire::new(stream))
+            .map_err(|error| io::Error::other(format!("TLS handshake failed: {error}")))
+    })
 }
 
 #[cfg(all(test, unix))]

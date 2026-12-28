@@ -163,6 +163,31 @@ pub fn pal() -> &'static Palette {
     }
 }
 
+/// Colors of the marks, which can be told apart from each other and from the
+/// background.
+pub fn mark_color(color: crate::models::MarkColor) -> Color32 {
+    const LIGHT: [Color32; 6] = [
+        c(0xd92b36),
+        c(0xe8730c),
+        c(0xd9ab00),
+        c(0x1b9a50),
+        c(0x1f6fe0),
+        c(0x8a4bd6),
+    ];
+    const DARK: [Color32; 6] = [
+        c(0xff5560),
+        c(0xff9440),
+        c(0xf5d13f),
+        c(0x45cf86),
+        c(0x4aa2ff),
+        c(0xb985ff),
+    ];
+    match pal().is_light {
+        true => LIGHT[color as usize],
+        false => DARK[color as usize],
+    }
+}
+
 /// Position of a status code in `chart` and `status`. A connection that
 /// changed to another protocol counts as a success.
 pub fn status_class(code: u16) -> usize {

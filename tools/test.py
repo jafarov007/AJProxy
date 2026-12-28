@@ -3,7 +3,7 @@
 
     tools/test.py            everything
     tools/test.py --quick    without the finished program in its boxes
-    tools/test.py --long     also half a million random clicks
+    tools/test.py --long     also half a million random clicks, and all tests many times
 
 See docs/TESTING.md.
 """
@@ -54,6 +54,15 @@ def tests():
         table.append(f"  {part:<12} {good} of {len(results)}")
         table += [f"    {RED}failed: {what}{PLAIN}" for passed, what in results if not passed]
     return ok, "\n".join(table) + ("" if ok else "\n" + text[-6000:])
+
+
+def again():
+    """Finds what only goes wrong once in a while."""
+    for round in range(1, 21):
+        ok, text = tests()
+        if not ok:
+            return False, f"round {round}: {text}"
+    return True, "20 more rounds without a failure"
 
 
 def clicks():
@@ -117,6 +126,7 @@ def main():
         show("Pages, tools and proxy", tests())
         if "--long" in sys.argv:
             show("Random clicks", clicks())
+            show("Again and again", again())
         show("Known security holes", holes.result())
         show("Other systems", others.result())
         if building:

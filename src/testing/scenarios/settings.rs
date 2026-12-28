@@ -288,3 +288,106 @@ fn looks_can_be_chosen() {
     window.ctrl(Key::B);
     assert!(!window.app.settings.sidebar_collapsed);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn a_server_can_ask_who_is_there() {
+    let (site, other) = (Site::for_members(), Site::http2());
+    let mut window = Window::open();
+    let folder = crate::storage::dir();
+    let (cert, key) = site.authority.client_certificate("Ann Smith").unwrap();
+    let mut archive = openssl::pkcs12::Pkcs12::builder();
+    let archive = archive
+        .name("ann")
+        .pkey(&key)
+        .cert(&cert)
+        .build2("open sesame");
+    let file = folder.join("ann.p12");
+    std::fs::write(&file, archive.unwrap().to_der().unwrap()).unwrap();
+    for version in ["--http1.1", "--http2"] {
+        let answer = window.curl(&[version, &site.url("/members")]);
+        assert_eq!(answer.status, 502, "{answer:?}");
+        let text = answer.text();
+        assert!(
+            text.contains("client certificate, which can be added in Settings"),
+            "{text}"
+        );
+    }
+
+    window.go("Settings");
+    answer_next(Some(vec![file.clone()]));
+    window.click("Add");
+    window.must_see(&["The password is wrong"]);
+    let host = site.host();
+    window.fill("Host, such as api.example.com", &host);
+    let answer = window.curl(&[&site.url("/members")]);
+    assert!(
+        answer.text().contains("The password is wrong"),
+        "{answer:?}"
+    );
+    window.fill_last("Password", "open sesame");
+    window.must_not_see(&["The password is wrong", "open sesame"]);
+    window.must_see(&["Ann Smith, until"]);
+    for version in ["--http1.1", "--http2"] {
+        let answer = window.curl(&[version, &site.url("/members")]);
+        assert_eq!(answer.status, 200, "{answer:?}");
+    }
+    let visitors = site.visitors.lock().unwrap().clone();
+    assert!(!visitors.is_empty() && visitors.iter().all(|name| name == "Ann Smith"));
+    // WebSockets show it as well, and nobody else gets to see it.
+    drop(Socket::open(&window, &site, "/socket"));
+    assert_eq!(window.curl(&[&other.url("/")]).status, 200);
+    assert!(other.visitors.lock().unwrap().is_empty());
+
+    window.click_near(icon::TRASH, "Client certificates");
+    assert_eq!(window.curl(&[&site.url("/members")]).status, 502);
+    assert!(file.exists());
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn every_certificate_stays_with_its_host() {
+    use crate::models::{ClientCertificate, Target};
+    use crate::net::identity;
+
+    let folder = crate::storage::dir();
+    std::fs::create_dir_all(&folder).unwrap();
+    let authority = crate::proxy::cert::Authority::create().unwrap();
+    let mut chosen = vec![];
+    let mut serials = vec![];
+    for name in ["ann", "bob", "eve"] {
+        let (cert, key) = authority.client_certificate(name).unwrap();
+        let file = folder.join(format!("{name}.pem"));
+        let key = key.private_key_to_pem_pkcs8().unwrap();
+        std::fs::write(&file, [cert.to_pem().unwrap(), key].concat()).unwrap();
+        serials.push(cert.to_der().unwrap());
+        chosen.push(ClientCertificate {
+            host: format!("{name}.test"),
+            files: vec![file.display().to_string()],
+            ..Default::default()
+        });
+    }
+    let shown = |host: &str| {
+        let target = Target::from_url(&format!("https://{host}/")).unwrap();
+        let identity = identity::of(&target).unwrap()?;
+        let der = identity.cert.to_der().unwrap();
+        serials.iter().position(|serial| *serial == der)
+    };
+    identity::choose(&chosen);
+    let hosts = ["ann.test", "bob.test", "eve.test", "other.test"];
+    assert_eq!(hosts.map(shown), [Some(0), Some(1), Some(2), None]);
+
+    // The files are not needed again for those that were read before.
+    for file in chosen.iter().flat_map(|c| &c.files) {
+        std::fs::remove_file(file).unwrap();
+    }
+    let version = identity::version();
+    chosen.remove(0);
+    chosen[1].host = "ann.test".into();
+    identity::choose(&chosen);
+    assert_eq!(hosts.map(shown), [Some(2), Some(1), None, None]);
+    chosen[0].enabled = false;
+    identity::choose(&chosen);
+    assert_eq!(hosts.map(shown), [Some(2), None, None, None]);
+    assert!(identity::version() > version);
+}

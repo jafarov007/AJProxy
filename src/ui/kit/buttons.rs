@@ -357,3 +357,15 @@ pub fn chip(ui: &mut Ui, width: f32, clickable: bool) -> (Rect, Response) {
     };
     (rect.shrink2(vec2(10.0, 0.0)), response)
 }
+
+/// A color that can be chosen.
+pub fn swatch(ui: &mut Ui, color: Color32, is_on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let radius = if response.hovered() { 8.5 } else { 7.5 };
+    ui.painter().circle_filled(rect.center(), radius, color);
+    if is_on {
+        let line = Stroke::new(1.5_f32, pal().t0);
+        ui.painter().circle_stroke(rect.center(), 11.0, line);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}

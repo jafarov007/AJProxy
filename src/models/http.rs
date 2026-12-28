@@ -126,6 +126,14 @@ impl Target {
         self.host.trim().trim_matches(['[', ']'])
     }
 
+    /// Both in any case, to compare them with hosts in the settings.
+    pub fn host_and_port(&self) -> String {
+        match self.host_name() {
+            ip if ip.contains(':') => format!("[{ip}]:{}", self.port.trim()),
+            host => format!("{host}:{}", self.port.trim()),
+        }
+    }
+
     /// The host, and the port unless it is the usual one.
     pub fn authority(&self) -> String {
         let default_port = if self.is_tls { "443" } else { "80" };
@@ -183,6 +191,21 @@ const TIME: &str = "%Y-%m-%d %H:%M:%S%.3f";
 /// Local time as stored with captured traffic.
 pub fn now() -> String {
     jiff::ZonedDateTime::now().strftime(TIME).to_string()
+}
+
+/// A stored time with the offset from UTC, as other programs expect it.
+pub fn time_to_iso(time: &str) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    jiff::civil::DateTime::strptime(TIME, time)
+        .and_then(|time| time.to_zoned_datetime(zone))
+        .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string())
+        .unwrap_or_default()
+}
+
+pub fn time_from_iso(time: &str) -> Option<String> {
+    let time: jiff::Timestamp = time.trim().parse().ok()?;
+    let time = time.to_zoned_datetime(jiff::tz::TimeZone::system());
+    Some(time.strftime(TIME).to_string())
 }
 
 /// The time for traffic of today, and the date for older traffic.

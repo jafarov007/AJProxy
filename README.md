@@ -70,7 +70,8 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Decompresses gzip, deflate, Brotli and Zstandard
 - Shows failed requests together with the reason
 - Draws when each request started and how long it took, and limits the list to a part of the time
-- Exports as JSON or CSV
+- Marks requests with colors and notes, which the search and a filter find again
+- Exports as JSON, HAR or CSV, and opens JSON and HAR files, also those of browsers
 
 ### Intercept
 
@@ -161,8 +162,11 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Several listeners at once, each with its own HTTP version
 - Passes chosen hosts through without decrypting them
+- Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
+- Keeps the traffic, tabs and marks of each job in a project of its own
 - Creates its own certificate authority, or imports yours
+- Shows client certificates (`.p12`, `.pfx` or PEM) to the servers that you choose
 
 ### Keyboard
 
@@ -212,13 +216,14 @@ Many mobile apps do not trust certificates that the user installed. Their traffi
 Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and stays on your computer: settings, open tabs, extensions, captured traffic and the certificate authority.
 
 - Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
+- `settings.json` holds the passwords that you enter for an upstream proxy or a client certificate as plain text, readable only for your user account on Linux and macOS.
 - `problems.log` in the same folder lists what went wrong, with the names of hosts but without any messages. It helps when you report an error.
 - Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
 
 ## Limits
 
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
-- Requests are received completely before they are sent on, so gRPC calls that stream in both directions at once do not work.
+- HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
 - Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 

@@ -16,6 +16,70 @@ pub fn dir() -> PathBuf {
     crate::proxy::cert::get_cert_dir()
 }
 
+/// The folder with the traffic and the open tabs of a project. The first
+/// project has no name, and its files are where they always were.
+pub fn project_dir(name: &str) -> PathBuf {
+    match name {
+        "" => dir(),
+        name => dir().join("projects").join(name),
+    }
+}
+
+/// The names of the other projects.
+pub fn projects() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir().join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| project_name_problem(name).is_none())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
+/// The name is also the one of the folder, on every system.
+pub fn project_name_problem(name: &str) -> Option<&'static str> {
+    const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let lower = name.to_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default();
+    let is_port = (stem.starts_with("com") || stem.starts_with("lpt"))
+        && stem.len() == 4
+        && stem.ends_with(|c: char| c.is_ascii_digit());
+    if name.is_empty() {
+        return Some("The project needs a name");
+    }
+    if name.len() > 100 {
+        return Some("The name is too long");
+    }
+    if name.contains(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c)) {
+        return Some(r#"The name cannot contain / \ : * ? " < > |"#);
+    }
+    let has_bad_end = name.starts_with(['.', ' ']) || name.ends_with(['.', ' ']);
+    if has_bad_end || is_port || RESERVED.contains(&stem) {
+        return Some("This name is not possible");
+    }
+    None
+}
+
+/// Deletes a project with everything in it, unless another window has it open.
+pub fn delete_project(name: &str) -> io::Result<()> {
+    if let Some(problem) = project_name_problem(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+    }
+    let dir = project_dir(name);
+    let mut locks = vec![];
+    for name in ["http_history.lock", "websocket_history.lock"] {
+        // A project that was never opened has none.
+        if let Ok(file) = OpenOptions::new().write(true).open(dir.join(name)) {
+            lock(&file)?;
+            locks.push(file);
+        }
+    }
+    fs::remove_dir_all(dir)
+}
+
 /// Options for files that only the user may read, as they hold passwords
 /// and tokens.
 pub fn private(options: &mut OpenOptions) -> &mut OpenOptions {
@@ -48,15 +112,20 @@ pub struct JsonFile {
 }
 
 impl JsonFile {
-    /// Reads the file. One that cannot be understood is set aside, so that
-    /// saving does not destroy it.
-    pub fn open<T: DeserializeOwned>(path: PathBuf) -> (Self, Option<T>, Option<String>) {
-        let mut file = Self {
+    /// A file that will be written, whatever it contains now.
+    pub fn new(path: PathBuf) -> Self {
+        Self {
             path,
             saved: String::new(),
             writing: None,
             write: write_private,
-        };
+        }
+    }
+
+    /// Reads the file. One that cannot be understood is set aside, so that
+    /// saving does not destroy it.
+    pub fn open<T: DeserializeOwned>(path: PathBuf) -> (Self, Option<T>, Option<String>) {
+        let mut file = Self::new(path);
         let text = match fs::read_to_string(&file.path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return (file, None, None),
@@ -436,6 +505,32 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ajproxy-{}-{name}", std::process::id()));
         let _ = fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn names_of_projects_are_possible_on_every_system() {
+        let long = "a".repeat(101);
+        let bad = [
+            "", " a", "a ", ".a", "a.", "a/b", r"a\b", "a:b", "a*", "a?", "a\"b", "<a", "a>",
+            "a|b", "a\nb", "con", "NUL.txt", "Com1", "lpt9.a", &long,
+        ];
+        for name in bad {
+            assert!(project_name_problem(name).is_some(), "{name:?}");
+        }
+        let good = [
+            "Acme 2026",
+            "a.b",
+            "com",
+            "com10",
+            "xcom1",
+            "comx",
+            "console",
+            "\u{fc}n\u{ef}",
+            &long[1..],
+        ];
+        for name in good {
+            assert_eq!(project_name_problem(name), None, "{name:?}");
+        }
     }
 
     #[test]

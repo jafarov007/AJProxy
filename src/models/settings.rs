@@ -63,6 +63,110 @@ impl Default for ProxyListenerConfig {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum ProxyKind {
+    #[default]
+    #[serde(rename = "HTTP")]
+    Http,
+    #[serde(rename = "SOCKS5")]
+    Socks5,
+}
+
+impl ProxyKind {
+    pub const ALL: [(Self, &'static str); 2] = [(Self::Http, "HTTP"), (Self::Socks5, "SOCKS5")];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP",
+            Self::Socks5 => "SOCKS5",
+        }
+    }
+}
+
+/// Another proxy between AJProxy and the servers.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct UpstreamProxy {
+    pub enabled: bool,
+    pub kind: ProxyKind,
+    /// Host and port.
+    pub address: String,
+    pub user: String,
+    pub password: String,
+    /// Hosts that are reached without it, separated by commas.
+    pub direct_hosts: String,
+}
+
+impl UpstreamProxy {
+    /// Accepts the address as other programs show it, such as
+    /// `socks5://user:password@host:1080`.
+    pub fn take_url_apart(&mut self) {
+        let Some((scheme, rest)) = self.address.trim().split_once("://") else {
+            return;
+        };
+        let kind = match scheme.to_ascii_lowercase().as_str() {
+            "http" => ProxyKind::Http,
+            "socks5" | "socks5h" => ProxyKind::Socks5,
+            _ => return,
+        };
+        let rest = rest.trim_end_matches('/').to_string();
+        let (login, address) = match rest.rsplit_once('@') {
+            Some((login, address)) => (Some(login), address),
+            None => (None, rest.as_str()),
+        };
+        if let Some(login) = login {
+            let (user, password) = login.split_once(':').unwrap_or((login, ""));
+            let decoded = |text: &str| {
+                percent_encoding::percent_decode_str(text)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            };
+            self.user = decoded(user);
+            self.password = decoded(password);
+        }
+        self.kind = kind;
+        self.address = address.to_string();
+    }
+}
+
+impl Default for UpstreamProxy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: ProxyKind::Http,
+            address: String::new(),
+            user: String::new(),
+            password: String::new(),
+            direct_hosts: "localhost, 127.0.0.1".into(),
+        }
+    }
+}
+
+/// A certificate that shows a server who is there.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClientCertificate {
+    pub enabled: bool,
+    /// The only host that gets to see it. Empty for none.
+    pub host: String,
+    /// One file, or two if the private key is in its own.
+    pub files: Vec<String>,
+    pub password: String,
+}
+
+impl Default for ClientCertificate {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            host: String::new(),
+            files: vec![],
+            password: String::new(),
+        }
+    }
+}
+
 /// What browsers load for themselves, and videos.
 pub const PASSED_ON: &str =
     "*.google.com, *.gstatic.com, *.googlevideo.com, *.gvt1.com, *.ytimg.com";
@@ -76,6 +180,10 @@ pub struct AppSettings {
     pub intercept_responses: bool,
     pub passthrough_hosts: String,
     pub listeners: Vec<ProxyListenerConfig>,
+    /// The name of the open project, empty for the first one.
+    pub project: String,
+    pub upstream_proxy: UpstreamProxy,
+    pub client_certificates: Vec<ClientCertificate>,
     /// Result of the last certificate action.
     #[serde(skip)]
     pub cert_message: Option<Result<String, String>>,
@@ -102,6 +210,9 @@ impl Default for AppSettings {
             intercept_responses: false,
             passthrough_hosts: PASSED_ON.into(),
             listeners: vec![ProxyListenerConfig::default()],
+            project: String::new(),
+            upstream_proxy: UpstreamProxy::default(),
+            client_certificates: vec![],
             cert_message: None,
             filter_scripts_styles_fonts: true,
             filter_images_media: true,
@@ -124,6 +235,15 @@ impl AppSettings {
         self.listeners.iter().find(|listener| listener.enabled)
     }
 
+    /// How to connect to servers. This has to be known before the first
+    /// connection, or it would go out directly.
+    pub fn choose_connections(&self) {
+        crate::net::identity::choose(&self.client_certificates);
+        let listeners = self.listeners.iter().filter(|listener| listener.enabled);
+        let ports: Vec<u16> = listeners.map(|listener| listener.bind_port).collect();
+        crate::net::upstream::choose(&self.upstream_proxy, &ports);
+    }
+
     pub fn noise_flags(&self) -> crate::proxy::filters::NoiseFilterFlags {
         crate::proxy::filters::NoiseFilterFlags {
             filter_scripts_styles_fonts: self.filter_scripts_styles_fonts,
@@ -141,4 +261,5 @@ pub struct Workspace {
     pub sockets: Vec<super::WsRepeaterTab>,
     pub intruder: IntruderState,
     pub tests: std::collections::BTreeMap<String, usize>,
+    pub marks: super::Marks,
 }

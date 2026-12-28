@@ -1,16 +1,23 @@
 use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
-use super::{dialog, kit::*};
+use super::{dialog, kit::*, projects};
 use crate::models::*;
 use crate::proxy::listener::{self, State};
 use crate::proxy::{cert, cert_installer, filters};
 use crate::theme::Appearance;
 
-const PAD: f32 = 20.0;
-const ROW: f32 = 38.0;
+pub(super) const PAD: f32 = 20.0;
+pub(super) const ROW: f32 = 38.0;
 
-/// `hidden` counts the requests that each noise filter hides.
-pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usize; 3]) {
+/// `hidden` counts the requests that each noise filter hides. Returns the
+/// project to open.
+pub fn render(
+    ui: &mut Ui,
+    rect: Rect,
+    settings: &mut AppSettings,
+    hidden: [usize; 3],
+) -> Option<String> {
+    let mut project = None;
     let [left, right] = draggable(ui, "settings", rect, false, -512.0, 470.0);
     pane(ui, left, "traffic", |ui| {
         scroll(ui, "settings_left", left, |ui, space| {
@@ -22,8 +29,13 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
                 line(ui, space, y),
                 &mut settings.header_injection_rules,
             );
+            y = upstream_proxy(ui, space, line(ui, space, y), &mut settings.upstream_proxy);
             y = noise(ui, space, line(ui, space, y), settings, hidden);
-            saved_data(ui, space, line(ui, space, y), settings)
+            y = saved_data(ui, space, line(ui, space, y), settings);
+            if settings.keep_traffic {
+                y = projects::list(ui, space, y - 8.0, settings, &mut project);
+            }
+            y
         });
     });
     pane(ui, right, "computer", |ui| {
@@ -31,9 +43,16 @@ pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usiz
             let mut y = trust(ui, space, space.top(), settings);
             y = certificate(ui, space, line(ui, space, y), settings);
             y = devices(ui, space, line(ui, space, y), settings);
+            y = client_certificates(
+                ui,
+                space,
+                line(ui, space, y),
+                &mut settings.client_certificates,
+            );
             appearance(ui, space, line(ui, space, y), settings)
         });
     });
+    project
 }
 
 fn line(ui: &Ui, space: Rect, y: f32) -> f32 {
@@ -76,7 +95,7 @@ fn section(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &s
 
 /// A row of controls with others at its right end. `right` is drawn first,
 /// from the edge.
-fn controls(
+pub(super) fn controls(
     ui: &mut Ui,
     space: Rect,
     y: f32,
@@ -303,7 +322,7 @@ fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>)
 fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule>) -> f32 {
     let p = pal();
     let hint =
-        "Sets a header on every request whose host contains the given text. Use * for all hosts.";
+        "Sets a header on every request to a host and everything below it. Use * for all hosts.";
     let (mut y, add) = section(ui, space, y, "Added headers", hint, "Add header");
     let mut changed = add;
     let mut remove = None;
@@ -361,6 +380,70 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
     y + 13.0
 }
 
+fn upstream_proxy(ui: &mut Ui, space: Rect, y: f32, proxy: &mut UpstreamProxy) -> f32 {
+    let hint = "Reaches all servers through another proxy, which also looks up their names.";
+    let (mut y, _) = section(ui, space, y, "Upstream proxy", hint, "");
+    let problem = crate::net::upstream::problem().filter(|_| proxy.enabled);
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, width| {
+            toggle(ui, &mut proxy.enabled, false);
+            pick(
+                ui,
+                "upstream_kind",
+                proxy.kind.name(),
+                Some(92.0),
+                false,
+                |ui| {
+                    for (kind, name) in ProxyKind::ALL {
+                        if item(ui, name, proxy.kind == kind) {
+                            proxy.kind = kind;
+                            close_popup(ui);
+                        }
+                    }
+                },
+            );
+            let rest = width - 40.0 - 92.0 - 4.0 * 9.0;
+            let address = field((rest * 0.46).clamp(120.0, 260.0)).mono();
+            let address = address.hint("proxy.example.com:8080");
+            let address = address.wrong(problem.is_some());
+            if address.show(ui, &mut proxy.address).lost_focus() {
+                proxy.take_url_apart();
+            }
+            let login = (rest * 0.27).clamp(80.0, 150.0);
+            field(login).hint("User").show(ui, &mut proxy.user);
+            field(login)
+                .hint("Password")
+                .secret()
+                .show(ui, &mut proxy.password);
+        },
+    );
+    y += ROW;
+    if let Some(problem) = problem {
+        let at = pos2(space.left() + PAD, y);
+        let width = space.width() - 2.0 * PAD;
+        y += paragraph(ui, at, width, &problem, 12.5, pal().chart[3]) + 6.0;
+    }
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, width| {
+            let text = muted(ui, "Not for").rect.width();
+            field((width - text - 9.0).min(400.0))
+                .mono()
+                .hint("No exceptions")
+                .show(ui, &mut proxy.direct_hosts)
+                .on_hover_text("These hosts are reached directly. example.com also stands for everything below it.");
+        },
+    );
+    y + ROW + 13.0
+}
+
 fn check_row(ui: &mut Ui, space: Rect, y: f32, add: impl FnOnce(&mut Ui)) -> f32 {
     let place = Rect::from_min_size(
         pos2(space.left() + PAD, y),
@@ -404,11 +487,12 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
             &mut settings.keep_traffic,
             "Keep traffic and open tabs between starts",
         )
-        .on_hover_text("Turning this off deletes the saved files");
+        .on_hover_text("Turning this off deletes the saved files of the open project");
         let place = Rect::from_min_size(pos2(space.left(), y), vec2(space.width() - PAD, 27.0));
         flow_right(ui, place, 0.0, |ui| {
-            let folder = crate::storage::dir().to_string_lossy().into_owned();
-            let text = format!("{} saved", rounded_size(saved_size(ui)));
+            let folder = crate::storage::project_dir(&settings.project);
+            let text = format!("{} saved", projects::saved_size(ui, &settings.project));
+            let folder = folder.to_string_lossy().into_owned();
             if text_link(ui, &text)
                 .on_hover_text(format!("In {folder}\nClick to copy the path"))
                 .clicked()
@@ -418,38 +502,6 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         });
     });
     y + 13.0
-}
-
-fn rounded_size(bytes: u64) -> String {
-    match bytes >> 20 {
-        0 => short_size(bytes as usize),
-        megabytes => format!("{} MB", thousands(megabytes as usize)),
-    }
-}
-
-/// Size of the files with traffic, looked up every few seconds.
-fn saved_size(ui: &Ui) -> u64 {
-    #[cfg(test)]
-    if crate::testing::draws_pages() {
-        return 24 << 20;
-    }
-    let id = egui::Id::new("saved_size");
-    let now = ui.input(|i| i.time);
-    let known: Option<(f64, u64)> = ui.data(|d| d.get_temp(id));
-    if let Some((_, size)) = known.filter(|(at, _)| now - at < 5.0) {
-        return size;
-    }
-    let files = std::fs::read_dir(crate::storage::dir())
-        .into_iter()
-        .flatten()
-        .flatten();
-    let size = files
-        .filter_map(|file| file.metadata().ok())
-        .filter(|data| data.is_file())
-        .map(|data| data.len())
-        .sum();
-    ui.data_mut(|d| d.insert_temp(id, (now, size)));
-    size
 }
 
 /// Who trusts the certificate already.
@@ -673,6 +725,74 @@ fn devices(ui: &mut Ui, space: Rect, y: f32, settings: &AppSettings) -> f32 {
     };
     let (y, _) = section(ui, space, y, "Phone or another device", &hint, "");
     y + 14.0
+}
+
+fn client_certificates(
+    ui: &mut Ui,
+    space: Rect,
+    y: f32,
+    certificates: &mut Vec<ClientCertificate>,
+) -> f32 {
+    let p = pal();
+    let hint =
+        "For servers that ask who is there. Only the host that you name gets to see a certificate.";
+    let (mut y, add) = section(ui, space, y, "Client certificates", hint, "Add");
+    let found = crate::net::identity::describe();
+    let mut remove = None;
+    for (index, certificate) in certificates.iter_mut().enumerate() {
+        controls(
+            ui,
+            space,
+            y,
+            |ui| {
+                if trash(ui, "Delete client certificate") {
+                    remove = Some(index);
+                }
+                field(110.0)
+                    .hint("Password")
+                    .secret()
+                    .show(ui, &mut certificate.password);
+            },
+            |ui, width| {
+                toggle(ui, &mut certificate.enabled, false);
+                let host = field((width - 41.0).max(90.0)).mono();
+                let host = host.hint("Host, such as api.example.com");
+                host.wrong(certificate.host.trim().is_empty())
+                    .show(ui, &mut certificate.host);
+            },
+        );
+        y += ROW - 4.0;
+        // The state follows in the next frame when one was added.
+        if let Some(state) = found.get(index) {
+            let (text, color) = match state {
+                Ok(name) => (name, p.t1),
+                Err(problem) => (problem, status_text(500)),
+            };
+            let left = space.left() + PAD + 41.0;
+            let place = Rect::from_min_size(pos2(left, y), vec2(space.right() - PAD - left, 18.0));
+            cell(ui, place, Align::Min, text, font(W::Regular, 12.5), color);
+            ui.interact(place, ui.id().with(("client", index)), Sense::hover())
+                .on_hover_text(certificate.files.join("\n"));
+        }
+        y += 25.0;
+    }
+    if let Some(index) = remove {
+        certificates.remove(index);
+    }
+    if add {
+        let kind: dialog::Kind = (
+            "Certificate and key",
+            &["p12", "pfx", "pem", "crt", "cer", "der", "key"],
+        );
+        let title = "Select the certificate, and its private key if that has its own file";
+        if let Some(files) = dialog::open_several(title, kind) {
+            certificates.push(ClientCertificate {
+                files: files.iter().map(|f| f.to_string_lossy().into()).collect(),
+                ..Default::default()
+            });
+        }
+    }
+    y + 13.0
 }
 
 fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {

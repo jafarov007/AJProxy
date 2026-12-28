@@ -13,6 +13,7 @@ use crate::net::body::{decode_content, write_chunk, BodyState, Framing};
 use crate::net::client::Exchange;
 use crate::net::connection::Stream;
 use crate::net::convert::{as_http1_response, header_lines};
+use crate::net::http2::Upload;
 use crate::net::message::*;
 use crate::net::{Client, Draft};
 
@@ -20,8 +21,10 @@ const CLIENT_IDLE: Duration = Duration::from_secs(120);
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Event streams can stay silent for a long time.
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
+/// Calls between programs can be silent for hours, and end with either side.
+const CALL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Bytes of a response kept for display. All of it reaches the client.
-const MAX_CAPTURE: usize = 5 * 1024 * 1024;
+pub const MAX_CAPTURE: usize = 5 * 1024 * 1024;
 /// Larger responses are not held, since holding needs the whole body.
 const MAX_HELD: usize = 10 * 1024 * 1024;
 const DROPPED: &str = "Dropped in AJProxy Intercept.";
@@ -40,6 +43,10 @@ pub trait ClientSide {
     fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()>;
     fn send_data(&mut self, data: &[u8]) -> io::Result<()>;
     fn finish(&mut self, trailers: Option<http::HeaderMap>) -> io::Result<()>;
+    /// Whether nobody waits for the response any more, if that is known.
+    fn has_left(&mut self) -> bool {
+        false
+    }
 }
 
 struct Http1<'a> {
@@ -134,7 +141,7 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
         }
 
         let mut side = Http1::new(&mut client, &request);
-        match forward(&mut side, &upstream, &target, request) {
+        match forward(&mut side, &upstream, &target, request, None) {
             Ok(Next::KeepOpen) => {}
             Ok(Next::Upgraded(upgrade)) => {
                 let _ = match upgrade.websocket {
@@ -210,18 +217,24 @@ fn apply_rules(request: Request, host: &str) -> Request {
     request
 }
 
-/// Handles one request.
+/// Handles one request. With an upload, its body is only what has come so
+/// far, and the length is not known.
 pub fn forward(
     client: &mut impl ClientSide,
     upstream: &Client,
     target: &Target,
     request: Request,
+    upload: Option<Upload>,
 ) -> io::Result<Next> {
     let started = Instant::now();
     let mut target = target.clone();
     let mut request = apply_rules(request, &target.host);
     let url = new_entry(0, &target, &request).url;
     request = extensions::change_request(request, &target.host, &url);
+    let is_open = upload.is_some();
+    if is_open {
+        remove_header(&mut request.head, "Content-Length");
+    }
     let mut entry = new_entry(next_entry_id(), &target, &request);
     let is_noise = is_noise_request(&entry.host, &entry.path, &request.head);
     if holding::holds_requests() && !is_noise {
@@ -229,6 +242,9 @@ pub fn forward(
             HttpDecision::Forward(None) => {}
             HttpDecision::Forward(Some(draft)) => {
                 request = apply_edit(request, &draft);
+                if is_open {
+                    remove_header(&mut request.head, "Content-Length");
+                }
                 if !request.target().starts_with('/') {
                     target = Target::from_url(request.target()).unwrap_or(target);
                 }
@@ -253,9 +269,20 @@ pub fn forward(
         outgoing.head = websocket::without_extensions(outgoing.head);
     }
 
-    let mut exchange = match upstream.start(&target, &outgoing) {
+    let copy = upload.as_ref().map(Upload::copy);
+    let add_upload = |entry: &mut HttpEntry| {
+        if let Some(copy) = &copy {
+            entry.request_body.extend(copy.take());
+        }
+    };
+    let exchange = match upload {
+        None => upstream.start(&target, &outgoing),
+        Some(upload) => upstream.start_open(&target, &outgoing, upload, &mut || client.has_left()),
+    };
+    let mut exchange = match exchange {
         Ok(exchange) => exchange,
         Err(error) => {
+            add_upload(&mut entry);
             entry.error = error.to_string();
             record(entry, started);
             reply(
@@ -281,11 +308,21 @@ pub fn forward(
             None => Next::Close,
         });
     }
-    exchange.set_read_timeout(BODY_TIMEOUT);
+    let patience = if is_open { CALL_TIMEOUT } else { BODY_TIMEOUT };
+    exchange.set_read_timeout(patience);
 
     let keep_open = !header_has_token(&outgoing.head, "connection", "close");
+    let may_change = !is_open;
     let may_hold = !is_noise;
-    let delivered = deliver(client, &mut exchange, &outgoing.head, &mut entry, may_hold);
+    let delivered = deliver(
+        client,
+        &mut exchange,
+        &outgoing.head,
+        &mut entry,
+        may_change,
+        may_hold,
+    );
+    add_upload(&mut entry);
     if let Err(error) = &delivered {
         entry.error = format!("The transfer stopped early: {error}");
     }
@@ -309,6 +346,7 @@ fn deliver(
     exchange: &mut Exchange,
     request_head: &str,
     entry: &mut HttpEntry,
+    may_change: bool,
     may_hold: bool,
 ) -> io::Result<bool> {
     let mut head = exchange.head.clone();
@@ -328,8 +366,8 @@ fn deliver(
     let mut buffered = Vec::new();
     let is_stream = entry.content_type.starts_with("text/event-stream");
     let may_hold = may_hold && holding::holds_responses();
-    if !is_stream && (may_hold || extensions::change_responses()) {
-        let complete = read_up_to(exchange, &mut buffered, MAX_HELD)?;
+    if may_change && !is_stream && (may_hold || extensions::change_responses()) {
+        let complete = read_up_to(exchange, &mut buffered, MAX_HELD, is_call(&head))?;
         if complete {
             let body = decode_content(&head, &buffered).unwrap_or_else(|| buffered.clone());
             let mut response = Request {
@@ -392,7 +430,7 @@ fn deliver(
         loop {
             let mut read = buffered.read(&mut buf)?;
             if read == 0 {
-                read = exchange.read(&mut buf)?;
+                read = exchange.read_for(&mut || client.has_left(), &mut buf)?;
             }
             if read == 0 {
                 break;
@@ -432,13 +470,35 @@ pub fn new_entry(id: u32, target: &Target, request: &Request) -> HttpEntry {
     }
 }
 
+/// Whether the body has the messages of a gRPC or Connect call, which may
+/// come one by one over a long time.
+pub fn is_call(head: &str) -> bool {
+    header(head, "content-type").is_some_and(|kind| {
+        let kind = kind.to_ascii_lowercase();
+        kind.starts_with("application/grpc") || kind.starts_with("application/connect+")
+    })
+}
+
 /// Reads until the body ends or `limit` is reached. Returns whether it ended.
-fn read_up_to(exchange: &mut Exchange, out: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
+/// The body of a call also counts as open when nothing comes for a moment.
+fn read_up_to(
+    exchange: &mut Exchange,
+    out: &mut Vec<u8>,
+    limit: usize,
+    is_call: bool,
+) -> io::Result<bool> {
     let mut buf = [0; 16 * 1024];
+    let started = Instant::now();
     while out.len() < limit {
-        match exchange.read(&mut buf)? {
-            0 => return Ok(true),
-            read => out.extend_from_slice(&buf[..read]),
+        let mut is_late = || is_call && started.elapsed() > Duration::from_millis(500);
+        match exchange.read_for(&mut is_late, &mut buf) {
+            Ok(0) => return Ok(true),
+            Ok(read) => out.extend_from_slice(&buf[..read]),
+            Err(_) if is_late() => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if is_late() {
+            return Ok(false);
         }
     }
     Ok(false)

@@ -156,7 +156,7 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
                 "Their TLS traffic passes through untouched, also of everything below them. Separate hosts with commas.",
             )
     });
-    let mut text = "Event streams and responses above 10 MB are never held.".to_string();
+    let mut text = "Answers without an end or above 10 MB are never held.".to_string();
     if noise > 0 {
         text += &format!(" {} passed as noise.", plural(noise, "request"));
     }

@@ -96,7 +96,7 @@ pub fn parse(mut raw: &[u8], error: String) -> Answer {
 }
 
 impl Window {
-    fn proxy_args(&self) -> [String; 4] {
+    pub fn proxy_args(&self) -> [String; 4] {
         let cert = get_cert_path().to_string_lossy().into_owned();
         [
             "-x".into(),

@@ -277,6 +277,7 @@ fn nav(
 #[derive(Default)]
 pub struct TopAction {
     pub go_to: Option<Tab>,
+    pub open_project: Option<String>,
 }
 
 pub fn top_bar(
@@ -337,6 +338,7 @@ pub fn top_bar(
             action.go_to = Some(Tab::Settings);
         }
         super::problems::chip(ui, settings);
+        action.open_project = super::projects::chip(ui, settings);
     });
     action
 }

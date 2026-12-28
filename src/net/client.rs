@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::body::{BodyState, Framing};
-use super::connection::{connect, Offer, Stream};
+use super::connection::{connect_by, Offer, Stream};
 use super::convert;
-use super::http2::{self, Failure, StreamBody};
+use super::http2::{self, client_left, Failure, StreamBody, Upload, GLANCE};
 use super::http3;
+use super::identity;
 use super::message::{header_has_token, read_head, status_of, Request, Response};
+use super::upstream::{self, Route};
 use crate::models::Target;
 
 /// Sends requests and reuses connections when the server allows it. Clones
@@ -19,12 +21,16 @@ pub struct Client {
     pool: Arc<Pool>,
 }
 
+/// Connections are only used again for the same way to the same server, and
+/// with the same client certificates.
+type Key = (Target, Route, u64);
+
 #[derive(Default)]
 struct Pool {
-    idle: Mutex<Vec<(Target, BufReader<Stream>)>>,
+    idle: Mutex<Vec<(Key, BufReader<Stream>)>>,
     /// Shared, as each connection takes many requests at once.
-    http2: Mutex<HashMap<Target, http2::Connection>>,
-    http3: Mutex<HashMap<Target, http3::Connection>>,
+    http2: Mutex<HashMap<Key, http2::Connection>>,
+    http3: Mutex<HashMap<Key, http3::Connection>>,
 }
 
 /// A response whose body is still being received.
@@ -39,7 +45,7 @@ enum Body {
         state: BodyState,
         connection: Option<BufReader<Stream>>,
         /// Where the connection goes once the body is complete.
-        reuse: Option<(Target, Arc<Pool>)>,
+        reuse: Option<(Key, Arc<Pool>)>,
         idle_timeout: Duration,
     },
     Stream {
@@ -59,36 +65,77 @@ impl Client {
     /// Connects and returns whether the server wants to use HTTP/2. The
     /// connection is kept for the first request.
     pub fn prefers_http2(&self, target: &Target) -> io::Result<bool> {
-        let connection = connect(target, self.timeout, Offer::Both)?;
+        let route = upstream::route(target)?;
+        let connection = connect_by(&route, target, self.timeout, Offer::Both)?;
+        let key = (target.clone(), route, identity::version());
         let is_http2 = connection.get_ref().is_http2();
         if is_http2 {
             let connection = http2::Connection::open(connection.into_inner(), self.timeout)?;
-            lock(&self.pool.http2).insert(target.clone(), connection);
+            lock(&self.pool.http2).insert(key, connection);
         } else {
-            lock(&self.pool.idle).push((target.clone(), connection));
+            lock(&self.pool.idle).push((key, connection));
         }
         Ok(is_http2)
     }
 
     /// Sends a request and waits for the head of the response.
     pub fn start(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
-        match request.version() {
+        let result = match request.version() {
             "HTTP/2" | "HTTP/2.0" => self.start_http2(target, request),
             "HTTP/3" => self.start_http3(target, request),
             _ => self.start_http1(target, request),
+        };
+        result.map_err(|error| explain(target, error))
+    }
+
+    /// Sends a request that its client is still sending, which only works
+    /// with HTTP/2. Ends when `has_left` says that nobody waits any more.
+    pub fn start_open(
+        &self,
+        target: &Target,
+        request: &Request,
+        upload: Upload,
+        has_left: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Exchange> {
+        if !matches!(request.version(), "HTTP/2" | "HTTP/2.0") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the client is still sending, and only HTTP/2 can pass that on",
+            ));
         }
+        let mut upload = Some(upload);
+        let result = self.over_http2(target, request, |connection| {
+            connection.send_open(target, request, &mut upload, self.timeout, has_left)
+        });
+        result.map_err(|error| explain(target, error))
     }
 
     fn start_http2(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        self.over_http2(target, request, |connection| {
+            connection.send(target, request, self.timeout)
+        })
+    }
+
+    fn over_http2(
+        &self,
+        target: &Target,
+        request: &Request,
+        mut send: impl FnMut(&http2::Connection) -> Result<(String, http2::Body), Failure>,
+    ) -> io::Result<Exchange> {
         let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
-            let connection = self.http2_connection(target)?;
-            match connection.send(target, request, self.timeout) {
+            let key = (
+                target.clone(),
+                upstream::route(target)?,
+                identity::version(),
+            );
+            let connection = self.http2_connection(&key)?;
+            match send(&connection) {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 // Servers close idle connections.
                 Err(Failure::Unused(error)) => {
-                    lock(&self.pool.http2).remove(target);
+                    lock(&self.pool.http2).remove(&key);
                     last_error = Some(error);
                 }
             }
@@ -97,18 +144,25 @@ impl Client {
     }
 
     fn start_http3(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        if upstream::route(target)? != Route::Direct {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the upstream proxy cannot carry HTTP/3, as it uses UDP",
+            ));
+        }
+        let key = (target.clone(), Route::Direct, identity::version());
         let mut last_error: Option<io::Error> = None;
         for _ in 0..2 {
             let connection = {
                 let mut connections = lock(&self.pool.http3);
                 match connections
-                    .get(target)
+                    .get(&key)
                     .filter(|connection| connection.is_open())
                 {
                     Some(connection) => connection.clone(),
                     None => {
                         let connection = http3::Connection::open(target)?;
-                        connections.insert(target.clone(), connection.clone());
+                        connections.insert(key.clone(), connection.clone());
                         connection
                     }
                 }
@@ -117,7 +171,7 @@ impl Client {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 Err(Failure::Unused(error)) => {
-                    lock(&self.pool.http3).remove(target);
+                    lock(&self.pool.http3).remove(&key);
                     last_error = Some(error);
                 }
             }
@@ -144,13 +198,14 @@ impl Client {
         })
     }
 
-    fn http2_connection(&self, target: &Target) -> io::Result<http2::Connection> {
+    fn http2_connection(&self, key: &Key) -> io::Result<http2::Connection> {
         // Requests that come at the same time wait for a single connection.
         let mut connections = lock(&self.pool.http2);
-        if let Some(connection) = connections.get(target) {
+        if let Some(connection) = connections.get(key) {
             return Ok(connection.clone());
         }
-        let stream = connect(target, self.timeout, Offer::Http2)?.into_inner();
+        let (target, route, _) = key;
+        let stream = connect_by(route, target, self.timeout, Offer::Http2)?.into_inner();
         if target.is_tls && !stream.is_http2() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -158,15 +213,20 @@ impl Client {
             ));
         }
         let connection = http2::Connection::open(stream, self.timeout)?;
-        connections.insert(target.clone(), connection.clone());
+        connections.insert(key.clone(), connection.clone());
         Ok(connection)
     }
 
     fn start_http1(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
-        let bytes = request.to_bytes();
+        let route = upstream::route_of_request(target, request)?;
+        let bytes = match &route {
+            Route::Forward(proxy) => proxy.address_request(target, request),
+            _ => request.to_bytes(),
+        };
+        let key = (target.clone(), route, identity::version());
         let idle = {
             let mut idle = lock(&self.pool.idle);
-            let position = idle.iter().rposition(|(t, _)| t == target);
+            let position = idle.iter().rposition(|(k, _)| *k == key);
             position.map(|position| idle.remove(position).1)
         };
 
@@ -184,7 +244,7 @@ impl Client {
         let (connection, head) = match result {
             Some(found) => found,
             None => {
-                let mut connection = connect(target, self.timeout, Offer::Http1)?;
+                let mut connection = connect_by(&key.1, target, self.timeout, Offer::Http1)?;
                 let head = round_trip(&mut connection, &bytes)?.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -205,7 +265,7 @@ impl Client {
             body: Body::Http1 {
                 state: BodyState::new(framing),
                 connection: Some(connection),
-                reuse: reusable.then(|| (target.clone(), self.pool.clone())),
+                reuse: reusable.then(|| (key, self.pool.clone())),
                 idle_timeout: self.timeout,
             },
             read_timeout: self.timeout,
@@ -223,6 +283,31 @@ impl Client {
             body,
         })
     }
+}
+
+/// Says what can be done if the server wants a client certificate.
+fn explain(target: &Target, error: io::Error) -> io::Error {
+    let text = error.to_string();
+    // The second one is the same in QUIC, which has only numbers.
+    let is_refused = ["certificate required", "0x174"]
+        .iter()
+        .any(|reason| text.contains(reason));
+    if is_refused {
+        let text = "the server wants a client certificate, which can be added in Settings";
+        return io::Error::new(error.kind(), text);
+    }
+    let is_other = matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::InvalidInput
+    );
+    if target.is_tls && !is_other && identity::asked_in_vain(target) {
+        let text = format!(
+            "{text}. The server asked for a client certificate, which can be added in \
+                     Settings"
+        );
+        return io::Error::new(error.kind(), text);
+    }
+    error
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -267,6 +352,34 @@ impl Exchange {
             } => state.read(connection, buf),
             Body::Http1 { .. } => Ok(0),
             Body::Stream { body, .. } => body.read(buf, self.read_timeout),
+        }
+    }
+
+    /// Like `read`, but ends soon after `has_left` says that the client has.
+    pub fn read_for(
+        &mut self,
+        has_left: &mut dyn FnMut() -> bool,
+        buf: &mut [u8],
+    ) -> io::Result<usize> {
+        let Body::Stream { body, .. } = &mut self.body else {
+            return self.read(buf);
+        };
+        let started = Instant::now();
+        loop {
+            let glance = Instant::now();
+            match body.read(buf, GLANCE) {
+                // A broken connection has the same error, but at once.
+                Err(error)
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && glance.elapsed() >= GLANCE
+                        && started.elapsed() < self.read_timeout =>
+                {
+                    if has_left() {
+                        return Err(client_left());
+                    }
+                }
+                result => return result,
+            }
         }
     }
 
@@ -384,6 +497,49 @@ pub mod tests {
     }
 
     const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    /// Asks for a certificate, reads the start of the request and leaves.
+    fn leaving_server(asks: bool) -> Target {
+        use openssl::ssl::{Ssl, SslVerifyMode};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        std::thread::spawn(move || {
+            let authority = crate::proxy::cert::Authority::create().unwrap();
+            for stream in listener.incoming().flatten() {
+                let acceptor = authority.acceptor("127.0.0.1", true).unwrap();
+                let mut ssl = Ssl::new(acceptor.context()).unwrap();
+                if asks {
+                    ssl.set_verify(SslVerifyMode::PEER);
+                }
+                let _ = ssl.accept(stream).unwrap().read(&mut [0; 1]);
+            }
+        });
+        Target {
+            host: "127.0.0.1".into(),
+            port,
+            is_tls: true,
+        }
+    }
+
+    #[test]
+    fn servers_that_leave_without_a_reason_may_want_a_certificate() {
+        for version in ["HTTP/1.1", "HTTP/2"] {
+            for asks in [true, false] {
+                let target = leaving_server(asks);
+                let request = Request {
+                    head: format!("GET / {version}\r\nHost: a.test"),
+                    body: vec![],
+                };
+                let client = Client::new(Duration::from_secs(20));
+                let error = client.send(&target, &request).err().unwrap().to_string();
+                assert_eq!(
+                    error.contains("asked for a client certificate"),
+                    asks,
+                    "{version}: {error}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn request_reaches_the_server_unchanged() {

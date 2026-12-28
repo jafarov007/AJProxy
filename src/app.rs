@@ -32,6 +32,7 @@ pub struct AJProxyApp {
     pub stats: (Stats, (u64, usize)),
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
+    pub marks: Marks,
     pub detail_view: traffic::DetailView,
     pub intercept_state: InterceptState,
     pub repeater_tabs: Vec<RepeaterTab>,
@@ -58,6 +59,23 @@ pub struct AJProxyApp {
     pub system_is_dark: bool,
 }
 
+fn open_workspace(ctx: &egui::Context, project: &str) -> (JsonFile, Workspace) {
+    let path = storage::project_dir(project).join("workspace.json");
+    let (file, workspace, problem) = JsonFile::open(path);
+    if let Some(problem) = problem {
+        toast_error(ctx, format!("The open tabs could not be read: {problem}"));
+    }
+    (file, workspace.unwrap_or_default())
+}
+
+fn tell_unreadable(ctx: &egui::Context, files: Vec<std::path::PathBuf>) {
+    for file in files {
+        let file = file.display();
+        let text = format!("Some saved traffic is damaged. The original was kept as {file}");
+        toast_error(ctx, text);
+    }
+}
+
 impl AJProxyApp {
     pub fn new(ctx: &egui::Context) -> Self {
         // Fonts have to be there before the first frame.
@@ -74,12 +92,10 @@ impl AJProxyApp {
         if settings.passthrough_hosts == crate::models::PASSED_ON_AT_FIRST {
             settings.passthrough_hosts = crate::models::PASSED_ON.into();
         }
-        let (workspace_file, workspace, problem) =
-            JsonFile::open::<Workspace>(dir.join("workspace.json"));
-        if let Some(problem) = problem {
-            toast_error(ctx, format!("The open tabs could not be read: {problem}"));
+        if !storage::project_dir(&settings.project).is_dir() {
+            settings.project.clear();
         }
-        let mut workspace = workspace.unwrap_or_default();
+        let (workspace_file, mut workspace) = open_workspace(ctx, &settings.project);
         let tests = std::mem::take(&mut workspace.tests);
         let mut app = Self::with(settings, workspace, settings_file, workspace_file);
         crate::targets::restore_tests(tests);
@@ -88,6 +104,9 @@ impl AJProxyApp {
         holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
         app.follow_keep_traffic(ctx);
+        history::update_captured_entries(&mut app.history);
+        app.marks.keep_only(&app.history.entries);
+        app.settings.choose_connections();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
@@ -115,6 +134,7 @@ impl AJProxyApp {
             stats: Default::default(),
             selected_entry: None,
             filter_state: FilterState::default(),
+            marks: workspace.marks,
             detail_view: traffic::DetailView::default(),
             intercept_state: InterceptState::default(),
             repeater_tabs: workspace.repeater_tabs,
@@ -149,18 +169,10 @@ impl AJProxyApp {
         crate::problems::keep_file(self.settings.keep_traffic);
         if self.settings.keep_traffic {
             // Fails in a second window, which then only shows its own traffic.
-            match history::start_archives(&storage::dir()) {
+            match history::start_archives(&storage::project_dir(&self.settings.project)) {
                 Ok(unreadable) => {
                     self.is_saving_traffic = true;
-                    for file in unreadable {
-                        let file = file.display();
-                        toast_error(
-                            ctx,
-                            format!(
-                                "Some saved traffic is damaged. The original was kept as {file}"
-                            ),
-                        );
-                    }
+                    tell_unreadable(ctx, unreadable);
                 }
                 Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
             }
@@ -169,6 +181,55 @@ impl AJProxyApp {
             self.workspace_file.delete();
             self.is_saving_traffic = false;
         }
+    }
+
+    /// Puts away the traffic and the tabs of the open project and shows those
+    /// of another one, which is created if there is none with this name.
+    pub fn open_project(&mut self, ctx: &egui::Context, name: &str) {
+        if name == self.settings.project || !self.settings.keep_traffic {
+            return;
+        }
+        websocket::repeater::close_all(&mut self.ws_repeater_tabs);
+        if let Err(error) = self.save_all() {
+            toast_error(ctx, format!("The open project could not be saved: {error}"));
+            return;
+        }
+        let dir = storage::project_dir(name);
+        match history::switch_archives(&dir) {
+            Ok(unreadable) => tell_unreadable(ctx, unreadable),
+            Err(error) => {
+                toast_error(ctx, format!("The project could not be opened: {error}"));
+                return;
+            }
+        }
+        crate::extensions::output().findings.clear();
+        self.settings.project = name.to_string();
+
+        let (workspace_file, mut workspace) = open_workspace(ctx, name);
+        crate::targets::restore_tests(std::mem::take(&mut workspace.tests));
+        // Everything is new, except for what does not belong to a project.
+        let mut settings_file = JsonFile::new(storage::dir().join("settings.json"));
+        std::mem::swap(&mut settings_file, &mut self.settings_file);
+        let new = Self::with(
+            self.settings.clone(),
+            workspace,
+            settings_file,
+            workspace_file,
+        );
+        let old = std::mem::replace(self, new);
+        self.active_tab = old.active_tab;
+        self.detail_view = old.detail_view;
+        self.intercept_state = old.intercept_state;
+        self.ws_intercept_state = old.ws_intercept_state;
+        self.decoder_state = old.decoder_state;
+        self.extensions = old.extensions;
+        self.kept_traffic = old.kept_traffic;
+        self.system_is_dark = old.system_is_dark;
+        self.is_saving_traffic = true;
+        // What was drawn for the old traffic is of no use.
+        self.visible_version = old.visible_version + 1;
+        history::update_captured_entries(&mut self.history);
+        self.marks.keep_only(&self.history.entries);
     }
 
     /// Saves settings and open tabs if they changed.
@@ -182,6 +243,7 @@ impl AJProxyApp {
                 "sockets": self.ws_repeater_tabs,
                 "intruder": self.intruder,
                 "tests": crate::targets::tests(),
+                "marks": self.marks,
             }))?;
         }
         Ok(())
@@ -194,6 +256,7 @@ impl AJProxyApp {
             self.settings.intercept_responses,
         );
         filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
+        self.settings.choose_connections();
 
         let noise = self.settings.noise_flags();
         let has_new = history::update_captured_entries(&mut self.history);
@@ -326,14 +389,17 @@ impl AJProxyApp {
         self.workspace_file.finish()
     }
 
+    /// Saves settings and tabs, and waits for it.
+    fn save_all(&mut self) -> std::io::Result<()> {
+        // A writing that still runs may have older settings.
+        self.finish_saving()?;
+        self.save()?;
+        self.finish_saving()
+    }
+
     /// Saves everything before the program ends.
     pub fn close(&mut self) {
-        // A writing that still runs may have older settings.
-        let saved = self
-            .finish_saving()
-            .and_then(|()| self.save())
-            .and_then(|()| self.finish_saving());
-        if let Err(error) = saved {
+        if let Err(error) = self.save_all() {
             crate::problems::tell("The settings could not be saved", error);
         }
         history::stop_archives(false);
@@ -374,6 +440,9 @@ impl AJProxyApp {
         );
         if let Some(tab) = action.go_to {
             self.active_tab = tab;
+        }
+        if let Some(name) = action.open_project {
+            self.open_project(ui.ctx(), &name);
         }
         let gap = pal().gap;
         let main = Rect::from_min_max(rest.min, rest.max - egui::vec2(gap, gap));
@@ -419,7 +488,12 @@ impl AJProxyApp {
                     self.active_tab = Tab::Traffic;
                 }
             }
-            Tab::Settings => settings::render(ui, rect, &mut self.settings, self.hidden),
+            Tab::Settings => {
+                let project = settings::render(ui, rect, &mut self.settings, self.hidden);
+                if let Some(name) = project {
+                    self.open_project(ui.ctx(), &name);
+                }
+            }
             Tab::WebSockets => websocket::render(
                 ui,
                 rect,
@@ -453,7 +527,7 @@ impl AJProxyApp {
                 return;
             }
             dashboard::Action::OpenFile => {
-                traffic::export::open(ui.ctx());
+                traffic::export::open(ui.ctx(), &mut self.marks);
                 return;
             }
             dashboard::Action::History => {}
@@ -486,6 +560,7 @@ impl AJProxyApp {
             ui,
             rect,
             &data,
+            &mut self.marks,
             &mut self.selected_entry,
             &mut self.filter_state,
             &mut self.detail_view,
@@ -494,7 +569,11 @@ impl AJProxyApp {
             self.selected_entry = None;
             self.filter_state.time = None;
             self.filter_state.only = None;
+            self.marks.clear();
             history::clear_captured_entries();
+        }
+        if action.open_file {
+            traffic::export::open(ui.ctx(), &mut self.marks);
         }
         if action.open_settings {
             self.active_tab = Tab::Settings;

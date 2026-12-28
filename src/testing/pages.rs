@@ -185,6 +185,28 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.click("Export");
         camera.shoot("02-history-menu", None);
         camera.key(egui::Key::Escape);
+        let entries = camera.app.history.entries.clone();
+        let newest = entries.iter().rev().filter(|e| e.id <= 1284);
+        let marks = [
+            (Some(MarkColor::Red), "works without a token"),
+            (None, ""),
+            (Some(MarkColor::Green), ""),
+            (Some(MarkColor::Violet), ""),
+            (None, "ask the team about this one"),
+            (Some(MarkColor::Yellow), ""),
+            (Some(MarkColor::Orange), ""),
+            (Some(MarkColor::Blue), "id can be guessed"),
+        ];
+        for (entry, (color, note)) in newest.zip(marks) {
+            let note = note.to_string();
+            camera.app.marks.set(entry, Mark { color, note });
+        }
+        camera.shoot("02-history-marks", None);
+        let row = camera.leftmost("works without a token");
+        camera.right_click_at(row);
+        camera.shoot("02-history-marks-menu", None);
+        camera.key(egui::Key::Escape);
+        camera.app.marks.clear();
     }
     camera.app.filter_state.time = None;
     camera.app.active_tab = Tab::Intercept;
