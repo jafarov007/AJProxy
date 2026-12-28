@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use h3::client::{RequestStream, SendRequest};
+use h3::error::{Code, StreamError};
 use h3_quinn::{OpenStreams, RecvStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -20,7 +21,7 @@ use super::message::Request;
 use crate::models::Target;
 
 /// Servers without HTTP/3 do not answer at all, so do not wait too long.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Connection {
@@ -33,7 +34,12 @@ fn to_io(error: impl std::fmt::Display) -> io::Error {
 }
 
 impl Connection {
-    pub fn open(target: &Target) -> io::Result<Self> {
+    /// With an address, the name is not looked up.
+    pub fn open(
+        target: &Target,
+        address: Option<SocketAddr>,
+        timeout: Duration,
+    ) -> io::Result<Self> {
         if !target.is_tls {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -41,8 +47,12 @@ impl Connection {
             ));
         }
         let mut last_error = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
-        for address in addresses(target)? {
-            match wait_for(CONNECT_TIMEOUT, connect(address, target)) {
+        let found: Vec<_> = match address {
+            Some(address) => vec![address],
+            None => addresses(target)?.collect(),
+        };
+        for address in found {
+            match wait_for(timeout, connect(address, target)) {
                 Ok(Ok(connection)) => return Ok(connection),
                 Ok(Err(error)) => last_error = error,
                 Err(_) => {
@@ -83,7 +93,7 @@ impl Connection {
                 let _ = upload.finish().await;
             });
             let response = download.recv_response().await;
-            let (parts, ()) = response.map_err(|e| Failure::Final(to_io(e)))?.into_parts();
+            let (parts, ()) = response.map_err(failure)?.into_parts();
             let head = convert::response_head("HTTP/3", &parts);
             Ok((
                 head,
@@ -94,6 +104,17 @@ impl Connection {
             ))
         });
         result.unwrap_or_else(|error| Err(Failure::Final(error)))
+    }
+}
+
+/// Whether the server says that it has not looked at the request.
+fn failure(error: StreamError) -> Failure {
+    match error {
+        StreamError::RemoteTerminate {
+            code: Code::H3_REQUEST_REJECTED,
+            ..
+        } => Failure::Unused(to_io(error)),
+        error => Failure::Final(to_io(error)),
     }
 }
 
@@ -360,6 +381,63 @@ pub mod tests {
         let response = client.send(&target, &request).unwrap();
         assert!(response.head.starts_with("HTTP/3 207"));
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// Over TCP, at the port that `target` has for HTTP/3, or at any.
+    fn tcp_site(has_http2: bool) -> (Target, crate::testing::Site) {
+        let site = match has_http2 {
+            true => crate::testing::Site::http2(),
+            false => crate::testing::Site::https(),
+        };
+        let target = Target::from_url(&site.url("/")).unwrap();
+        (target, site)
+    }
+
+    #[test]
+    fn others_are_used_where_http3_does_not_get_through() {
+        let http3 = origin();
+        let client = Client::new(TIMEOUT);
+        assert_eq!(client.version_for(&http3), "HTTP/3");
+        // Without another connection.
+        let started = std::time::Instant::now();
+        assert_eq!(client.version_for(&http3), "HTTP/3");
+        assert!(started.elapsed() < Duration::from_millis(100));
+
+        for (has_http2, version) in [(true, "HTTP/2"), (false, "HTTP/1.1")] {
+            let (target, site) = tcp_site(has_http2);
+            // Takes the packets, but never answers.
+            let _silent = std::net::UdpSocket::bind(("127.0.0.1", site.port)).unwrap();
+            assert_eq!(client.version_for(&target), version);
+            let started = std::time::Instant::now();
+            let other = Client::new(TIMEOUT);
+            assert_eq!(other.version_for(&target), version);
+            assert!(started.elapsed() < Duration::from_secs(1), "it forgot");
+            let request = Request {
+                head: format!("GET /json {version}\r\nHost: a"),
+                body: vec![],
+            };
+            assert!(other.send(&target, &request).unwrap().body.len() > 10);
+            assert_eq!(site.received().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_known_address_is_not_looked_up() {
+        let real = origin();
+        let address = SocketAddr::from(([127, 0, 0, 1], real.port.parse().unwrap()));
+        let target = Target {
+            host: "nowhere.test".into(),
+            port: "443".into(),
+            is_tls: true,
+        };
+        let request = Request {
+            head: "GET /a HTTP/3\r\nHost: nowhere.test".into(),
+            body: vec![],
+        };
+        let client = Client::new(TIMEOUT).at(&target, address);
+        let response = client.send(&target, &request).unwrap();
+        assert!(response.head.starts_with("HTTP/3 207"));
+        assert!(Client::new(TIMEOUT).send(&target, &request).is_err());
     }
 
     #[test]
