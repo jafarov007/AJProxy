@@ -27,6 +27,12 @@ pub fn header_has_token(head: &str, name: &str, token: &str) -> bool {
         .any(|t| t.trim().eq_ignore_ascii_case(token))
 }
 
+/// Whether a request wants to open a WebSocket.
+pub fn asks_for_websocket(head: &str) -> bool {
+    header_has_token(head, "connection", "upgrade")
+        && header_has_token(head, "upgrade", "websocket")
+}
+
 pub fn remove_header(head: &mut String, name: &str) {
     let kept: Vec<&str> = head
         .lines()

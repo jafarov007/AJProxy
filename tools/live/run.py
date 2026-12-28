@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 OUT = ROOT / "target/live"
 NEEDED = ["bwrap", "weston", "Xwayland", "xdotool", "import", "convert", "tesseract", "curl", "openssl",
-          "dbus-run-session", "certutil", "update-ca-certificates", "rustc"]
+          "dbus-run-session", "node", "certutil", "update-ca-certificates", "rustc"]
 # Other boxes would disturb it.
 ALONE = "speed"
 
@@ -34,7 +34,7 @@ def box(name):
     out = OUT / name
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    (out / "hosts").write_text("127.0.0.1 localhost jafarov007.github.io\n")
+    (out / "hosts").write_text("127.0.0.1 localhost jafarov007.github.io\n127.0.0.2 both.test\n127.0.0.3 only.test\n")
     # The real command changes copies of the folders with certificates.
     shutil.copytree("/etc/ssl/certs", out / "certs", symlinks=True)
     (out / "own-certs").mkdir()

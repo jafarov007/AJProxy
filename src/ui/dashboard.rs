@@ -501,7 +501,7 @@ fn latest(ui: &mut Ui, rect: Rect, entries: &[Arc<HttpEntry>], action: &mut Opti
 
 /// `json` instead of `application/json; charset=utf-8`.
 pub fn kind_of(entry: &HttpEntry) -> String {
-    if entry.status_code == 101 {
+    if entry.status_code == 101 || entry.content_type == "websocket" {
         return "websocket".into();
     }
     let kind = entry.content_type.split(';').next().unwrap_or("").trim();

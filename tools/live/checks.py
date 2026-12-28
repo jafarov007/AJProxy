@@ -5,6 +5,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from screen import CONFIG, HOME, OUT, App, Failed, clipboard, curl, requests, run, wait
+from screen import CONFIG, HOME, OUT, PROXY, App, Failed, clipboard, curl, requests, run, wait
 
 SITE = "https://jafarov007.github.io"
 CHECKS = {}
@@ -75,6 +76,47 @@ def protocols(app):
     expect(curl(f"{SITE}/plain", trusted=False)[0] == 0, "a client without the certificate has to refuse")
     app.go("History")
     wait("the requests in the list", lambda: app.sees("/form"))
+
+
+def sockets_in_http2(app, start):
+    """Opens both sites of site2.mjs, where pages use WebSockets and other requests at the same time."""
+    told = "/told?small%20" + 20 * "w"
+    for host in ("both.test", "only.test"):
+        browser = subprocess.Popen(start(host), stdout=app.log, stderr=app.log, start_new_session=True)
+        own = wait(f"the page of {host}", lambda: [r for r in requests() if r["host"] == host and "told" in r["path"]], 25)
+        expect(own[0]["path"] == told, f"the page of {host} says {own[0]['path']}")
+        app.picture(host)
+        # All of it, or its window stays in front.
+        os.killpg(browser.pid, signal.SIGKILL)
+        browser.wait(20)
+        ways = [(r["version"], r["method"]) for r in requests() if r["host"] == host and r.get("protocol") == "websocket"]
+        expect(ways == [("2", "CONNECT")], f"{host} got WebSockets as {ways}")
+    app.go("WebSockets")
+    wait("both in the list", lambda: app.sees("both.test") and app.sees("only.test"))
+
+
+@check()
+def http2_sockets_in_chrome(app):
+    """Chrome opens WebSockets inside of HTTP/2 connections"""
+    sockets_in_http2(app, lambda host: [
+        "google-chrome", f"--user-data-dir={HOME}/{host}", "--no-first-run", "--ignore-certificate-errors",
+        "--password-store=basic", f"--proxy-server={PROXY}", f"https://{host}/"])
+
+
+@check()
+def http2_sockets_in_firefox(app):
+    """So does Firefox"""
+    def start(host):
+        profile = HOME / host
+        profile.mkdir()
+        run("certutil", "-N", "-d", f"sql:{profile}", "--empty-password")
+        run("certutil", "-A", "-n", "AJProxy", "-t", "C,,", "-i", str(CONFIG / "ca_cert_v2.pem"), "-d", f"sql:{profile}")
+        settings = {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 8080,
+                    "browser.aboutwelcome.enabled": False, "datareporting.policy.dataSubmissionEnabled": False}
+        lines = [f"user_pref({json.dumps(name)}, {json.dumps(value)});\n" for name, value in settings.items()]
+        (profile / "user.js").write_text("".join(lines))
+        return ["firefox", "-no-remote", "-profile", str(profile), f"https://{host}/"]
+    sockets_in_http2(app, start)
 
 
 @check()

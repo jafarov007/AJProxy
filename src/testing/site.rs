@@ -16,7 +16,8 @@ use crate::net::body::BodyState;
 use crate::net::body::Framing;
 use crate::net::connection::{Stream, Wire};
 use crate::net::convert;
-use crate::net::http2::{runtime, AsyncStream};
+use crate::net::duplex::Line;
+use crate::net::http2::{runtime, AsyncStream, Body};
 use crate::net::message::{header, read_head, Request};
 use crate::proxy::cert::Authority;
 use crate::proxy::websocket::protocol::{read_ws_frame, WsRawFrame};
@@ -34,10 +35,21 @@ pub struct Site {
     pub card: Arc<GiftCard>,
 }
 
+/// How a site with HTTP/2 takes WebSockets.
+#[derive(Clone, Copy, PartialEq)]
+enum Sockets {
+    /// In connections with HTTP/1.1, as most sites do.
+    Http1,
+    Both,
+    /// The site speaks nothing but HTTP/2.
+    Http2,
+}
+
 #[derive(Clone)]
 struct Shared {
     authority: Option<Arc<Authority>>,
     has_http2: bool,
+    sockets: Sockets,
     received: Arc<Mutex<Vec<Request>>>,
     arrived: Arc<Mutex<Vec<(String, Instant)>>>,
     connections: Arc<AtomicUsize>,
@@ -89,31 +101,42 @@ impl GiftCard {
 
 impl Site {
     pub fn http() -> Self {
-        Self::start(false, false, false)
+        Self::start(false, false, false, Sockets::Http1)
     }
 
     /// Over TLS, with HTTP/1.1 only.
     pub fn https() -> Self {
-        Self::start(true, false, false)
+        Self::start(true, false, false, Sockets::Http1)
     }
 
     /// Over TLS, with HTTP/2 for clients that want it.
     pub fn http2() -> Self {
-        Self::start(true, true, false)
+        Self::start(true, true, false, Sockets::Http1)
     }
 
     /// The same, but only for clients with a certificate.
     pub fn for_members() -> Self {
-        Self::start(true, true, true)
+        Self::start(true, true, true, Sockets::Http1)
     }
 
-    fn start(is_tls: bool, has_http2: bool, only_members: bool) -> Self {
+    /// Takes WebSockets inside of HTTP/2 connections, and in others.
+    pub fn with_http2_sockets() -> Self {
+        Self::start(true, true, false, Sockets::Both)
+    }
+
+    /// The same, but without HTTP/1.1.
+    pub fn only_http2() -> Self {
+        Self::start(true, true, false, Sockets::Http2)
+    }
+
+    fn start(is_tls: bool, has_http2: bool, only_members: bool, sockets: Sockets) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let authority = Arc::new(Authority::create().unwrap());
         let shared = Shared {
             authority: is_tls.then(|| authority.clone()),
             has_http2,
+            sockets,
             received: Arc::default(),
             arrived: Arc::default(),
             connections: Arc::default(),
@@ -374,6 +397,9 @@ impl Shared {
         if stream.is_http2() {
             return self.serve_http2(stream);
         }
+        if self.sockets == Sockets::Http2 {
+            return;
+        }
         let mut client = BufReader::new(stream);
         while let Ok(Some(head)) = read_head(&mut client) {
             let framing = Framing::of_request(&head).unwrap();
@@ -446,7 +472,11 @@ impl Shared {
     fn serve_http2(&self, stream: Stream) {
         let stream = AsyncStream::new(stream).unwrap();
         runtime().block_on(async move {
-            let Ok(mut connection) = h2::server::handshake(stream).await else {
+            let mut settings = h2::server::Builder::new();
+            if self.sockets != Sockets::Http1 {
+                settings.enable_connect_protocol();
+            }
+            let Ok(mut connection) = settings.handshake(stream).await else {
                 return;
             };
             while let Some(Ok((request, mut response))) = connection.accept().await {
@@ -455,6 +485,23 @@ impl Shared {
                     let (parts, mut stream) = request.into_parts();
                     if let path @ ("/talk" | "/watch") = parts.uri.path() {
                         return talk(stream, response, path == "/watch").await;
+                    }
+                    if convert::protocol(&parts) == Some("websocket") {
+                        let head = convert::request_head("HTTP/2", &parts);
+                        let request = Request { head, body: vec![] };
+                        shared.arrive(&request);
+                        shared.received.lock().unwrap().push(request);
+                        let head = convert::to_response("HTTP/2 200").unwrap();
+                        let sender = response.send_response(head, false).unwrap();
+                        let (body, peer) = (Body::new(stream), None);
+                        let line = Line::Part { body, sender, peer };
+                        std::thread::spawn(move || {
+                            let (mut reader, writer) = line.split().unwrap();
+                            let send =
+                                |_: &mut _, frame: WsRawFrame| writer.write_all(&frame.to_bytes());
+                            greet_and_talk(&mut reader, send)
+                        });
+                        return;
                     }
                     let mut body = vec![];
                     while let Some(Ok(part)) = stream.data().await {
@@ -532,8 +579,7 @@ fn serve_socket(client: &mut BufReader<Stream>, request: &Request) -> io::Result
         client.get_mut().write_all(&frame.to_bytes())?;
         client.get_mut().flush()
     };
-    send(client, frame(1, r#"{"type":"welcome","version":3}"#))?;
-    talk_back(client, send)
+    greet_and_talk(client, send)
 }
 
 /// Agrees to speak WebSocket, with the lines `more` in the answer.
@@ -549,10 +595,11 @@ pub fn upgrade(client: &mut BufReader<Stream>, request: &Request, more: &str) ->
     client.get_mut().write_all(head.as_bytes())
 }
 
-fn talk_back(
-    client: &mut BufReader<Stream>,
-    send: impl Fn(&mut BufReader<Stream>, WsRawFrame) -> io::Result<()>,
+fn greet_and_talk<R: Read>(
+    client: &mut R,
+    send: impl Fn(&mut R, WsRawFrame) -> io::Result<()>,
 ) -> io::Result<()> {
+    send(client, frame(1, r#"{"type":"welcome","version":3}"#))?;
     loop {
         let received = read_ws_frame(client)?;
         assert!(

@@ -66,7 +66,7 @@ On Ubuntu, the boxes need
 
 ```sh
 sudo apt install bubblewrap weston xwayland xdotool imagemagick tesseract-ocr \
-    libnss3-tools dbus curl python3-pil python3-tk
+    libnss3-tools dbus curl nodejs python3-pil python3-tk
 ```
 
 ## Do the tests notice mistakes?

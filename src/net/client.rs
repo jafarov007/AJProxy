@@ -6,10 +6,13 @@ use std::time::{Duration, Instant};
 use super::body::{BodyState, Framing};
 use super::connection::{connect_by, Offer, Stream};
 use super::convert;
+use super::duplex::Line;
 use super::http2::{self, client_left, Failure, StreamBody, Upload, GLANCE};
 use super::http3;
 use super::identity;
-use super::message::{header_has_token, read_head, status_of, Request, Response};
+use super::message::{
+    asks_for_websocket, header_has_token, read_head, status_of, Request, Response,
+};
 use super::upstream::{self, Route};
 use crate::models::Target;
 
@@ -54,6 +57,8 @@ enum Body {
         framing: Framing,
         body: Box<dyn StreamBody>,
     },
+    /// A WebSocket inside of an HTTP/2 connection.
+    Socket(Option<Line>),
 }
 
 impl Client {
@@ -83,6 +88,9 @@ impl Client {
     /// Sends a request and waits for the head of the response.
     pub fn start(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
         let result = match request.version() {
+            "HTTP/2" | "HTTP/2.0" if asks_for_websocket(&request.head) => {
+                self.open_socket(target, request)
+            }
             "HTTP/2" | "HTTP/2.0" => self.start_http2(target, request),
             "HTTP/3" => self.start_http3(target, request),
             _ => self.start_http1(target, request),
@@ -118,12 +126,62 @@ impl Client {
         })
     }
 
+    fn open_socket(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        let (head, body, sender) = self.on_http2(target, |connection| {
+            if !connection.asks_for_sockets(self.timeout) {
+                let text = "the server takes WebSockets only over HTTP/1.1";
+                let error = io::Error::new(io::ErrorKind::Unsupported, text);
+                return Err(Failure::Final(error));
+            }
+            connection.open_socket(target, request, self.timeout)
+        })?;
+        let Some(sender) = sender else {
+            return self.streamed(request, head, Box::new(body));
+        };
+        let peer = None;
+        let line = Line::Part { body, sender, peer };
+        Ok(Exchange {
+            head,
+            body: Body::Socket(Some(line)),
+            ahead: Default::default(),
+            read_timeout: self.timeout,
+        })
+    }
+
+    /// Whether the server takes WebSockets over HTTP/2.
+    pub fn takes_sockets(&self, target: &Target) -> io::Result<bool> {
+        let key = (
+            target.clone(),
+            upstream::route(target)?,
+            identity::version(),
+        );
+        Ok(self.http2_connection(&key)?.asks_for_sockets(self.timeout))
+    }
+
+    /// The same, as far as a connection has already said it.
+    pub fn is_known_to_take_sockets(&self, target: &Target) -> bool {
+        lock(&self.pool.http2)
+            .iter()
+            .any(|((other, ..), connection)| other == target && connection.takes_sockets())
+    }
+
     fn over_http2(
         &self,
         target: &Target,
         request: &Request,
-        mut send: impl FnMut(&http2::Connection) -> Result<(String, http2::Body), Failure>,
+        send: impl FnMut(&http2::Connection) -> Result<(String, http2::Body), Failure>,
     ) -> io::Result<Exchange> {
+        let (head, body) = self.on_http2(target, send)?;
+        self.streamed(request, head, Box::new(body))
+    }
+
+    /// Does something on the connection, and again on a new one if the
+    /// server has not looked at it.
+    fn on_http2<T>(
+        &self,
+        target: &Target,
+        mut send: impl FnMut(&http2::Connection) -> Result<T, Failure>,
+    ) -> io::Result<T> {
         let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
             let key = (
@@ -133,7 +191,7 @@ impl Client {
             );
             let connection = self.http2_connection(&key)?;
             match send(&connection) {
-                Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
+                Ok(done) => return Ok(done),
                 Err(Failure::Final(error)) => return Err(error),
                 // Servers close idle connections.
                 Err(Failure::Unused(error)) => {
@@ -362,14 +420,21 @@ impl Exchange {
         match &self.body {
             Body::Http1 { state, .. } => state.framing(),
             Body::Stream { framing, .. } => *framing,
+            Body::Socket(_) => Framing::Length(0),
         }
     }
 
+    /// Whether both sides may now speak another protocol.
+    pub fn is_upgraded(&self) -> bool {
+        status_of(&self.head) == 101 || matches!(self.body, Body::Socket(_))
+    }
+
     /// Takes over the connection after the server switched protocols.
-    pub fn into_connection(mut self) -> Option<BufReader<Stream>> {
+    pub fn into_line(mut self) -> Option<Line> {
         match &mut self.body {
-            Body::Http1 { connection, .. } => connection.take(),
+            Body::Http1 { connection, .. } => connection.take().map(Line::from),
             Body::Stream { .. } => None,
+            Body::Socket(line) => line.take(),
         }
     }
 
@@ -413,7 +478,7 @@ impl Exchange {
                 connection: Some(connection),
                 ..
             } => state.read(connection, buf),
-            Body::Http1 { .. } => Ok(0),
+            Body::Http1 { .. } | Body::Socket(_) => Ok(0),
             Body::Stream { body, .. } => body.read(buf, self.read_timeout),
         }
     }
@@ -464,7 +529,7 @@ impl Exchange {
     /// Headers that came after the body.
     pub fn trailers(&mut self) -> io::Result<Option<http::HeaderMap>> {
         match &mut self.body {
-            Body::Http1 { .. } => Ok(None),
+            Body::Http1 { .. } | Body::Socket(_) => Ok(None),
             Body::Stream { body, .. } => body.trailers(self.read_timeout),
         }
     }
