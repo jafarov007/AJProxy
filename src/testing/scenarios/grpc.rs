@@ -27,8 +27,8 @@ fn ask(window: &Window, site: &Site, user: &str, method: &str, message: &str) ->
         "TE: trailers",
         "-H",
         &format!("Authorization: Bearer {user}"),
-        "--data-binary",
-        &format!("@{}", file.display()),
+        "-K",
+        &body_from(&file),
         &site.url(&path),
     ];
     window.curl(&[way, &own].concat())
@@ -203,8 +203,8 @@ fn held_messages_are_changed() {
         "Content-Type: application/grpc",
         "-H",
         "Authorization: Bearer ada",
-        "--data-binary",
-        &format!("@{}", message.display()),
+        "-K",
+        &body_from(&message),
         &url,
     ]);
     window.wait_for("Forward");

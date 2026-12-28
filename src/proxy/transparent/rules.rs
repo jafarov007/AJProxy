@@ -59,12 +59,17 @@ pub enum Group {
 }
 
 impl Group {
-    #[cfg(target_os = "linux")]
     pub fn of_this_computer() -> Self {
-        use std::os::unix::fs::MetadataExt;
-        if cfg!(test) {
-            return Self::Slice { user: 1000 };
+        // As for the interfaces.
+        match cfg!(test) {
+            true => Self::Slice { user: 1000 },
+            false => Self::found(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn found() -> Self {
+        use std::os::unix::fs::MetadataExt;
         let user = std::fs::metadata("/proc/self").map_or(0, |own| own.uid());
         let folder = format!("/sys/fs/cgroup/user.slice/user-{user}.slice/user@{user}.service");
         match std::path::Path::new(&folder).is_dir() {
@@ -74,7 +79,7 @@ impl Group {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn of_this_computer() -> Self {
+    fn found() -> Self {
         Self::Users
     }
 }

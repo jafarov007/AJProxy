@@ -170,8 +170,7 @@ fn large_bodies_pass_in_both_directions() {
     );
     let path = crate::storage::dir().join("upload");
     std::fs::write(&path, &expected[..12 << 20]).unwrap();
-    let file = format!("@{}", path.display());
-    let answer = window.curl(&["--data-binary", &file, &site.url("/upload")]);
+    let answer = window.curl(&["-K", &body_from(&path), &site.url("/upload")]);
     assert_eq!(answer.status, 200, "{answer:?}");
     assert!(site.wait_for("/upload").body == expected[..12 << 20]);
     // Only a part is kept, but the real size is shown.

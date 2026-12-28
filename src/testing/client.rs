@@ -83,6 +83,15 @@ pub fn program(name: &str) -> Command {
     Command::new(path)
 }
 
+/// The file for `-K` that makes curl send this file. In an argument, the curl
+/// of Windows would take the sign for a file as its own.
+pub fn body_from(file: &std::path::Path) -> String {
+    let path = file.display().to_string().replace('\\', "/");
+    let config = format!("{path}.curl");
+    std::fs::write(&config, format!("data-binary = \"@{path}\"\n")).unwrap();
+    config
+}
+
 pub fn curl(args: &[&str]) -> Answer {
     let output = program("curl")
         .args([

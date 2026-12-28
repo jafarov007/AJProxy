@@ -31,7 +31,7 @@ fn run(window: &mut Window, count: usize) {
     window.click("Start attack");
     window.wait("the end of the attack", |w| w.app.intruder.attack.is_none());
     let count = crate::ui::kit::thousands(count);
-    window.must_see(&[&format!("{count} of {count}")]);
+    window.wait_for(&format!("{count} of {count}"));
 }
 
 const LOGIN: &str = "POST /login HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=§bob§&pw=§x§";
