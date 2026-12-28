@@ -25,6 +25,10 @@ impl HttpEntry {
         raw_request(&self.method, &self.path, &self.request_headers, &self.request_body)
     }
 
+    pub fn request_head(&self) -> String {
+        raw_request(&self.method, &self.path, &self.request_headers, "")
+    }
+
     pub fn raw_response(&self) -> String {
         join_message(&self.response_headers, &self.response_body)
     }
@@ -97,7 +101,7 @@ impl Target {
 #[derive(Clone, Debug)]
 pub struct OutgoingRequest {
     pub target: Target,
-    pub raw: String,
+    pub draft: crate::net::Draft,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

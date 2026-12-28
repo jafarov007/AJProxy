@@ -134,17 +134,25 @@ pub struct BruteResult {
     pub duration_ms: u64,
 }
 
-#[derive(Clone, Debug)]
 pub struct RepeaterTab {
     pub name: String,
     pub target_host: String,
     pub target_port: String,
     pub protocol: String,
     pub is_tls: bool,
-    pub request_text: String,
-    pub response_text: String,
-    pub status: RepeaterStatus,
-    pub response_time_ms: u64,
+    pub draft: crate::net::Draft,
+    pub fix_content_length: bool,
+    pub in_flight: Option<crate::repeater::InFlight>,
+    pub answer: Option<RepeaterAnswer>,
+}
+
+/// The last answer, prepared for display.
+pub struct RepeaterAnswer {
+    pub text: String,
+    pub status: u16,
+    pub size: usize,
+    pub duration_ms: u64,
+    pub is_error: bool,
 }
 
 impl RepeaterTab {
@@ -155,16 +163,24 @@ impl RepeaterTab {
             target_port: "443".into(),
             protocol: "HTTP/1.1".into(),
             is_tls: true,
-            request_text: "GET / HTTP/1.1\r\nAccept: */*\r\n\r\n".into(),
-            response_text: String::new(),
-            status: RepeaterStatus::Ready,
-            response_time_ms: 0,
+            draft: crate::net::Draft {
+                text: "GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n".into(),
+                binary_body: None,
+            },
+            fix_content_length: true,
+            in_flight: None,
+            answer: None,
+        }
+    }
+
+    pub fn target(&self) -> super::http::Target {
+        super::http::Target {
+            host: self.target_host.trim().to_string(),
+            port: self.target_port.trim().to_string(),
+            is_tls: self.is_tls,
         }
     }
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum RepeaterStatus { #[default] Ready, Sending, Done, Error }
 
 #[derive(Clone, Debug, Default)]
 pub struct DecoderState {

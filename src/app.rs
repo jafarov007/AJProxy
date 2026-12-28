@@ -3,6 +3,7 @@ use egui::{self, CentralPanel, Frame, Key, Margin, Modifiers, SidePanel, Stroke,
 use std::collections::HashMap;
 
 use crate::models::*;
+use crate::net::{message::split_text, Draft};
 use crate::theme::*;
 use crate::ui::widgets::show_toast;
 use crate::ui::{
@@ -155,25 +156,30 @@ impl AJProxyApp {
     }
 
     fn open_in(&mut self, tool: Tool, mut request: OutgoingRequest) {
-        request.raw = origin_form(&request.raw);
+        request.draft.text = origin_form(&request.draft.text);
         match tool {
             Tool::Repeater => {
-                let raw = crate::proxy::filters::apply_header_injection_rules(
+                let (head, body) = split_text(&request.draft.text);
+                let head = crate::proxy::filters::apply_header_injection_rules(
                     &request.target.host,
-                    request.raw,
+                    head.to_string(),
                 );
+                let text = format!("{}\r\n\r\n{body}", head.trim_end_matches(['\r', '\n']));
                 let mut tab = RepeaterTab::blank(self.repeater_tabs.len() + 1);
                 tab.target_host = request.target.host;
                 tab.target_port = request.target.port;
                 tab.is_tls = request.target.is_tls;
-                tab.request_text = raw;
+                tab.draft = Draft {
+                    text,
+                    ..request.draft
+                };
                 self.repeater_tabs.push(tab);
                 self.active_repeater_tab = self.repeater_tabs.len() - 1;
                 self.active_tab = Tab::Repeater;
             }
             Tool::Intruder => {
                 self.bruteforce_state.target_url = request.target.url();
-                self.bruteforce_state.body_template = request.raw;
+                self.bruteforce_state.body_template = request.draft.text;
                 self.active_tab = Tab::BruteForce;
             }
         }
@@ -187,7 +193,7 @@ impl AJProxyApp {
             .and_then(|entry| {
                 Some(OutgoingRequest {
                     target: Target::from_url(&entry.url)?,
-                    raw: entry.raw_request(),
+                    draft: Draft::new(&entry.request_head(), entry.request_body.as_bytes()),
                 })
             });
         if let Some(request) = request {
