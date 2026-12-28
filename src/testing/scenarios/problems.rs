@@ -30,7 +30,8 @@ fn programs_that_refuse_the_certificate_are_named() {
     window.must_see(&[
         "A program refused the certificate of AJProxy for 127.0.0.1",
         "2 times",
-        "Its reason: unknown ca",
+        // What it says depends on the version of the program.
+        "Its reason: ",
     ]);
     assert!(file().contains("refused the certificate of AJProxy for 127.0.0.1"));
 
