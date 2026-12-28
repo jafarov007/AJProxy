@@ -12,6 +12,7 @@ pub mod http3;
 pub mod identity;
 pub mod message;
 pub mod together;
+pub mod upload;
 pub mod upstream;
 
 pub use client::Client;

@@ -16,6 +16,7 @@ mod extensions;
 mod graphql;
 mod grpc;
 mod history;
+mod http3;
 mod intercept;
 mod intruder;
 mod load;

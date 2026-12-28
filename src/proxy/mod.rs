@@ -5,6 +5,7 @@ pub mod handler;
 pub mod history;
 pub mod holding;
 pub mod http2;
+pub mod http3;
 pub mod landing;
 pub mod listener;
 pub mod transparent;

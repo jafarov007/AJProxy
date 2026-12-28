@@ -2,26 +2,33 @@
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use h3::client::{RequestStream, SendRequest};
 use h3::error::{Code, StreamError};
-use h3_quinn::{OpenStreams, RecvStream};
+use h3_quinn::{OpenStreams, RecvStream, SendStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use super::connection::addresses;
 use super::convert;
-use super::http2::{runtime, wait_for, Failure, StreamBody};
+use super::http2::{client_left, runtime, wait_for, Failure, StreamBody, GLANCE};
 use super::identity;
 use super::message::Request;
+use super::upload::{Incoming, Outgoing, Rest, Upload};
 use crate::models::Target;
 
 /// Servers without HTTP/3 do not answer at all, so do not wait too long.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The two directions of a request, seen from here.
+pub type ToServer = RequestStream<SendStream<Bytes>, Bytes>;
+pub type FromServer = RequestStream<RecvStream, Bytes>;
+pub type ToClient = h3::server::RequestStream<SendStream<Bytes>, Bytes>;
+pub type FromClient = h3::server::RequestStream<RecvStream, Bytes>;
 
 #[derive(Clone)]
 pub struct Connection {
@@ -29,7 +36,7 @@ pub struct Connection {
     sender: SendRequest<OpenStreams, Bytes>,
 }
 
-fn to_io(error: impl std::fmt::Display) -> io::Error {
+pub fn to_io(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
 
@@ -66,6 +73,11 @@ impl Connection {
         Err(last_error)
     }
 
+    #[cfg(test)]
+    pub fn sender(&self) -> SendRequest<OpenStreams, Bytes> {
+        self.sender.clone()
+    }
+
     /// Whether new requests can still use the connection.
     pub fn is_open(&self) -> bool {
         self.quic.close_reason().is_none()
@@ -95,15 +107,46 @@ impl Connection {
             let response = download.recv_response().await;
             let (parts, ()) = response.map_err(failure)?.into_parts();
             let head = convert::response_head("HTTP/3", &parts);
-            Ok((
-                head,
-                Body {
-                    stream: download,
-                    current: Bytes::new(),
-                },
-            ))
+            Ok((head, Body::new(download)))
         });
         result.unwrap_or_else(|error| Err(Failure::Final(error)))
+    }
+
+    /// Sends a request whose client is not done with it, and waits for the
+    /// head of the response as long as the client does. Takes the upload
+    /// once nothing can be tried again.
+    pub fn send_open(
+        &self,
+        target: &Target,
+        request: &Request,
+        upload: &mut Option<Upload>,
+        has_left: &mut dyn FnMut() -> bool,
+    ) -> Result<(String, Body), Failure> {
+        let message = convert::to_request(target, request).map_err(Failure::Final)?;
+        let mut sender = self.sender.clone();
+        let stream = wait_for(CONNECT_TIMEOUT, sender.send_request(message));
+        let stream = stream.map_err(Failure::Final)?;
+        let (server, mut download) = stream.map_err(|e| Failure::Unused(to_io(e)))?.split();
+        if let Some(upload) = upload.take() {
+            let first = Bytes::copy_from_slice(&request.body);
+            runtime().spawn(upload.pass_on(first, Outgoing::Http3(Box::new(server))));
+        }
+        let mut response = Box::pin(async move {
+            let response = download.recv_response().await;
+            response.map(|response| (response, download))
+        });
+        let (response, download) = loop {
+            match wait_for(GLANCE, &mut response) {
+                Ok(result) => break result.map_err(|e| Failure::Final(to_io(e)))?,
+                Err(_) if has_left() => return Err(Failure::Final(client_left())),
+                Err(_) => {}
+            }
+        };
+        let (parts, ()) = response.into_parts();
+        Ok((
+            convert::response_head("HTTP/3", &parts),
+            Body::new(download),
+        ))
     }
 }
 
@@ -118,17 +161,32 @@ fn failure(error: StreamError) -> Failure {
     }
 }
 
-async fn connect(address: SocketAddr, target: &Target) -> io::Result<Connection> {
-    let own = match address {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+/// All connections share a socket for each kind of address. One for each would
+/// need megabytes, which the system hardly gets back.
+fn endpoint(to: SocketAddr, is_new: bool) -> io::Result<quinn::Endpoint> {
+    static SHARED: Mutex<[Option<quinn::Endpoint>; 2]> = Mutex::new([None, None]);
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (place, own) = match to {
+        SocketAddr::V4(_) => (&mut shared[0], (Ipv4Addr::UNSPECIFIED, 0).into()),
+        SocketAddr::V6(_) => (&mut shared[1], (Ipv6Addr::UNSPECIFIED, 0).into()),
     };
-    let endpoint = quinn::Endpoint::client(own)?;
-    let quic = endpoint
-        .connect_with(tls_config(target)?, address, target.host_name())
-        .map_err(to_io)?
-        .await
-        .map_err(to_io)?;
+    match place {
+        Some(endpoint) if !is_new => Ok(endpoint.clone()),
+        _ => Ok(place.insert(quinn::Endpoint::client(own)?).clone()),
+    }
+}
+
+async fn connect(address: SocketAddr, target: &Target) -> io::Result<Connection> {
+    let config = tls_config(target)?;
+    let begin = |endpoint: quinn::Endpoint| {
+        endpoint.connect_with(config.clone(), address, target.host_name())
+    };
+    let connecting = match begin(endpoint(address, false)?) {
+        // Its socket failed, for example while the network changed.
+        Err(quinn::ConnectError::EndpointStopping) => begin(endpoint(address, true)?),
+        result => result,
+    };
+    let quic = connecting.map_err(to_io)?.await.map_err(to_io)?;
     let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
         .await
         .map_err(to_io)?;
@@ -206,33 +264,56 @@ impl ServerCertVerifier for AcceptAll {
     }
 }
 
-/// The body of a response that is being received.
-pub struct Body {
-    stream: RequestStream<RecvStream, Bytes>,
+/// The body of a message that is being received.
+pub struct Body<S = FromServer> {
+    stream: S,
     current: Bytes,
 }
 
-impl StreamBody for Body {
-    fn is_empty(&self) -> bool {
-        // Only known after trying to read.
-        false
-    }
-
-    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        while self.current.is_empty() {
-            let next = wait_for(timeout, self.stream.recv_data())?.map_err(to_io)?;
-            let Some(mut data) = next else { return Ok(0) };
-            self.current = data.copy_to_bytes(data.remaining());
+impl<S> Body<S> {
+    pub fn new(stream: S) -> Self {
+        Self {
+            stream,
+            current: Bytes::new(),
         }
-        let read = buf.len().min(self.current.len());
-        self.current.copy_to_slice(&mut buf[..read]);
-        Ok(read)
-    }
-
-    fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>> {
-        wait_for(timeout, self.stream.recv_trailers())?.map_err(to_io)
     }
 }
+
+impl Rest for Body<FromClient> {
+    fn into_rest(self) -> (Bytes, Incoming) {
+        (self.current, Incoming::Http3(Box::new(self.stream)))
+    }
+}
+
+/// The library has a type for each side, which do the same.
+macro_rules! stream_body {
+    ($side:ty) => {
+        impl StreamBody for Body<$side> {
+            fn is_empty(&self) -> bool {
+                // Only known after trying to read.
+                false
+            }
+
+            fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+                while self.current.is_empty() {
+                    let next = wait_for(timeout, self.stream.recv_data())?.map_err(to_io)?;
+                    let Some(mut data) = next else { return Ok(0) };
+                    self.current = data.copy_to_bytes(data.remaining());
+                }
+                let read = buf.len().min(self.current.len());
+                self.current.copy_to_slice(&mut buf[..read]);
+                Ok(read)
+            }
+
+            fn trailers(&mut self, timeout: Duration) -> io::Result<Option<http::HeaderMap>> {
+                wait_for(timeout, self.stream.recv_trailers())?.map_err(to_io)
+            }
+        }
+    };
+}
+
+stream_body!(FromServer);
+stream_body!(FromClient);
 
 #[cfg(test)]
 pub mod tests {
@@ -244,6 +325,46 @@ pub mod tests {
     /// Echoes the body after its request head, and sends trailers.
     pub fn origin() -> Target {
         origin_for(None)
+    }
+
+    /// How many clients have left a page that never ends.
+    pub static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    async fn special(
+        path: &str,
+        mut stream: h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
+    ) {
+        let head = convert::to_response("HTTP/3 200\r\ncontent-type: text/plain").unwrap();
+        stream.send_response(head).await.unwrap();
+        match path {
+            "/special/endless" => {
+                stream.send_data("begin".into()).await.unwrap();
+                // Silent, so only an empty piece shows whether somebody is there.
+                while stream.send_data(Bytes::new()).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            "/special/broken" => {
+                stream.send_data("half of ".into()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+            }
+            // Answers each piece as it comes.
+            "/special/talk" => {
+                while let Ok(Some(mut part)) = stream.recv_data().await {
+                    let part = part.copy_to_bytes(part.remaining());
+                    let answer = format!("heard {}", String::from_utf8_lossy(&part));
+                    stream.send_data(answer.into()).await.unwrap();
+                }
+                let sent = stream.recv_trailers().await.unwrap_or_default();
+                let mut trailers = sent.unwrap_or_default();
+                trailers.insert("grpc-status", "0".parse().unwrap());
+                stream.send_trailers(trailers).await.unwrap();
+                stream.finish().await.unwrap();
+            }
+            _ => panic!("there is no {path}"),
+        }
     }
 
     /// With an authority, only its clients get in.
@@ -300,6 +421,9 @@ pub mod tests {
                         tokio::spawn(async move {
                             let (request, mut stream) = request.resolve_request().await.unwrap();
                             let (parts, ()) = request.into_parts();
+                            if parts.uri.path().starts_with("/special/") {
+                                return special(parts.uri.path(), stream).await;
+                            }
                             let mut data = convert::request_head("HTTP/3", &parts).into_bytes();
                             while let Some(mut part) = stream.recv_data().await.unwrap() {
                                 data.extend_from_slice(&part.copy_to_bytes(part.remaining()));

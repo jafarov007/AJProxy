@@ -19,6 +19,7 @@ what. `cargo test` alone runs the unit tests and all scenarios.
 | Requests sent at once, `net/together.rs` | The test site notes when the last byte of each request came. The ends of HTTP/1.1 and HTTP/2 requests have to arrive within 20 ms of each other. A gift card on the site can be redeemed once, but has a gap of 30 ms between looking and writing: sent one by one only the first request gets the money, sent at once all ten do. |
 | Active scan, `scenarios/probe.rs` | The test site has pages with one problem each, and next to them pages that look nearly the same and have none. Each problem must be found, and a single finding on a safe page is an error. The site counts what it receives: never more than announced, nothing after a stop, and nothing at all without leave. |
 | Transparent listeners, `scenarios/transparent.rs` | Real `nftables` rules in a network of their own, made with `unshare`. The network of the computer is not touched. Another device and the internet are further networks behind it. |
+| Programs that speak HTTP/3, `proxy/http3.rs` and `scenarios/http3.rs` | A client connects to AJProxy itself, as no rule of the system can send it there yet. Bodies in both directions, calls where both sides talk, answers that break off, clients that leave, and packets of random bytes. |
 | Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
 | Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
 | Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
@@ -43,8 +44,11 @@ The boxes have no network and do not see your files. The internet is
   systems are untested.
 - Wayland without X11, screens with other scales in the finished program, and
   screen readers.
-- HTTP/3 with programs that others wrote. The tests use servers of the same
-  library.
+- HTTP/3 with programs that others wrote is not part of the script. On 28
+  December 2026, Chrome 158 and the Python library aioquic 1.10 were tried by
+  hand, also with packets that were lost, late and out of order. Chrome reports
+  large answers with trailers as failed, without AJProxy as well. Firefox was
+  not tried.
 - gRPC with other programs is not part of the script. All kinds of calls were
   tried by hand with the Python library of gRPC 1.86 on 27 December 2026.
 - Races over the internet. The requests sent at once only travel within this

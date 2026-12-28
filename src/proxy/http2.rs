@@ -20,16 +20,17 @@ use crate::net::body::Framing;
 use crate::net::connection::Stream;
 use crate::net::convert;
 use crate::net::duplex::Line;
-use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody, Upload};
+use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody};
 use crate::net::message::{header, remove_header, status_of, Request};
+use crate::net::upload::{Rest, Upload};
 use crate::net::Client;
 
-const IDLE: Duration = Duration::from_secs(300);
+pub(super) const IDLE: Duration = Duration::from_secs(300);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// Silence after which a request without a length counts as open.
 const PAUSE: Duration = Duration::from_secs(1);
 const CALL_PAUSE: Duration = Duration::from_millis(100);
-const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Serves a connection until it ends, every request on its own thread.
 ///
@@ -190,7 +191,10 @@ fn serve_socket(
 /// Reads the body. If the client stops in the middle without saying how much
 /// will come, it may wait for an answer first. Then the rest is returned as
 /// well, to be passed on as it comes.
-fn receive(head: &str, mut body: Body) -> io::Result<(Vec<u8>, Option<Upload>)> {
+pub(super) fn receive(
+    head: &str,
+    mut body: impl StreamBody + Rest,
+) -> io::Result<(Vec<u8>, Option<Upload>)> {
     let is_call = handler::is_call(head);
     let patience = match header(head, "content-length") {
         Some(_) => UPLOAD_TIMEOUT,

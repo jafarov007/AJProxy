@@ -8,12 +8,13 @@ use super::body::{BodyState, Framing};
 use super::connection::{connect_by, Offer, Stream};
 use super::convert;
 use super::duplex::Line;
-use super::http2::{self, client_left, Failure, StreamBody, Upload, GLANCE};
+use super::http2::{self, client_left, Failure, StreamBody, GLANCE};
 use super::http3;
 use super::identity;
 use super::message::{
     asks_for_websocket, header_has_token, read_head, status_of, Request, Response,
 };
+use super::upload::Upload;
 use super::upstream::{self, Route};
 use crate::models::Target;
 
@@ -125,8 +126,8 @@ impl Client {
         result.map_err(|error| explain(target, error))
     }
 
-    /// Sends a request that its client is still sending, which only works
-    /// with HTTP/2. Ends when `has_left` says that nobody waits any more.
+    /// Sends a request that its client is still sending, which HTTP/1.1 cannot
+    /// do. Ends when `has_left` says that nobody waits any more.
     pub fn start_open(
         &self,
         target: &Target,
@@ -134,16 +135,19 @@ impl Client {
         upload: Upload,
         has_left: &mut dyn FnMut() -> bool,
     ) -> io::Result<Exchange> {
-        if !matches!(request.version(), "HTTP/2" | "HTTP/2.0") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the client is still sending, and only HTTP/2 can pass that on",
-            ));
-        }
         let mut upload = Some(upload);
-        let result = self.over_http2(target, request, |connection| {
-            connection.send_open(target, request, &mut upload, self.timeout, has_left)
-        });
+        let result = match request.version() {
+            "HTTP/2" | "HTTP/2.0" => self.over_http2(target, request, |connection| {
+                connection.send_open(target, request, &mut upload, self.timeout, has_left)
+            }),
+            "HTTP/3" => self.over_http3(target, request, |connection| {
+                connection.send_open(target, request, &mut upload, has_left)
+            }),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the client is still sending, and HTTP/1.1 cannot pass that on",
+            )),
+        };
         result.map_err(|error| explain(target, error))
     }
 
@@ -288,6 +292,17 @@ impl Client {
     }
 
     fn start_http3(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        self.over_http3(target, request, |connection| {
+            connection.send(target, request, self.timeout)
+        })
+    }
+
+    fn over_http3(
+        &self,
+        target: &Target,
+        request: &Request,
+        mut send: impl FnMut(&http3::Connection) -> Result<(String, http3::Body), Failure>,
+    ) -> io::Result<Exchange> {
         if upstream::route(target)? != Route::Direct {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -298,7 +313,7 @@ impl Client {
         let mut last_error: Option<io::Error> = None;
         for _ in 0..2 {
             let connection = self.http3_connection(target, http3::CONNECT_TIMEOUT)?;
-            match connection.send(target, request, self.timeout) {
+            match send(&connection) {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 Err(Failure::Unused(error)) => {

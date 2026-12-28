@@ -87,7 +87,7 @@ pub fn handle_redirected(
     decrypt_tls(client, target, Some(address), protocol);
 }
 
-fn client_for(target: &Target, address: Option<SocketAddr>) -> Client {
+pub(super) fn client_for(target: &Target, address: Option<SocketAddr>) -> Client {
     let client = Client::new(handler::RESPONSE_TIMEOUT);
     match address {
         Some(address) => client.at(target, address),

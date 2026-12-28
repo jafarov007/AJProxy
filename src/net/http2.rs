@@ -17,6 +17,7 @@ use tokio::runtime::Runtime;
 use super::connection::Stream;
 use super::convert;
 use super::message::Request;
+use super::upload::{Incoming, Outgoing, Rest, Upload};
 use crate::models::Target;
 
 /// Bytes that a peer may send before we have read them.
@@ -373,7 +374,7 @@ impl Connection {
             .map_err(|error| Failure::Final(to_io(error)))?;
         if let Some(upload) = upload.take() {
             let first = Bytes::copy_from_slice(&request.body);
-            runtime().spawn(upload.pass_on(first, server));
+            runtime().spawn(upload.pass_on(first, Outgoing::Http2(server)));
         }
         let response = loop {
             match wait_for(GLANCE, &mut response) {
@@ -508,91 +509,6 @@ pub fn client_left() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, "the client ended it")
 }
 
-/// The rest of a request that its client is still sending, as in gRPC calls
-/// where both sides talk at the same time.
-pub struct Upload {
-    client: RecvStream,
-    copy: UploadCopy,
-}
-
-/// What has passed of an upload.
-#[derive(Clone, Default)]
-pub struct UploadCopy(Arc<(Mutex<Passed>, Condvar)>);
-
-#[derive(Default)]
-struct Passed {
-    data: Vec<u8>,
-    limit: usize,
-    is_over: bool,
-}
-
-impl UploadCopy {
-    fn passed(&self) -> MutexGuard<'_, Passed> {
-        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The start of the data. Waits a moment for the end, as the last bytes
-    /// may still be on their way when the response is complete.
-    pub fn take(&self) -> Vec<u8> {
-        let (_, over) = &*self.0;
-        let mut passed = over
-            .wait_timeout_while(self.passed(), GLANCE, |passed| !passed.is_over)
-            .map_or_else(|error| error.into_inner().0, |(passed, _)| passed);
-        // Nobody looks at what still comes.
-        passed.limit = 0;
-        std::mem::take(&mut passed.data)
-    }
-}
-
-impl Upload {
-    /// Keeps up to `limit` bytes for display.
-    pub fn new(client: RecvStream, limit: usize) -> Self {
-        let copy = UploadCopy::default();
-        copy.passed().limit = limit;
-        Self { client, copy }
-    }
-
-    pub fn copy(&self) -> UploadCopy {
-        self.copy.clone()
-    }
-
-    /// Sends what comes from the client, after the `first` bytes, and as
-    /// fast as the server reads.
-    async fn pass_on(mut self, first: Bytes, mut server: SendStream<Bytes>) {
-        if self.pass_all(first, &mut server).await.is_err() {
-            // The client has left, or the server wants no more.
-            server.send_reset(h2::Reason::CANCEL);
-        }
-        self.copy.passed().is_over = true;
-        self.copy.0 .1.notify_all();
-    }
-
-    async fn pass_all(
-        &mut self,
-        first: Bytes,
-        server: &mut SendStream<Bytes>,
-    ) -> Result<(), h2::Error> {
-        send_all(server, first).await?;
-        while let Some(data) = self.client.data().await {
-            let data = data?;
-            {
-                let mut passed = self.copy.passed();
-                let keep = data
-                    .len()
-                    .min(passed.limit.saturating_sub(passed.data.len()));
-                passed.data.extend_from_slice(&data[..keep]);
-            }
-            let length = data.len();
-            send_all(server, data).await?;
-            self.client.flow_control().release_capacity(length)?;
-        }
-        match self.client.trailers().await? {
-            Some(trailers) => server.send_trailers(trailers),
-            None => server.send_data(Bytes::new(), true),
-        }
-    }
-}
-
 fn is_unused(error: &h2::Error) -> bool {
     error.reason() == Some(h2::Reason::REFUSED_STREAM)
         || error.is_go_away() && error.is_remote() && error.reason() == Some(h2::Reason::NO_ERROR)
@@ -613,10 +529,9 @@ impl Body {
     }
 }
 
-impl Body {
-    /// What has arrived but was not read, and the rest.
-    pub fn into_rest(self) -> (Bytes, RecvStream) {
-        (self.current, self.stream)
+impl Rest for Body {
+    fn into_rest(self) -> (Bytes, Incoming) {
+        (self.current, Incoming::Http2(self.stream, 0))
     }
 }
 
