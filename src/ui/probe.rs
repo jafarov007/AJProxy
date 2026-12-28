@@ -299,14 +299,11 @@ fn details(ui: &mut Ui, rect: Rect, state: &mut ProbeState, i: usize) -> Option<
     });
     let at = rest.min + vec2(18.0, 0.0);
     let width = rest.width() - 36.0;
-    let sure = match own.is_sure {
-        true => "Seen twice with different values.",
-        false => "Check this by hand.",
-    };
-    let sure = if own.check == Check::Database && own.is_sure {
-        "Seen twice."
-    } else {
-        sure
+    let sure = match own.check {
+        _ if !own.is_sure => "Check this by hand.",
+        Check::Database => "Seen twice.",
+        Check::Condition => "Seen three times with different numbers.",
+        _ => "Seen twice with different values.",
     };
     let text = format!("{} {} {sure}", own.check.why(), own.note);
     let mut y = at.y;

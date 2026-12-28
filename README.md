@@ -177,7 +177,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 </p>
 
 - Tests **one request that you choose**, from History or Repeater, on the **Active scan** page of the Scanner
-- Looks for three problems: input that becomes part of the page (XSS), redirects to any other site, and input that reaches the database query (SQL injection)
+- Looks for four problems: input that becomes part of the page (XSS), redirects to any other site, and input that reaches the database query (SQL injection), seen by an error or, if none is shown, by a different answer to a true and a false condition
 - Shows the plan before anything is sent: which values are changed, what is looked for, how fast, and how many requests that takes at most
 - Only goes to hosts that you have allowed by name, waits longer if the server asks for it, and stops at once
 - Requests that may change something, such as POST or a GraphQL mutation, wait until you agree
