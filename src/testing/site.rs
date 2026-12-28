@@ -114,6 +114,12 @@ impl Site {
         Self::start(true, true, false, Sockets::Http1)
     }
 
+    /// Without TLS, with HTTP/2 for clients that begin with it, as many
+    /// servers for gRPC inside of a network do.
+    pub fn open_http2() -> Self {
+        Self::start(false, true, false, Sockets::Http1)
+    }
+
     /// The same, but only for clients with a certificate.
     pub fn for_members() -> Self {
         Self::start(true, true, true, Sockets::Http1)
@@ -404,7 +410,12 @@ impl Shared {
                 }
             }
         };
-        if stream.is_http2() {
+        let begins_with_http2 = self.has_http2 && {
+            let mut start = [0; 4];
+            let read = stream.tcp().peek(&mut start);
+            read.is_ok_and(|read| read == 4) && &start == b"PRI "
+        };
+        if stream.is_http2() || begins_with_http2 {
             return self.serve_http2(stream);
         }
         if self.sockets == Sockets::Http2 {

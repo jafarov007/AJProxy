@@ -9,14 +9,18 @@ use crate::ui::dialog::pretended;
 const SHOP: &str = "/shop.v1.Orders/";
 
 fn ask(window: &Window, site: &Site, user: &str, method: &str, message: &str) -> Answer {
+    let way: &[&str] = match site.url("").starts_with("https") {
+        true => &["--http2"],
+        // Programs that use gRPC ask proxies for a tunnel here, too.
+        false => &["--http2-prior-knowledge", "--proxytunnel"],
+    };
     let schema = Schema::from_descriptors(orders_grpc::SCHEMA).unwrap();
     let path = format!("{SHOP}{method}");
     let input = schema.type_of(&path, true).unwrap();
     let body = grpc::body_of(&schema, input, message).unwrap();
     let file = home::home_dir().unwrap().join("message");
     std::fs::write(&file, body).unwrap();
-    window.curl(&[
-        "--http2",
+    let own = [
         "-H",
         "Content-Type: application/grpc",
         "-H",
@@ -26,7 +30,51 @@ fn ask(window: &Window, site: &Site, user: &str, method: &str, message: &str) ->
         "--data-binary",
         &format!("@{}", file.display()),
         &site.url(&path),
-    ])
+    ];
+    window.curl(&[way, &own].concat())
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn calls_without_tls_are_read_and_sent_as_well() {
+    let site = Site::open_http2();
+    let mut window = Window::open();
+    let answer = ask(&window, &site, "ada", "Refund", REFUND);
+    assert_eq!((answer.status, answer.error.as_str()), (200, ""));
+    window.wait("the history", |w| w.app.history.entries.len() == 1);
+    window.go("History");
+    let row = window.topmost("/shop.v1.Orders/Refund");
+    window.click_at(row);
+    window.must_see(&["1: 1042\n2 {\n  1: \"EUR\"\n  2 double: 12.5\n}\n3: \"damaged\""]);
+
+    window.right_click_at(row);
+    window.click("Send to Repeater");
+    window.edit("2 double: 12.5", "2 double: 13.5");
+    window.click("Send");
+    window.wait("the request", |_| site.received_at(SHOP).len() == 2);
+    // The server tells its schema this way, too.
+    window.click("Get schema");
+    window.wait_for("currency: \"EUR\"");
+
+    // Held and changed on its way.
+    window.go("Intercept");
+    window.click("Intercept off");
+    std::thread::scope(|scope| {
+        let (own, site) = (window.port(), &site);
+        let client = scope.spawn(move || {
+            let proxy = format!("http://127.0.0.1:{own}");
+            curl(&[
+                "-x",
+                &proxy,
+                "--http2-prior-knowledge",
+                "--proxytunnel",
+                &site.url("/held"),
+            ])
+        });
+        window.wait_for("GET to 127.0.0.1");
+        window.click("Forward");
+        assert_eq!(client.join().unwrap().status, 200);
+    });
 }
 
 const REFUND: &str = "order_id: 1042 amount { currency: 'EUR' amount: 12.5 } reason: 'damaged'";
