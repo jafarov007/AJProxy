@@ -189,7 +189,7 @@ fn event_streams_arrive_while_they_run() {
     let site = Site::http();
     let window = Window::open();
     let proxy = format!("http://127.0.0.1:{}", window.port());
-    let mut child = std::process::Command::new("curl")
+    let mut child = program("curl")
         .args(["-sN", "--noproxy", "", "-x", &proxy, &site.url("/events")])
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -341,7 +341,7 @@ fn hosts_that_must_not_be_decrypted_are_left_alone() {
 #[ignore = "a scenario"]
 fn calls_can_go_on_while_they_are_answered() {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let site = Site::http2();
     let mut window = Window::open();
@@ -353,7 +353,7 @@ fn calls_can_go_on_while_they_are_answered() {
     window.click("Request Body");
     window.go("Intercept");
     window.click("Intercept off");
-    let mut curl = Command::new("curl")
+    let mut curl = program("curl")
         .args(window.proxy_args())
         .args(["-sSN", "--http2", "--noproxy", "", "--max-time", "60"])
         .args(["-X", "POST", "-H", "Content-Type: application/grpc"])

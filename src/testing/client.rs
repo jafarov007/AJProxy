@@ -67,8 +67,25 @@ pub fn at_most(time: Duration) -> Duration {
     }
 }
 
+/// A program that most systems have. The curl of Windows itself knows neither
+/// HTTP/2 nor certificates of its own, and its bash is for Linux, so there the
+/// ones of Git are used.
+pub fn program(name: &str) -> Command {
+    let git = std::path::Path::new(r"C:\Program Files\Git");
+    let own = match name {
+        "curl" => git.join(r"mingw64\bin\curl.exe"),
+        name => git.join("bin").join(format!("{name}.exe")),
+    };
+    let mut command = match cfg!(windows) && own.exists() {
+        true => Command::new(own),
+        false => Command::new(name),
+    };
+    command.env("CURL_SSL_BACKEND", "openssl");
+    command
+}
+
 pub fn curl(args: &[&str]) -> Answer {
-    let output = Command::new("curl")
+    let output = program("curl")
         .args([
             "-sS",
             "-i",

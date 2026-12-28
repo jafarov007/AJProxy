@@ -78,7 +78,7 @@ fn an_error_of_the_program_is_told_and_the_rest_goes_on() {
     let _ = std::thread::spawn(|| panic!("a secret from the traffic")).join();
     window.wait_for("1 problem");
     window.click(icon::WARNING);
-    window.must_see(&["An error in AJProxy itself", "scenarios/problems.rs:"]);
+    window.must_see(&["An error in AJProxy itself", "problems.rs:"]);
     window.must_not_see(&["secret"]);
     assert!(file().contains("An error in AJProxy itself") && !file().contains("secret"));
     window.key(egui::Key::Escape);
