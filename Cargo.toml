@@ -45,6 +45,9 @@ html5gum = "0.9"
 gtk = "0.19"
 webkit2gtk = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 raster = { path = "tools/raster" }
 

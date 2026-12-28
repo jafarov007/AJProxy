@@ -8,7 +8,13 @@ fn strict(window: &Window, site: &Site, path: &str) -> Answer {
     let proxy = format!("http://127.0.0.1:{}", window.port());
     let server = site.certificate();
     let server = server.to_str().unwrap();
-    curl(&["-x", &proxy, "--cacert", server, &site.url(path)])
+    curl(
+        &[
+            &["-x", &proxy, "--cacert", server, &site.url(path)],
+            &OLD_TLS[..],
+        ]
+        .concat(),
+    )
 }
 
 fn file() -> String {
@@ -30,7 +36,8 @@ fn programs_that_refuse_the_certificate_are_named() {
     window.must_see(&[
         "A program refused the certificate of AJProxy for 127.0.0.1",
         "2 times",
-        "Its reason: unknown ca",
+        // What it says depends on the version of the program.
+        "Its reason: ",
     ]);
     assert!(file().contains("refused the certificate of AJProxy for 127.0.0.1"));
 
@@ -77,7 +84,7 @@ fn an_error_of_the_program_is_told_and_the_rest_goes_on() {
     let _ = std::thread::spawn(|| panic!("a secret from the traffic")).join();
     window.wait_for("1 problem");
     window.click(icon::WARNING);
-    window.must_see(&["An error in AJProxy itself", "scenarios/problems.rs:"]);
+    window.must_see(&["An error in AJProxy itself", "problems.rs:"]);
     window.must_not_see(&["secret"]);
     assert!(file().contains("An error in AJProxy itself") && !file().contains("secret"));
     window.key(egui::Key::Escape);

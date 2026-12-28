@@ -30,7 +30,7 @@ fn click_around(seed: u32) {
     // Browsers and password dialogs must not open. There are no programs here.
     let folder = home::home_dir().unwrap().join("bin");
     std::fs::create_dir_all(&folder).unwrap();
-    let curl = std::process::Command::new("sh")
+    let curl = program("sh")
         .args(["-c", "command -v curl"])
         .output()
         .unwrap();
@@ -168,7 +168,7 @@ fn click_around(seed: u32) {
     );
     // Nothing waits for anything, so even a busy computer is faster.
     assert!(
-        slowest.0 < 1500,
+        slowest.0 < at_most(std::time::Duration::from_millis(1500)).as_millis(),
         "three pictures took {} ms: {}",
         slowest.0,
         slowest.1

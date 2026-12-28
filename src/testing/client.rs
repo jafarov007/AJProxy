@@ -54,8 +54,37 @@ impl Answer {
     }
 }
 
+/// The curl of macOS cannot say in TLS 1.3 that it has no certificate, and the
+/// test site asks everybody for one. For requests that go right to the site.
+pub const OLD_TLS: [&str; 2] = ["--tls-max", "1.2"];
+
+/// How long something may take. Computers of GitHub are slow and shared, so
+/// there it only shows what hangs.
+pub fn at_most(time: Duration) -> Duration {
+    match std::env::var_os("CI") {
+        Some(_) => time * 12,
+        None => time,
+    }
+}
+
+/// A program that most systems have. Windows and Git for Windows have a curl
+/// that knows neither HTTP/2 nor certificates of its own, so there the one of
+/// MSYS2 is needed. The bash of Windows is for Linux, the one of Git is not.
+pub fn program(name: &str) -> Command {
+    if !cfg!(windows) {
+        return Command::new(name);
+    }
+    let folder = match name {
+        "curl" => r"C:\msys64\usr\bin",
+        _ => r"C:\Program Files\Git\bin",
+    };
+    let path = std::path::Path::new(folder).join(format!("{name}.exe"));
+    assert!(path.exists(), "{} is needed", path.display());
+    Command::new(path)
+}
+
 pub fn curl(args: &[&str]) -> Answer {
-    let output = Command::new("curl")
+    let output = program("curl")
         .args([
             "-sS",
             "-i",

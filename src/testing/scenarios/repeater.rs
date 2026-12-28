@@ -188,7 +188,7 @@ fn the_curl_command_sends_the_same() {
     let mut window = Window::open();
     open(&mut window, &site, "PUT /echo/it's HTTP/1.1\r\nHost: {host}\r\nX-Quote: \"a\" $HOME\r\nContent-Length: 9\r\n\r\n{\"a\":'b'}");
     window.click("Copy as cURL");
-    let output = std::process::Command::new("bash")
+    let output = program("bash")
         .args(["-c", &window.copied])
         .output()
         .unwrap();

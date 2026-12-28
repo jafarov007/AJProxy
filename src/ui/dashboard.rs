@@ -657,7 +657,7 @@ fn start(ui: &mut Ui, rect: Rect, settings: &AppSettings) -> Option<Action> {
             Kind::Firefox => "Firefox",
         };
         // The browsers matter most, and there is room for only two.
-        if store.kind == Kind::System && cfg!(target_os = "linux") {
+        if store.kind == Kind::System && crate::looks_like_linux() {
             continue;
         }
         if store.is_trusted() {

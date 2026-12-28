@@ -124,7 +124,10 @@ fn everything_can_go_through_a_socks_proxy() {
 
     // Also what stays encrypted.
     let url = secure.url("/closed").replace("127.0.0.1", "closed.test");
-    assert_eq!(window.curl(&["-k", &url]).status, 200);
+    assert_eq!(
+        window.curl(&["-k", OLD_TLS[0], OLD_TLS[1], &url]).status,
+        200
+    );
     assert_eq!(
         other.take_asked(),
         [format!("SOCKS closed.test:{}", secure.port)]

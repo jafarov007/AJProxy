@@ -248,7 +248,10 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
         let mut kept = None;
         if content.is_damaged {
             let aside = free_name(&path);
-            fs::copy(&path, &aside)?;
+            // Through the open file, as Windows lets nobody else read it.
+            file.seek(SeekFrom::Start(0))?;
+            let mut copy = private(OpenOptions::new().write(true).create_new(true)).open(&aside)?;
+            io::copy(&mut file, &mut copy)?;
             kept = Some(aside);
             // Written beside the old file, so that a crash cannot harm both.
             file = rewrite(&path, &content.records)?;

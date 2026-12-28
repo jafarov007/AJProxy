@@ -80,6 +80,8 @@ fn encrypted_traffic_can_stay_encrypted() {
         &proxy,
         "--cacert",
         trusted.to_str().unwrap(),
+        OLD_TLS[0],
+        OLD_TLS[1],
         &site.url("/private"),
     ]);
     assert_eq!((answer.status, answer.error.as_str()), (200, ""));
@@ -205,6 +207,10 @@ fn the_certificate_can_be_replaced_and_moved() {
     for name in ["ca_cert_v2.pem", "ca_key_v2.pem"] {
         std::fs::copy(folder.join(name), keys.join(name)).unwrap();
     }
+    // The buttons move when that is known.
+    window.wait("who trusts it", |w| {
+        !w.read().contains("Looking who trusts")
+    });
     answer_next(Some(vec![keys.clone()]));
     window.click("Export");
     window.must_see(&["Certificate exported"]);

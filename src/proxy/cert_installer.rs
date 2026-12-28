@@ -51,7 +51,7 @@ impl Store {
 
     pub fn name(&self) -> &'static str {
         match self.kind {
-            Kind::System if cfg!(target_os = "linux") => "This computer",
+            Kind::System if crate::looks_like_linux() => "This computer",
             Kind::System => "Your user account",
             Kind::Chrome => "Chrome and Chromium",
             Kind::Firefox => "Firefox",
