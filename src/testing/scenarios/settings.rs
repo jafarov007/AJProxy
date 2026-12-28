@@ -80,6 +80,8 @@ fn encrypted_traffic_can_stay_encrypted() {
         &proxy,
         "--cacert",
         trusted.to_str().unwrap(),
+        OLD_TLS[0],
+        OLD_TLS[1],
         &site.url("/private"),
     ]);
     assert_eq!((answer.status, answer.error.as_str()), (200, ""));

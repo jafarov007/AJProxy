@@ -8,7 +8,13 @@ fn strict(window: &Window, site: &Site, path: &str) -> Answer {
     let proxy = format!("http://127.0.0.1:{}", window.port());
     let server = site.certificate();
     let server = server.to_str().unwrap();
-    curl(&["-x", &proxy, "--cacert", server, &site.url(path)])
+    curl(
+        &[
+            &["-x", &proxy, "--cacert", server, &site.url(path)],
+            &OLD_TLS[..],
+        ]
+        .concat(),
+    )
 }
 
 fn file() -> String {

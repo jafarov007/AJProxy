@@ -36,6 +36,16 @@ use app::AJProxyApp;
 use eframe::NativeOptions;
 use egui::Vec2;
 
+/// Whether to use the words for Linux. Pictures of the pages do so on every
+/// system, since they are compared.
+fn looks_like_linux() -> bool {
+    #[cfg(test)]
+    if testing::draws_pages() {
+        return true;
+    }
+    cfg!(target_os = "linux")
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
