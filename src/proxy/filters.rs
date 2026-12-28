@@ -1,8 +1,16 @@
-use super::store::{MATCH_REPLACE_RULES, HEADER_INJECTION_RULES, NOISE_FILTER_SETTINGS, PASSTHROUGH_HOSTS, NoiseFilterFlags};
+use super::store::{
+    NoiseFilterFlags, HEADER_INJECTION_RULES, MATCH_REPLACE_RULES, NOISE_FILTER_SETTINGS,
+    PASSTHROUGH_HOSTS,
+};
+use crate::models::InterceptRule;
+use crate::net::message::Request;
 
 pub fn is_passthrough_domain(target_host: &str) -> bool {
     let host_lower = target_host.to_lowercase();
-    if host_lower.contains("googlevideo.com") || host_lower.contains("gvt1.com") || host_lower.contains("ytimg.com") {
+    if host_lower.contains("googlevideo.com")
+        || host_lower.contains("gvt1.com")
+        || host_lower.contains("ytimg.com")
+    {
         return true;
     }
     if let Ok(lock) = PASSTHROUGH_HOSTS.lock() {
@@ -94,29 +102,53 @@ pub fn is_filtered_noise_request(url: &str, path: &str, headers: &str) -> bool {
     false
 }
 
-pub fn apply_match_replace_rules(mut headers: String, mut body: String) -> (String, String) {
-    if let Ok(rules) = MATCH_REPLACE_RULES.lock() {
-        for rule in rules.iter() {
-            if rule.enabled && !rule.pattern.is_empty() {
-                match rule.match_type.as_str() {
-                    "Header" => {
-                        headers = headers.replace(&rule.pattern, &rule.action);
-                    }
-                    "Request Body" => {
-                        body = body.replace(&rule.pattern, &rule.action);
-                    }
-                    "URL / Path" => {
-                        headers = headers.replace(&rule.pattern, &rule.action);
-                    }
-                    _ => {
-                        headers = headers.replace(&rule.pattern, &rule.action);
-                        body = body.replace(&rule.pattern, &rule.action);
-                    }
-                }
-            }
+pub fn apply_match_replace_rules(mut request: Request) -> Request {
+    let Ok(rules) = MATCH_REPLACE_RULES.lock() else {
+        return request;
+    };
+    for rule in rules.iter().filter(|r| r.enabled && !r.pattern.is_empty()) {
+        apply_rule(&mut request, rule);
+    }
+    request
+}
+
+fn apply_rule(request: &mut Request, rule: &InterceptRule) {
+    let line_end = request.head.find("\r\n").unwrap_or(request.head.len());
+    let (line, headers) = request.head.split_at(line_end);
+    let kind = rule.match_type.as_str();
+    let replace = |text: &str, applies: bool| {
+        if applies {
+            text.replace(&rule.pattern, &rule.action)
+        } else {
+            text.to_string()
+        }
+    };
+    let line = replace(line, matches!(kind, "URL / Path" | "Anywhere"));
+    let headers = replace(headers, matches!(kind, "Header" | "Anywhere"));
+    if matches!(kind, "Request Body" | "Anywhere") {
+        request.body = replace_bytes(
+            &request.body,
+            rule.pattern.as_bytes(),
+            rule.action.as_bytes(),
+        );
+    }
+    request.head = line + &headers;
+}
+
+/// Works on bytes, so binary bodies survive.
+fn replace_bytes(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut at = 0;
+    while at < data.len() {
+        if data[at..].starts_with(from) {
+            out.extend_from_slice(to);
+            at += from.len();
+        } else {
+            out.push(data[at]);
+            at += 1;
         }
     }
-    (headers, body)
+    out
 }
 
 /// Automatically inject custom HTTP headers into outgoing requests matching specific domains or all hosts (*).
@@ -130,7 +162,8 @@ pub fn apply_header_injection_rules(target_host: &str, mut headers: String) -> S
                     || target_host.to_lowercase().contains(&scope.to_lowercase());
 
                 if matches_scope {
-                    let header_line = format!("{}: {}", rule.header_name.trim(), rule.header_value.trim());
+                    let header_line =
+                        format!("{}: {}", rule.header_name.trim(), rule.header_value.trim());
                     let lower_name = rule.header_name.trim().to_lowercase();
 
                     // Replace existing header or append new header line
@@ -157,4 +190,40 @@ pub fn apply_header_injection_rules(target_host: &str, mut headers: String) -> S
         }
     }
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_touch_only_their_own_part() {
+        let rule = |kind: &str| InterceptRule {
+            enabled: true,
+            match_type: kind.into(),
+            pattern: "old".into(),
+            action: "new!".into(),
+        };
+        let apply = |kind: &str| {
+            let mut request = Request {
+                head: "GET /old HTTP/1.1\r\nX: old".into(),
+                body: b"\xffold\x00".to_vec(),
+            };
+            apply_rule(&mut request, &rule(kind));
+            (request.head, request.body)
+        };
+        let (head, body) = (
+            "GET /old HTTP/1.1\r\nX: old".to_string(),
+            b"\xffold\x00".to_vec(),
+        );
+        assert_eq!(
+            apply("URL / Path"),
+            ("GET /new! HTTP/1.1\r\nX: old".into(), body.clone())
+        );
+        assert_eq!(
+            apply("Header"),
+            ("GET /old HTTP/1.1\r\nX: new!".into(), body)
+        );
+        assert_eq!(apply("Request Body"), (head, b"\xffnew!\x00".to_vec()));
+    }
 }

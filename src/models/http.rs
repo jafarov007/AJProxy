@@ -1,7 +1,8 @@
 #![allow(dead_code)]
+use crate::net::message::message_text;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct HttpEntry {
     pub id: u32,
     pub timestamp: String,
@@ -15,32 +16,37 @@ pub struct HttpEntry {
     pub duration_ms: u64,
     pub protocol: String,
     pub request_headers: String,
-    pub request_body: String,
+    #[serde(serialize_with = "body_as_text")]
+    pub request_body: Vec<u8>,
     pub response_headers: String,
-    pub response_body: String,
+    /// Content encodings are already undone.
+    #[serde(serialize_with = "body_as_text")]
+    pub response_body: Vec<u8>,
 }
 
 impl HttpEntry {
     pub fn raw_request(&self) -> String {
-        raw_request(&self.method, &self.path, &self.request_headers, &self.request_body)
+        message_text(&self.request_headers, &self.request_body)
     }
 
     pub fn request_head(&self) -> String {
-        raw_request(&self.method, &self.path, &self.request_headers, "")
+        self.request_headers.clone()
     }
 
     pub fn raw_response(&self) -> String {
-        join_message(&self.response_headers, &self.response_body)
+        message_text(&self.response_headers, &self.response_body)
     }
 }
 
-/// Rebuilds the request as it appears on the wire. Captured headers usually
-/// already start with the request line, so it is only added when missing.
-pub fn raw_request(method: &str, path: &str, headers: &str, body: &str) -> String {
-    if headers.starts_with(method) {
-        join_message(headers, body)
-    } else {
-        join_message(&format!("{method} {path} HTTP/1.1\r\n{headers}"), body)
+/// Binary bodies are exported as Base64, since JSON holds only text.
+fn body_as_text<S: serde::Serializer>(body: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    use base64::Engine;
+    match std::str::from_utf8(body) {
+        Ok(text) => serializer.serialize_str(text),
+        Err(_) => serializer.serialize_str(&format!(
+            "base64:{}",
+            base64::engine::general_purpose::STANDARD.encode(body)
+        )),
     }
 }
 
@@ -56,17 +62,15 @@ pub fn origin_form(raw: &str) -> String {
     if target.starts_with('/') {
         return raw.to_string();
     }
-    let Some((_, rest)) = target.split_once("://") else { return raw.to_string() };
+    let Some((_, rest)) = target.split_once("://") else {
+        return raw.to_string();
+    };
     let path = match rest.find(['/', '?']) {
         Some(at) if rest[at..].starts_with('?') => format!("/{}", &rest[at..]),
         Some(at) => rest[at..].to_string(),
         None => "/".to_string(),
     };
     format!("{method} {path} {version}{}", &raw[line_end..])
-}
-
-fn join_message(head: &str, body: &str) -> String {
-    format!("{}\r\n\r\n{}", head.trim_end_matches(['\r', '\n']), body)
 }
 
 /// Host, port and scheme to connect to for a captured URL.
@@ -88,7 +92,11 @@ impl Target {
     }
 
     pub fn url(&self) -> String {
-        let (scheme, default_port) = if self.is_tls { ("https", "443") } else { ("http", "80") };
+        let (scheme, default_port) = if self.is_tls {
+            ("https", "443")
+        } else {
+            ("http", "80")
+        };
         if self.port == default_port {
             format!("{scheme}://{}", self.host)
         } else {
@@ -156,21 +164,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn request_line_is_not_duplicated() {
-        let with_line = raw_request("GET", "/a", "GET /a HTTP/1.1\r\nHost: x\r\n", "");
-        let without_line = raw_request("GET", "/a", "Host: x", "");
-        assert_eq!(with_line, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
-        assert_eq!(with_line, without_line);
-    }
-
-    #[test]
     fn origin_form_only_rewrites_full_urls() {
         let rewrite = |line: &str| origin_form(&format!("{line}\r\nReferer: http://a/b\r\n"));
         let expect = |line: &str| format!("{line}\r\nReferer: http://a/b\r\n");
-        assert_eq!(rewrite("GET http://a:90/x?y=1 HTTP/1.1"), expect("GET /x?y=1 HTTP/1.1"));
+        assert_eq!(
+            rewrite("GET http://a:90/x?y=1 HTTP/1.1"),
+            expect("GET /x?y=1 HTTP/1.1")
+        );
         assert_eq!(rewrite("GET http://a HTTP/1.1"), expect("GET / HTTP/1.1"));
-        assert_eq!(rewrite("GET http://a?q=/ HTTP/1.1"), expect("GET /?q=/ HTTP/1.1"));
-        assert_eq!(rewrite("GET /r?u=http://b/ HTTP/1.1"), expect("GET /r?u=http://b/ HTTP/1.1"));
+        assert_eq!(
+            rewrite("GET http://a?q=/ HTTP/1.1"),
+            expect("GET /?q=/ HTTP/1.1")
+        );
+        assert_eq!(
+            rewrite("GET /r?u=http://b/ HTTP/1.1"),
+            expect("GET /r?u=http://b/ HTTP/1.1")
+        );
     }
 
     #[test]

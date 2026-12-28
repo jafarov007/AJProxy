@@ -114,7 +114,7 @@ impl AJProxyApp {
             *origins
                 .entry(origin)
                 .or_default()
-                .entry(&entry.path)
+                .entry(entry.path.split('?').next().unwrap_or("/"))
                 .or_default() += 1;
         }
 
@@ -193,7 +193,7 @@ impl AJProxyApp {
             .and_then(|entry| {
                 Some(OutgoingRequest {
                     target: Target::from_url(&entry.url)?,
-                    draft: Draft::new(&entry.request_head(), entry.request_body.as_bytes()),
+                    draft: Draft::new(&entry.request_head(), &entry.request_body),
                 })
             });
         if let Some(request) = request {

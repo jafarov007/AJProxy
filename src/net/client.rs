@@ -91,6 +91,16 @@ impl Client {
 }
 
 impl Exchange<'_> {
+    pub fn framing(&self) -> Framing {
+        self.body.framing()
+    }
+
+    pub fn set_read_timeout(&self, timeout: Duration) {
+        if let Some(connection) = &self.connection {
+            let _ = connection.get_ref().tcp().set_read_timeout(Some(timeout));
+        }
+    }
+
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match &mut self.connection {
             Some(connection) => self.body.read(connection, buf),
@@ -109,6 +119,7 @@ impl Exchange<'_> {
 impl Drop for Exchange<'_> {
     fn drop(&mut self) {
         if self.reusable && self.body.is_done() {
+            self.set_read_timeout(self.client.timeout);
             self.client.idle = self.connection.take().map(|c| (self.target.clone(), c));
         }
     }
