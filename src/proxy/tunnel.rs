@@ -40,11 +40,27 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
         return;
     };
     if !decrypt || is_passthrough_domain(&target.host) {
-        pass_through(client, &target);
+        pass_through(client, &target, true);
         return;
     }
     if client.write_all(ESTABLISHED).is_err() {
         return;
+    }
+    match detect(&client) {
+        Content::Tls => {}
+        Content::Http => {
+            // Browsers use tunnels for ws:// as well, not only for TLS.
+            let target = Target {
+                is_tls: false,
+                ..target
+            };
+            handler::serve(BufReader::new(Stream::Plain(client)), Some(target));
+            return;
+        }
+        Content::Other => {
+            pass_through(client, &target, false);
+            return;
+        }
     }
     let host = target.host.trim_start_matches('[').trim_end_matches(']');
     let acceptor = match acceptor(host) {
@@ -63,6 +79,58 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Content {
+    Tls,
+    Http,
+    Other,
+}
+
+/// Looks at the first bytes inside a tunnel without consuming them.
+fn detect(client: &TcpStream) -> Content {
+    /// Clients of some protocols wait for the server to speak first.
+    const PATIENCE: Duration = Duration::from_secs(3);
+
+    let _ = client.set_read_timeout(Some(PATIENCE));
+    let mut buf = [0; 8];
+    for _ in 0..200 {
+        let Ok(read @ 1..) = client.peek(&mut buf) else {
+            return Content::Other;
+        };
+        if buf[0] == 0x16 {
+            return Content::Tls;
+        }
+        match http_method(&buf[..read]) {
+            Some(true) => return Content::Http,
+            Some(false) => return Content::Other,
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    Content::Other
+}
+
+/// Whether the bytes start an HTTP request. `None` means too short to tell.
+fn http_method(start: &[u8]) -> Option<bool> {
+    const METHODS: [&[u8]; 9] = [
+        b"GET ",
+        b"POST ",
+        b"PUT ",
+        b"HEAD ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"PATCH ",
+        b"TRACE ",
+        b"CONNECT",
+    ];
+    if METHODS.iter().any(|m| start.starts_with(m)) {
+        return Some(true);
+    }
+    if METHODS.iter().any(|m| m.starts_with(start)) {
+        return None;
+    }
+    Some(false)
+}
+
 fn acceptor(host: &str) -> Result<SslAcceptor, Box<dyn std::error::Error>> {
     let (cert, key) = cert::generate_leaf_cert(host)?;
     let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls())?;
@@ -71,7 +139,9 @@ fn acceptor(host: &str) -> Result<SslAcceptor, Box<dyn std::error::Error>> {
     Ok(builder.build())
 }
 
-fn pass_through(mut client: TcpStream, target: &Target) {
+/// Copies bytes in both directions. `announce` tells the client that the
+/// tunnel is ready.
+fn pass_through(mut client: TcpStream, target: &Target, announce: bool) {
     let plain = Target {
         is_tls: false,
         ..target.clone()
@@ -79,16 +149,22 @@ fn pass_through(mut client: TcpStream, target: &Target) {
     let server = match crate::net::connection::connect(&plain, Duration::from_secs(600)) {
         Ok(server) => server,
         Err(_) => {
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+            if announce {
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+            }
             return;
         }
     };
-    if client.write_all(ESTABLISHED).is_ok() {
+    if !announce || client.write_all(ESTABLISHED).is_ok() {
         let _ = copy_both_ways(client, server.get_ref().tcp());
     }
 }
 
 fn copy_both_ways(client: TcpStream, server: &TcpStream) -> io::Result<()> {
+    // Idle connections such as SSH sessions stay open.
+    client.set_read_timeout(None)?;
+    server.set_read_timeout(None)?;
+
     fn copy(mut from: TcpStream, mut to: TcpStream) {
         let _ = io::copy(&mut from, &mut to);
         let _ = to.shutdown(Shutdown::Write);
@@ -104,6 +180,14 @@ fn copy_both_ways(client: TcpStream, server: &TcpStream) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_is_told_from_other_protocols() {
+        assert_eq!(http_method(b"GET /x H"), Some(true));
+        assert_eq!(http_method(b"PO"), None);
+        assert_eq!(http_method(b"SSH-2.0-"), Some(false));
+        assert_eq!(http_method(b"GETX"), Some(false));
+    }
 
     #[test]
     fn authority_keeps_the_port() {

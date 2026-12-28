@@ -2,68 +2,17 @@ use egui::{Label, Margin, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
 
 use super::{direction, direction_label, opcode_name};
 use crate::models::*;
-use crate::proxy::store::{set_ws_intercept_enabled, PendingWsFrame, PENDING_WS_FRAMES};
+use crate::proxy::store::{
+    set_ws_intercept_enabled, PendingWsFrame, WsDecision, PENDING_WS_FRAMES,
+};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use crate::theme::*;
 use crate::ui::widgets::*;
 
-fn build_raw_frame(
-    opcode: &WsOpcode,
-    payload_text: &str,
-    _raw_bytes: &[u8],
-    fallback_opcode_u8: u8,
-) -> WsRawFrame {
-    let opcode_u8 = match opcode {
-        WsOpcode::Text => 0x1,
-        WsOpcode::Binary => 0x2,
-        WsOpcode::Close => 0x8,
-        WsOpcode::Ping => 0x9,
-        WsOpcode::Pong => 0xA,
-        WsOpcode::Continuation => 0x0,
-        WsOpcode::Unknown(_) => fallback_opcode_u8,
-    };
-
-    let payload = match opcode {
-        WsOpcode::Binary => {
-            let clean_hex: String = payload_text
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit())
-                .collect();
-            if clean_hex.len() % 2 == 0 && !clean_hex.is_empty() {
-                (0..clean_hex.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&clean_hex[i..i + 2], 16).unwrap_or(0))
-                    .collect()
-            } else {
-                payload_text.as_bytes().to_vec()
-            }
-        }
-        _ => payload_text.as_bytes().to_vec(),
-    };
-
-    WsRawFrame {
-        fin: true,
-        opcode_u8,
-        masked: false,
-        mask_key: None,
-        payload,
-    }
-}
-
-fn original_frame(pending: &PendingWsFrame) -> WsRawFrame {
-    build_raw_frame(
-        &pending.opcode,
-        &pending.payload,
-        &pending.payload_bytes,
-        pending.raw_opcode_u8,
-    )
-}
-
 /// Takes the frames picked by `which` out of the queue and answers each one.
-/// A `None` answer drops the frame.
 fn resolve(
     which: impl Fn(&PendingWsFrame) -> bool,
-    answer: impl Fn(&PendingWsFrame) -> Option<WsRawFrame>,
+    answer: impl Fn(&PendingWsFrame) -> WsDecision,
 ) {
     let Ok(mut queue) = PENDING_WS_FRAMES.lock() else {
         return;
@@ -77,6 +26,17 @@ fn resolve(
         }
         false
     });
+}
+
+/// The user's changes to a held message, if there are any.
+fn edited(state: &WsInterceptState, original: &WsRawFrame) -> Option<(u8, Vec<u8>)> {
+    let opcode = original.to_opcode();
+    let is_unchanged = state.edited_opcode == opcode
+        && state.edited_payload == opcode.payload_text(&original.payload);
+    (!is_unchanged).then(|| {
+        let payload = state.edited_opcode.payload_bytes(&state.edited_payload);
+        (state.edited_opcode.code(), payload)
+    })
 }
 
 /// Returns a tab to open when a frame is sent to the repeater.
@@ -99,20 +59,20 @@ pub fn render(
         if switch(ui, &mut state.enabled, label, ACCENT_ORANGE).changed() {
             set_ws_intercept_enabled(state.enabled);
             if !state.enabled {
-                resolve(|_| true, |p| Some(original_frame(p)));
+                resolve(|_| true, |_| WsDecision::Forward(None));
             }
         }
         if !pending.is_empty() {
             ui.label(RichText::new(format!("{} held", pending.len())).color(ACCENT_ORANGE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(danger("Drop all")).clicked() {
-                    resolve(|_| true, |_| None);
+                    resolve(|_| true, |_| WsDecision::Drop);
                 }
                 if ui
                     .add(secondary(with_icon(icon::FAST_FORWARD, "Forward all")))
                     .clicked()
                 {
-                    resolve(|_| true, |p| Some(original_frame(p)));
+                    resolve(|_| true, |_| WsDecision::Forward(None));
                 }
             });
         }
@@ -176,8 +136,8 @@ pub fn render(
 
 fn select(state: &mut WsInterceptState, item: &PendingWsFrame) {
     state.selected_frame_id = Some(item.id);
-    state.edited_payload = item.payload.clone();
-    state.edited_opcode = item.opcode.clone();
+    state.edited_opcode = item.frame.to_opcode();
+    state.edited_payload = state.edited_opcode.payload_text(&item.frame.payload);
 }
 
 fn queue(ui: &mut Ui, pending: &[PendingWsFrame], state: &mut WsInterceptState) {
@@ -205,7 +165,8 @@ fn queue(ui: &mut Ui, pending: &[PendingWsFrame], state: &mut WsInterceptState) 
                         );
                         direction_label(&mut row, &item.direction);
                         row.label(muted(format!("#{}", item.connection_id)));
-                        let preview: String = item.payload.chars().take(200).collect();
+                        let start = &item.frame.payload[..item.frame.payload.len().min(200)];
+                        let preview = item.frame.to_opcode().payload_text(start);
                         row.add(Label::new(mono(preview.replace('\n', " "))).truncate(true));
                         if response.clicked() {
                             select(state, item);
@@ -231,18 +192,11 @@ fn editor(
             if ui.add(primary(with_icon(icon::PLAY, "Forward"))).clicked() {
                 resolve(
                     |p| p.id == item.id,
-                    |p| {
-                        Some(build_raw_frame(
-                            &state.edited_opcode,
-                            &state.edited_payload,
-                            &p.payload_bytes,
-                            p.raw_opcode_u8,
-                        ))
-                    },
+                    |p| WsDecision::Forward(edited(state, &p.frame)),
                 );
             }
             if ui.add(danger(with_icon(icon::X, "Drop"))).clicked() {
-                resolve(|p| p.id == item.id, |_| None);
+                resolve(|p| p.id == item.id, |_| WsDecision::Drop);
             }
             if icon_button(ui, icon::REPEAT, "Send to Repeater").clicked() {
                 to_repeater = connections
@@ -265,7 +219,6 @@ fn editor(
                         WsOpcode::Ping,
                         WsOpcode::Pong,
                         WsOpcode::Close,
-                        WsOpcode::Continuation,
                     ] {
                         let name = opcode_name(&opcode);
                         ui.selectable_value(&mut state.edited_opcode, opcode, name);
@@ -277,4 +230,28 @@ fn editor(
         },
     );
     to_repeater
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_messages_are_replaced() {
+        let frame = WsRawFrame {
+            fin: true,
+            reserved: 0,
+            opcode_u8: 2,
+            mask_key: None,
+            payload: vec![0, 255],
+        };
+        let mut state = WsInterceptState {
+            edited_opcode: WsOpcode::Binary,
+            edited_payload: "00 FF".into(),
+            ..Default::default()
+        };
+        assert_eq!(edited(&state, &frame), None);
+        state.edited_payload = "00 FE".into();
+        assert_eq!(edited(&state, &frame), Some((2, vec![0, 254])));
+    }
 }

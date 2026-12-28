@@ -176,7 +176,7 @@ fn connection_row(ui: &mut Ui, state: &mut WsHistoryState, connection: &WsConnec
     });
     let response = response.on_hover_text(format!("{}\n{}", connection.url, connection.status));
     if closed {
-        store::close_ws_connection(connection.id);
+        crate::proxy::websocket::close_connection(connection.id);
     } else if response.clicked() {
         state.selected_connection_id = if is_selected {
             None
@@ -282,15 +282,6 @@ fn frame_table(ui: &mut Ui, frames: &[&WsFrameEntry], state: &mut WsHistoryState
 }
 
 fn preview(frame: &WsFrameEntry) -> String {
-    if frame.opcode == WsOpcode::Binary {
-        let hex: Vec<String> = frame
-            .payload_bytes
-            .iter()
-            .take(64)
-            .map(|b| format!("{b:02X}"))
-            .collect();
-        return hex.join(" ");
-    }
     frame
         .payload
         .chars()

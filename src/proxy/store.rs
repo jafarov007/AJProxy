@@ -69,18 +69,6 @@ pub fn is_ws_proxy_enabled() -> bool {
     WS_PROXY_ENABLED.load(Ordering::SeqCst)
 }
 
-#[allow(dead_code)]
-pub fn update_ws_scope_hosts(hosts_csv: &str) {
-    let hosts: Vec<String> = hosts_csv
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if let Ok(mut lock) = WS_SCOPE_HOSTS.lock() {
-        *lock = hosts;
-    }
-}
-
 pub fn is_ws_host_in_scope(host: &str) -> bool {
     if let Ok(lock) = WS_SCOPE_HOSTS.lock() {
         if lock.is_empty() {
@@ -127,18 +115,19 @@ pub struct PendingIntercept {
     pub responder: Arc<Mutex<Option<Sender<InterceptDecision>>>>,
 }
 
+pub enum WsDecision {
+    /// Carries opcode and payload when the user changed the message.
+    Forward(Option<(u8, Vec<u8>)>),
+    Drop,
+}
+
 #[derive(Clone)]
 pub struct PendingWsFrame {
-    #[allow(dead_code)]
     pub id: u64,
     pub connection_id: u32,
     pub direction: crate::models::WsDirection,
-    pub opcode: crate::models::WsOpcode,
-    pub raw_opcode_u8: u8,
-    pub payload: String,
-    pub payload_bytes: Vec<u8>,
-    pub responder:
-        Arc<Mutex<Option<Sender<Option<crate::proxy::websocket::protocol::WsRawFrame>>>>>,
+    pub frame: crate::proxy::websocket::protocol::WsRawFrame,
+    pub responder: Arc<Mutex<Option<Sender<WsDecision>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,29 +158,24 @@ lazy_static::lazy_static! {
     pub static ref WS_CONNECTIONS: Arc<Mutex<Vec<WsConnection>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref WS_FRAMES: Arc<Mutex<Vec<WsFrameEntry>>> = Arc::new(Mutex::new(Vec::new()));
     pub static ref PENDING_WS_FRAMES: Arc<Mutex<Vec<PendingWsFrame>>> = Arc::new(Mutex::new(Vec::new()));
-    pub static ref FORCED_CLOSED_WS_CONNS: Arc<Mutex<std::collections::HashSet<u32>>> = Arc::new(Mutex::new(std::collections::HashSet::new()));
 }
 
-pub fn close_ws_connection(conn_id: u32) {
-    if let Ok(mut lock) = FORCED_CLOSED_WS_CONNS.lock() {
-        lock.insert(conn_id);
-    }
-    update_ws_conn_status(conn_id, "Closed (Manual)");
-}
-
-pub fn is_ws_conn_force_closed(conn_id: u32) -> bool {
-    if let Ok(lock) = FORCED_CLOSED_WS_CONNS.lock() {
-        lock.contains(&conn_id)
-    } else {
-        false
-    }
-}
-
-pub fn update_ws_conn_status(conn_id: u32, new_status: &str) {
-    if let Ok(mut lock) = WS_CONNECTIONS.lock() {
-        if let Some(conn) = lock.iter_mut().find(|c| c.id == conn_id) {
-            conn.status = new_status.to_string();
+/// Notes why a connection ended. The first reason stays.
+pub fn set_closed(id: u32, reason: &str) {
+    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
+        let open = connections
+            .iter_mut()
+            .find(|c| c.id == id && c.status == "Active");
+        if let Some(connection) = open {
+            connection.status = reason.to_string();
         }
+    }
+}
+
+/// Releases the threads that wait for a decision about a closed connection.
+pub fn drop_pending_ws_frames(connection_id: u32) {
+    if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
+        queue.retain(|frame| frame.connection_id != connection_id);
     }
 }
 
@@ -233,12 +217,14 @@ pub fn get_ws_frames() -> Vec<WsFrameEntry> {
     }
 }
 
+/// Forgets all messages and closed connections. Open ones stay listed.
 pub fn clear_ws_history() {
-    if let Ok(mut lock) = WS_CONNECTIONS.lock() {
-        lock.clear();
+    if let Ok(mut connections) = WS_CONNECTIONS.lock() {
+        connections.retain(|c| c.status == "Active");
+        connections.iter_mut().for_each(|c| c.message_count = 0);
     }
-    if let Ok(mut lock) = WS_FRAMES.lock() {
-        lock.clear();
+    if let Ok(mut frames) = WS_FRAMES.lock() {
+        frames.clear();
     }
 }
 
