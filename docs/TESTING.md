@@ -17,6 +17,7 @@ what. `cargo test` alone runs the unit tests and all scenarios.
 | Scenarios, `src/testing/scenarios` | The real program in a window that only exists in memory. Tests click on what is written there, and look at what is written afterwards. Real `curl` processes and sockets go through the real proxy to servers in the test. Each one runs in a process with an empty home folder. |
 | Looks, `src/testing/looks` | Every page in both looks, compared with small pictures that somebody has approved. One changed letter is noticed. |
 | Requests sent at once, `net/together.rs` | The test site notes when the last byte of each request came. The ends of HTTP/1.1 and HTTP/2 requests have to arrive within 20 ms of each other. A gift card on the site can be redeemed once, but has a gap of 30 ms between looking and writing: sent one by one only the first request gets the money, sent at once all ten do. |
+| Active scan, `scenarios/probe.rs` | The test site has pages with one problem each, and next to them pages that look nearly the same and have none. Each problem must be found, and a single finding on a safe page is an error. The site counts what it receives: never more than announced, nothing after a stop, and nothing at all without leave. |
 | Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
 | Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
 | Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
@@ -47,6 +48,8 @@ The boxes have no network and do not see your files. The internet is
   tried by hand with the Python library of gRPC 1.86 on 27 December 2026.
 - Races over the internet. The requests sent at once only travel within this
   computer in the tests, where packets are not lost or delayed.
+- Active scans of sites that others wrote. How often they are wrong there is not
+  known.
 - Upstream proxies that others wrote. The tests have a proxy of their own.
 - Phones as clients.
 

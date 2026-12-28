@@ -1,0 +1,200 @@
+//! The part of the test site for scans: pages with a problem, and next to
+//! each one pages that look nearly the same and have none.
+
+use std::collections::BTreeMap;
+
+use super::site::{answer, Answer};
+use crate::net::message::{header, Request};
+
+/// Every page with a problem, and the only value that leads to it.
+pub const OPEN: [(&str, &str); 11] = [
+    ("GET /holes/search?q=shoes&page=2", "Reflection q"),
+    ("GET /holes/field?q=shoes", "Reflection q"),
+    ("GET /holes/script?q=shoes", "Reflection q"),
+    ("GET /holes/go?to=/account&lang=en", "Redirect to"),
+    ("GET /holes/go-slashes?to=/account", "Redirect to"),
+    ("GET /holes/go-page?to=/account", "Redirect to"),
+    ("GET /holes/order?id=1042&page=2", "Database id"),
+    ("GET /holes/orders/1042", "Database after orders"),
+    (
+        "POST /holes/note {\"note\":{\"text\":\"hi\",\"stars\":5}}",
+        "Database text",
+    ),
+    ("POST /holes/note text=hi&stars=5", "Database text"),
+    ("GET /holes/number?id=7", "Database id"),
+];
+
+/// Pages without a problem.
+pub const SAFE: [&str; 14] = [
+    "GET /holes/search-safe?q=shoes&page=2",
+    "GET /holes/field-safe?q=shoes",
+    "GET /holes/script-safe?q=shoes",
+    "GET /holes/data?q=shoes",
+    "GET /holes/clean?q=shoes",
+    "GET /holes/go-safe?to=/account&lang=en",
+    "GET /holes/go-login?to=/account",
+    "GET /holes/go-link?to=/account",
+    "GET /holes/order-safe?id=1042",
+    "GET /holes/order-error?id=1042",
+    "GET /holes/order-help?id=1042",
+    "GET /holes/order-flaky?id=1042",
+    "GET /holes/orders-safe/1042",
+    "POST /holes/note-safe {\"note\":{\"text\":\"hi\",\"stars\":5}}",
+];
+
+/// A request of the lists above.
+pub fn request(line: &str, host: &str) -> String {
+    let (line, body) = line.split_at(
+        line.find(" {")
+            .or(line.find(" text="))
+            .unwrap_or(line.len()),
+    );
+    let body = body.trim();
+    let kind = match body.starts_with('{') {
+        true => "application/json",
+        false => "application/x-www-form-urlencoded",
+    };
+    let more = match body {
+        "" => String::new(),
+        body => format!("Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len()),
+    };
+    format!("{line} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n{body}")
+}
+
+fn add(values: &mut BTreeMap<String, String>, name: &str, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Object(own) => own.iter().for_each(|(k, v)| add(values, k, v)),
+        serde_json::Value::String(text) => drop(values.insert(name.into(), text.clone())),
+        other => drop(values.insert(name.into(), other.to_string())),
+    }
+}
+
+fn values(request: &Request) -> BTreeMap<String, String> {
+    let query = request
+        .target()
+        .split_once('?')
+        .map_or("", |(_, query)| query);
+    let form = url::form_urlencoded::parse(query.as_bytes());
+    let mut values: BTreeMap<String, String> = form.into_owned().collect();
+    let kind = header(&request.head, "content-type").unwrap_or_default();
+    if kind.contains("json") {
+        if let Ok(body) = serde_json::from_slice(&request.body) {
+            add(&mut values, "", &body);
+        }
+    } else {
+        values.extend(url::form_urlencoded::parse(&request.body).into_owned());
+    }
+    values
+}
+
+fn json(text: &str) -> Answer {
+    answer("application/json", text)
+}
+
+fn escaped(text: &str) -> String {
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    text.replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+fn page(text: String) -> Answer {
+    answer(
+        "text/html; charset=utf-8",
+        format!("<!DOCTYPE html><title>Shop</title>\n<p>Don't panic, 1 < 2</p>\n{text}\n"),
+    )
+}
+
+/// What a database says if the value is put between two quotes.
+fn ask_database(value: &str) -> Answer {
+    match value.matches('\'').count() % 2 {
+        0 => json("{\"found\":1}"),
+        _ => page(format!(
+            "<pre>You have an error in your SQL syntax near '{}'</pre>",
+            escaped(value)
+        ))
+        .status("500 Internal Server Error"),
+    }
+}
+
+fn go(to: &str) -> Answer {
+    answer("text/plain", "")
+        .status("302 Found")
+        .header("Location", to.replace(['\r', '\n'], ""))
+}
+
+pub fn respond(request: &Request, parts: &[&str]) -> Answer {
+    let values = values(request);
+    let value = |name: &str| values.get(name).cloned().unwrap_or_default();
+    let (q, to, id) = (value("q"), value("to"), value("id"));
+    match parts {
+        ["search"] => page(format!("<p>Results for {q}</p>")),
+        ["search-safe"] => page(format!("<p>Results for {}</p>", escaped(&q))),
+        ["field"] => page(format!(
+            "<input name=q value=\"{}\">",
+            q.replace('<', "&lt;")
+        )),
+        ["field-safe"] => page(format!("<input name=q value=\"{}\">", escaped(&q))),
+        ["script"] => page(format!(
+            "<script>\nvar q = '{}';\n</script>",
+            q.replace('<', "\\x3c")
+        )),
+        ["script-safe"] => {
+            let q = serde_json::Value::from(q)
+                .to_string()
+                .replace('<', "\\u003c");
+            page(format!("<script>\nvar q = {q};\n</script>"))
+        }
+        // Browsers show this as text.
+        ["data"] => json(&serde_json::json!({ "q": q }).to_string()),
+        ["clean"] => {
+            let q: String = q.chars().filter(|c| c.is_alphanumeric()).collect();
+            page(format!("<p>Results for {q}</p>"))
+        }
+        ["go"] => go(&to),
+        // It knows that addresses start with a scheme, and nothing else.
+        ["go-slashes"] if to.starts_with('/') => go(&to),
+        ["go-page"] => page(format!(
+            "<meta http-equiv=\"refresh\" content=\"0; url={}\">",
+            escaped(&to)
+        )),
+        ["go-safe"] if to.starts_with('/') && !to.starts_with("//") => go(&to),
+        ["go-slashes" | "go-safe"] => go("/"),
+        ["go-login"] => {
+            let to: String = url::form_urlencoded::byte_serialize(to.as_bytes()).collect();
+            go(&format!("/login?next={to}"))
+        }
+        // Somebody has to click it.
+        ["go-link"] => page(format!("<a href=\"{}\">Go on</a>", escaped(&to))),
+        ["order"] => ask_database(&id),
+        ["orders", id] => {
+            let id = percent_encoding::percent_decode_str(id).decode_utf8_lossy();
+            ask_database(&id)
+        }
+        ["note"] => ask_database(&value("text")),
+        // Any quote is wrong in a number.
+        ["number"] if id.contains('\'') => ask_database("'"),
+        ["order-error"] if id.parse::<u32>().is_err() => {
+            page("<p>That is no order</p>".into()).status("400 Bad Request")
+        }
+        ["order-help"] => page(
+            "<p>What does “ORA-00933” mean? And “You have an error in your SQL syntax”?</p>".into(),
+        ),
+        // An error that comes and goes, whatever was sent.
+        ["order-flaky"] => {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            match COUNT.fetch_add(1, Ordering::SeqCst) {
+                // This is the first request with a quote.
+                5 => page("<pre>SQLSTATE[HY000]: too many connections</pre>".into()),
+                _ => json("{\"found\":1}"),
+            }
+        }
+        ["busy"] => answer("text/plain", "slow down").status("429 Too Many Requests"),
+        ["nap"] => answer("text/plain", "")
+            .status("503 Service Unavailable")
+            .header("Retry-After", "900"),
+        _ => json("{\"found\":1}"),
+    }
+}

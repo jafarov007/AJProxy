@@ -20,7 +20,7 @@ pub struct Check {
     pub fix: &'static str,
     pub cwe: u16,
     /// What to look for in the bodies of answers, for simple checks.
-    pattern: &'static str,
+    pub pattern: &'static str,
     once: Once,
 }
 

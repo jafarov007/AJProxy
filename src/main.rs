@@ -16,6 +16,7 @@ mod intruder;
 mod models;
 mod net;
 mod openapi;
+mod probe;
 mod problems;
 mod proxy;
 mod repeater;

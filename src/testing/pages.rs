@@ -463,6 +463,35 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.key(egui::Key::Escape);
         crate::scanner::restart();
     }
+    if is_wanted("18-scan") {
+        use crate::ui::scanner::Part;
+        let scope = camera.app.settings.scope.clone();
+        camera.app.scanner.part = Part::Request;
+        camera.shoot("18-scan-empty", None);
+        camera.app.scanner.probe.plan = Some(sample::scan_plan("GET"));
+        camera.shoot("18-scan-plan", None);
+        camera.app.scanner.probe.plan = Some(sample::scan_plan("POST"));
+        camera.shoot("18-scan-changes", None);
+        let plan = sample::scan_plan("GET");
+        camera.app.settings.scope.only_allowed = true;
+        camera.app.settings.scope.set(&plan.target, true);
+        let scan = crate::probe::Scan::prepare(plan.clone(), &camera.app.settings.scope);
+        {
+            let mut state = scan.state();
+            (state.sent, state.done, state.status) = (19, 2, 200);
+            state.now = "page: Redirect to any other site".into();
+        }
+        let probe = &mut camera.app.scanner.probe;
+        probe.plan = Some(plan);
+        probe.scan = Some(scan);
+        sample::scan_findings()
+            .into_iter()
+            .for_each(|own| probe.add(own));
+        camera.shoot("18-scan", None);
+        camera.app.scanner.probe = Default::default();
+        camera.app.scanner.part = Part::Traffic;
+        camera.app.settings.scope = scope;
+    }
     if is_wanted("16-graphql") {
         history::clear_captured_entries();
         sample::graphql()

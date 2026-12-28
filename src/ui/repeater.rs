@@ -52,8 +52,8 @@ pub fn render(
             to = Some(Wish::Open(Tool::Session, outgoing(&tabs[i])));
         }
         hline(ui, bar.x_range(), bar.top());
-        if target_bar(ui, bar, &mut tabs[*active], scope) {
-            to = Some(Wish::Open(Tool::Intruder, outgoing(&tabs[*active])));
+        if let Some(tool) = target_bar(ui, bar, &mut tabs[*active], scope) {
+            to = Some(Wish::Open(tool, outgoing(&tabs[*active])));
         }
     });
 
@@ -390,8 +390,8 @@ fn tab_strip(
     to_session.filter(|i| *i < tabs.len())
 }
 
-fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> bool {
-    let mut to_intruder = false;
+fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> Option<Tool> {
+    let mut to = None;
     let session = session::for_request(Origin::Repeater, &tab.target());
     let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max);
     flow(ui, left, 7.0, |ui| {
@@ -403,7 +403,7 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> 
         ) {
             tab.target_port = if tab.is_tls { "443" } else { "80" }.into();
         }
-        let taken = if session.is_some() { 880.0 } else { 740.0 };
+        let taken = if session.is_some() { 920.0 } else { 780.0 };
         let width = (rect.width() - taken).clamp(120.0, 300.0);
         field(width)
             .mono()
@@ -461,9 +461,16 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> 
                 }
             }
         }
-        to_intruder = ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked();
+        if ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked() {
+            to = Some(Tool::Intruder);
+        }
+        let button = ui.add(icon_btn(icon::SCAN));
+        let hint = "Scan this request for problems. Nothing is sent before you start it";
+        if button.on_hover_text(hint).clicked() {
+            to = Some(Tool::Scanner);
+        }
     });
-    to_intruder
+    to
 }
 
 /// What a send differs in from the one that all are compared with.

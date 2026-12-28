@@ -1539,3 +1539,74 @@ components:
     token: { type: http, scheme: bearer }
     key: { type: apiKey, name: X-Admin-Key, in: header }
 "##;
+
+/// A request to scan, before anything was sent.
+pub fn scan_plan(method: &str) -> crate::probe::Plan {
+    let text = " /search?q=silver+rings&sort=price&page=2&back=%2Frings HTTP/2\r\nHost: shop.acme.test\r\nCookie: session=4f1c9a; theme=dark\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) Firefox/146.0\r\nAccept: text/html\r\n\r\n";
+    let target = Target::from_url("https://shop.acme.test/").unwrap();
+    let draft = Draft {
+        text: format!("{method}{text}"),
+        binary_body: None,
+    };
+    crate::probe::Plan::new(target, draft)
+}
+
+/// What such a scan finds.
+pub fn scan_findings() -> Vec<crate::probe::Finding> {
+    use crate::probe::{Check, Finding};
+    let plan = scan_plan("GET");
+    let finding = |check, name: &str, sent: &str, note: &str, answer: &str, line, status| {
+        let place = plan.places.iter().find(|own| own.name == name).unwrap();
+        Finding {
+            check,
+            is_sure: true,
+            method: "GET".into(),
+            url: "https://shop.acme.test/search?q=silver+rings&sort=price&page=2&back=%2Frings"
+                .into(),
+            place: name.into(),
+            kind: place.kind,
+            sent: sent.into(),
+            sent_line: 1,
+            note: note.into(),
+            answer: answer.into(),
+            line: Some(line),
+            status,
+            target: plan.target.clone(),
+            draft: Draft {
+                text: place.put(&plan.draft.text, sent),
+                binary_body: None,
+            },
+        }
+    };
+    let mut list = vec![
+        finding(
+            Check::Reflection,
+            "q",
+            "zq8d02e1f7a4a'\"</zq8d02e1f7a4z>",
+            "It comes back between the tags of the page, where these signs have a meaning.",
+            "HTTP/2 200\n\n…\n<main>\n  <h1>Search</h1>\n  <p class=\"count\">\n    0 results for zq8d02e1f7a4a'\"</zq8d02e1f7a4z>\n  </p>\n  <a href=\"/rings\">Back</a>\n</main>\n…",
+            7,
+            200,
+        ),
+        finding(
+            Check::Database,
+            "sort",
+            "price'",
+            "The error comes with one quote, and is gone with two.",
+            "HTTP/2 500\n\n<h1>Something went wrong</h1>\n<pre>\nSQLSTATE[42000]: You have an error in your SQL syntax near '' LIMIT 24'\n  in Catalog-&gt;search()\n</pre>\n<p>Please try again later.</p>",
+            5,
+            500,
+        ),
+        finding(
+            Check::Redirect,
+            "back",
+            "https://zq51c07b9e2d.invalid/",
+            "The page sends the browser there.",
+            "HTTP/2 200\n\n<meta http-equiv=\"refresh\" content=\"0; url=https://zq51c07b9e2d.invalid/\">",
+            3,
+            200,
+        ),
+    ];
+    list[2].is_sure = false;
+    list
+}
