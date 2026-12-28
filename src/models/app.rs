@@ -256,6 +256,15 @@ pub struct ProxyListenerConfig {
     pub tls_mitm: bool,
 }
 
+impl ProxyListenerConfig {
+    pub fn address(&self) -> String {
+        match self.bind_address.trim() {
+            ip if ip.contains(':') => format!("[{ip}]:{}", self.bind_port),
+            ip => format!("{ip}:{}", self.bind_port),
+        }
+    }
+}
+
 impl Default for ProxyListenerConfig {
     fn default() -> Self {
         Self {
@@ -270,16 +279,9 @@ impl Default for ProxyListenerConfig {
 
 #[derive(Clone, Debug)]
 pub struct AppSettings {
-    pub listen_address: String,
-    pub listen_port: u16,
-    pub proxy_host: String,
-    pub proxy_port: u16,
-    pub tls_enabled: bool,
-    pub protocol_preference: String,
     pub intercept_requests: bool,
     pub intercept_responses: bool,
     pub passthrough_hosts: String,
-    pub ca_cert_path: String,
     pub listeners: Vec<ProxyListenerConfig>,
     /// Result of the last certificate action.
     pub cert_message: Option<Result<String, String>>,
@@ -293,25 +295,10 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            listen_address: "127.0.0.1".into(),
-            listen_port: 8080,
-            proxy_host: "127.0.0.1".into(),
-            proxy_port: 8080,
-            tls_enabled: true,
-            protocol_preference: "Auto".into(),
             intercept_requests: true,
             intercept_responses: false,
             passthrough_hosts: "*.google.com, *.gstatic.com".into(),
-            ca_cert_path: "~/.ajproxy/ca.crt".into(),
-            listeners: vec![
-                ProxyListenerConfig {
-                    enabled: true,
-                    bind_address: "127.0.0.1".into(),
-                    bind_port: 8080,
-                    protocol: "Auto".into(),
-                    tls_mitm: true,
-                },
-            ],
+            listeners: vec![ProxyListenerConfig::default()],
             cert_message: None,
             filter_scripts_styles_fonts: true,
             filter_images_media: true,
@@ -323,14 +310,9 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    pub fn sync_active_listener(&mut self) {
-        if let Some(active) = self.listeners.iter().find(|l| l.enabled) {
-            self.listen_address = active.bind_address.clone();
-            self.listen_port = active.bind_port;
-        } else if let Some(first) = self.listeners.first() {
-            self.listen_address = first.bind_address.clone();
-            self.listen_port = first.bind_port;
-        }
+    /// The listener that the browser opened by AJProxy uses.
+    pub fn main_listener(&self) -> Option<&ProxyListenerConfig> {
+        self.listeners.iter().find(|listener| listener.enabled)
     }
 
     pub fn noise_flags(&self) -> crate::proxy::store::NoiseFilterFlags {

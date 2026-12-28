@@ -1,9 +1,9 @@
 use egui::{Margin, RichText, ScrollArea, Ui};
 
-use super::status_bar::is_listening;
 use super::widgets::*;
 use crate::models::*;
-use crate::proxy::{cert, cert_installer, listener};
+use crate::proxy::listener::{self, State};
+use crate::proxy::{cert, cert_installer};
 use crate::theme::*;
 
 pub fn render(ui: &mut Ui, settings: &mut AppSettings) {
@@ -42,58 +42,103 @@ fn section(
 }
 
 fn listener_section(ui: &mut Ui, settings: &mut AppSettings) {
-    // The engine supports several listeners, the screen edits a single one.
-    let count_before = settings.listeners.len();
-    settings.listeners.truncate(1);
-    if settings.listeners.is_empty() {
-        settings.listeners.push(ProxyListenerConfig::default());
-    }
-    let mut changed = settings.listeners.len() != count_before;
-    let running = is_listening(settings);
-
+    let mut changed = false;
+    let mut add = false;
+    let mut retry = false;
     section(
         ui,
-        "Proxy listener",
-        "Use 0.0.0.0 to accept connections from other devices on your network.",
+        "Proxy listeners",
+        "Clients send their traffic to these addresses. Use 0.0.0.0 to accept other devices on your network.",
         |ui| {
-            if running {
-                badge(ui, "Running", ACCENT_GREEN);
-            } else {
-                badge(ui, "Stopped", ACCENT_RED);
-            }
+            let button = secondary(with_icon(icon::PLUS, "Add listener"));
+            add = ui.add(button).clicked();
         },
         |ui| {
-            let config = &mut settings.listeners[0];
-            ui.horizontal(|ui| {
-                changed |= switch(ui, &mut config.enabled, "Enabled", ACCENT_BLUE_FILL).changed();
-                ui.add_space(10.0);
-                ui.label("Address");
-                changed |= mono_field(ui, &mut config.bind_address, "127.0.0.1", 130.0).changed();
-                ui.label("Port");
-                let port = egui::DragValue::new(&mut config.bind_port).clamp_range(1..=65535);
-                changed |= ui.add(port).changed();
-                ui.add_space(10.0);
-                ui.label("Protocol");
-                egui::ComboBox::from_id_source("listener_protocol")
-                    .selected_text(&config.protocol)
-                    .show_ui(ui, |ui| {
-                        for name in ["Auto", "HTTP/1.1", "HTTP/2"] {
-                            ui.selectable_value(&mut config.protocol, name.to_string(), name);
-                        }
-                    });
-                checkbox(ui, &mut config.tls_mitm, "Decrypt TLS");
+            let mut index = 0;
+            let is_only = settings.listeners.len() == 1;
+            settings.listeners.retain_mut(|config| {
+                index += 1;
+                let (row_changed, keep) = listener_row(ui, index, config, is_only);
+                changed |= row_changed || !keep;
+                keep
             });
-            if config.bind_address.trim() == "0.0.0.0" {
-                let address = format!("{}:{}", listener::get_local_ip(), config.bind_port);
-                ui.label(muted(format!("Other devices can use {address}")));
+            for config in settings.listeners.iter().filter(|l| l.enabled) {
+                let address = config.address();
+                if let State::Failed(error) = listener::state(config) {
+                    ui.horizontal(|ui| {
+                        let text = format!("Not listening on {address}: {error}");
+                        notice(ui, icon::WARNING, &text, ACCENT_RED);
+                        retry |= ui.add(secondary("Try again")).clicked();
+                    });
+                } else if config.bind_address.trim() == "0.0.0.0" {
+                    let own = format!("{}:{}", listener::get_local_ip(), config.bind_port);
+                    ui.label(muted(format!(
+                        "Other devices can use {own}. Opening it in their browser offers the certificate."
+                    )));
+                }
             }
         },
     );
-
-    settings.sync_active_listener();
-    if changed {
+    if add {
+        let port = settings
+            .listeners
+            .iter()
+            .map(|l| l.bind_port)
+            .max()
+            .unwrap_or(8079);
+        let bind_port = port.checked_add(1).unwrap_or(8080);
+        settings.listeners.push(ProxyListenerConfig {
+            bind_port,
+            ..Default::default()
+        });
+    }
+    if changed || add || retry {
         listener::sync_listeners(&settings.listeners);
     }
+}
+
+/// Returns whether the listener changed and whether to keep it.
+fn listener_row(
+    ui: &mut Ui,
+    index: usize,
+    config: &mut ProxyListenerConfig,
+    is_only: bool,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut keep = true;
+    ui.horizontal(|ui| {
+        changed |= switch(ui, &mut config.enabled, "", ACCENT_BLUE_FILL)
+            .on_hover_text("Enabled")
+            .changed();
+        ui.label("Address");
+        // Applied when done typing, a half-typed address would only fail.
+        let address = mono_field(ui, &mut config.bind_address, "127.0.0.1", 130.0);
+        changed |= address.lost_focus();
+        ui.label("Port");
+        let port = egui::DragValue::new(&mut config.bind_port).clamp_range(1..=65535);
+        let port = ui.add(port.update_while_editing(false));
+        changed |= port.changed();
+        ui.add_space(10.0);
+        ui.label("Protocol");
+        egui::ComboBox::from_id_source(("listener_protocol", index))
+            .selected_text(&config.protocol)
+            .show_ui(ui, |ui| {
+                for name in ["Auto", "HTTP/1.1", "HTTP/2"] {
+                    ui.selectable_value(&mut config.protocol, name.to_string(), name);
+                }
+            });
+        changed |= checkbox(ui, &mut config.tls_mitm, "Decrypt TLS").changed();
+        ui.add_space(10.0);
+        match listener::state(config) {
+            State::Running => badge(ui, "Running", ACCENT_GREEN),
+            State::Failed(_) => badge(ui, "Failed", ACCENT_RED),
+            State::Off => badge(ui, "Off", TEXT_2),
+        };
+        if !is_only {
+            keep = !icon_button(ui, icon::TRASH, "Delete listener").clicked();
+        }
+    });
+    (changed, keep)
 }
 
 fn certificate_section(ui: &mut Ui, settings: &mut AppSettings) {

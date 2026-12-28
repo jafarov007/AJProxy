@@ -102,7 +102,8 @@ fn getting_started(ui: &mut Ui, settings: &AppSettings) -> Option<Tab> {
                 "Send something through the proxy and it will show up here.",
             ));
             ui.add_space(14.0);
-            let address = format!("127.0.0.1:{}", settings.listen_port);
+            let port = settings.main_listener().map_or(8080, |l| l.bind_port);
+            let address = format!("127.0.0.1:{port}");
             if !is_listening(settings) {
                 notice(
                     ui,
