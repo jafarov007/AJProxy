@@ -31,6 +31,8 @@ mod settings;
 mod start;
 mod targets;
 mod tools;
+#[cfg(target_os = "linux")]
+mod transparent;
 mod upstream;
 mod websockets;
 

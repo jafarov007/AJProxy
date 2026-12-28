@@ -1,0 +1,377 @@
+//! Programs and devices that know nothing of a proxy. The rules of the system
+//! are real, in a network of their own that has nothing to do with the one of
+//! this computer.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::process;
+use crate::proxy::cert::get_cert_path;
+use crate::proxy::transparent::rules::{commands, Group, Source};
+use crate::testing::*;
+
+const HERE: &str = "testing::scenarios::transparent::";
+
+/// Runs a part of a scenario as the administrator of an empty network.
+fn run_in_own_network(name: &str) {
+    let ports = std::env::var("SCENARIO_PORTS").unwrap().parse().unwrap();
+    let home = home::home_dir().unwrap();
+    let own = process(&format!("{HERE}{name}"), &home, ports);
+    let output = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "--kill-child"])
+        .arg(own.get_program())
+        .args(own.get_args())
+        .envs(
+            own.get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{name}: {text}"
+    );
+}
+
+#[track_caller]
+fn shell(script: &str) -> String {
+    let output = Command::new("bash")
+        .args(["-ec", script])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{script}\n{text}{errors}");
+    text
+}
+
+/// Sends what goes to these ports to the listener, if it comes from the ports
+/// that `CAUGHT` stands for, or from everywhere.
+fn catch(from: &str, ports: &[u16], to: u16) {
+    let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
+    let ports = ports.join(", ");
+    shell(&format!(
+        "nft -f - <<'END'
+table inet test
+delete table inet test
+table inet test {{
+  chain output {{
+    type nat hook output priority -100;
+    {from} tcp dport {{ {ports} }} redirect to :{to}
+  }}
+}}
+END"
+    ));
+}
+
+/// Nobody else gets the ports of the program by chance.
+fn begin() {
+    shell("ip link set lo up; echo 41000 60999 > /proc/sys/net/ipv4/ip_local_port_range");
+}
+
+/// A program that uses no proxy, and that the rule knows by its own port.
+const CAUGHT: &str = "tcp sport 40000-40999";
+
+fn program(args: &[&str]) -> Answer {
+    curl(&[&["--local-port", "40000-40999", "--max-time", "20"], args].concat())
+}
+
+fn is_transparent(settings: &mut crate::models::AppSettings) {
+    settings.listeners[0].transparent = true;
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn programs_without_a_proxy_are_captured() {
+    run_in_own_network("part_programs");
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_programs() {
+    begin();
+    let (open, closed) = (Site::open_http2(), Site::http2());
+    let mut window = Window::open_with(is_transparent);
+    let v6 = TcpListener::bind("[::1]:0").unwrap();
+    let v6_port = v6.local_addr().unwrap().port();
+    catch(CAUGHT, &[open.port, closed.port, v6_port], window.port());
+    let own = get_cert_path();
+    let own = own.to_str().unwrap();
+    // Nobody but the program knows where this host is.
+    let place = |site: &Site| format!("shop.test:{}:127.0.0.1", site.port);
+    let url =
+        |scheme: &str, site: &Site, path: &str| format!("{scheme}://shop.test:{}{path}", site.port);
+
+    let (at, to) = (place(&closed), url("https", &closed, "/json?tls"));
+    for version in ["--http1.1", "--http2"] {
+        let answer = program(&["--cacert", own, version, "--resolve", &at, &to]);
+        assert_eq!(
+            (answer.status, answer.error.as_str()),
+            (200, ""),
+            "{version}"
+        );
+    }
+    let (at, to) = (place(&open), url("http", &open, "/json?plain"));
+    for version in ["--http1.1", "--http2-prior-knowledge"] {
+        let answer = program(&[version, "--resolve", &at, &to]);
+        assert_eq!(
+            (answer.status, answer.error.as_str()),
+            (200, ""),
+            "{version}"
+        );
+    }
+    window.wait("the history", |w| w.app.history.entries.len() == 4);
+    let all = window.app.history.entries.clone();
+    for entry in &all {
+        assert_eq!((entry.host.as_str(), entry.status_code), ("shop.test", 200));
+    }
+    let port = closed.port.to_string();
+    assert!(all[0]
+        .url
+        .contains(&format!("https://shop.test:{port}/json")));
+
+    // Without a name, the address is all there is.
+    let bare = program(&["--cacert", own, &closed.url("/bare")]);
+    assert_eq!((bare.status, bare.error.as_str()), (200, ""));
+    window.wait("the address", |w| w.app.history.entries.len() == 5);
+    assert_eq!(window.entry("/bare").host, "127.0.0.1");
+
+    let server = std::thread::spawn(move || {
+        let mut client = v6.accept().unwrap().0;
+        let read = client.read(&mut [0; 4096]).unwrap();
+        assert!(read > 0);
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nsix")
+            .unwrap();
+    });
+    let answer = program(&[&format!("http://[::1]:{v6_port}/six")]);
+    assert_eq!((answer.status, answer.text()), (200, "six".into()));
+    server.join().unwrap();
+    window.wait("the request over IPv6", |w| {
+        w.app.history.entries.len() == 6
+    });
+
+    // It is an ordinary proxy, too.
+    assert_eq!(window.curl(&[&open.url("/as-proxy")]).status, 200);
+    window.wait("the ordinary request", |w| w.app.history.entries.len() == 7);
+    // And whoever is not caught goes there directly.
+    assert_eq!(curl(&[&open.url("/directly")]).status, 200);
+
+    // Held and dropped like all others.
+    window.go("Intercept");
+    window.click("Intercept off");
+    std::thread::scope(|scope| {
+        let url = open.url("/held");
+        let held = scope.spawn(move || program(&[&url]));
+        window.wait_for("GET to 127.0.0.1");
+        window.click("Drop");
+        assert_eq!(held.join().unwrap().status, 502);
+    });
+    assert!(open.received_at("/held").is_empty());
+    window.click("Intercept on");
+
+    // Left alone by its name, although the address says nothing.
+    window.fill(crate::models::PASSED_ON, "*.example.com, shop.test");
+    let theirs = closed.certificate();
+    let (at, to) = (place(&closed), url("https", &closed, "/private"));
+    let theirs = theirs.to_str().unwrap();
+    let answer = program(&["--cacert", theirs, "--resolve", &at, &to]);
+    // The program sees the certificate of the server, which has no such name.
+    assert!(
+        answer.error.contains("no alternative certificate"),
+        "{answer:?}"
+    );
+    assert_eq!(program(&["-k", "--resolve", &at, &to]).status, 200);
+    assert_eq!(closed.received_at("/private").len(), 1);
+    window.settle();
+    assert!(!window
+        .app
+        .history
+        .entries
+        .iter()
+        .any(|e| e.path == "/private"));
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn other_protocols_and_loops_do_no_harm() {
+    run_in_own_network("part_others");
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_others() {
+    begin();
+    let site = Site::http();
+    let mut window = Window::open_with(is_transparent);
+    // This server speaks first, so nobody can know what it is.
+    let mail = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = mail.local_addr().unwrap();
+    catch(CAUGHT, &[address.port()], window.port());
+    let server = std::thread::spawn(move || {
+        let mut client = mail.accept().unwrap().0;
+        client.write_all(b"220 mail.test\r\n").unwrap();
+        let mut said = [0; 4];
+        client.read_exact(&mut said).unwrap();
+        client.write_all(b"221 bye\r\n").unwrap();
+        said
+    });
+    // Not from here, as AJProxy itself is not let through.
+    let script = format!(
+        "import socket
+s = socket.create_connection(('127.0.0.1', {}), 20, ('127.0.0.1', 40500))
+f = s.makefile('rwb')
+print(f.readline())
+f.write(b'QUIT'); f.flush()
+print(f.read())",
+        address.port()
+    );
+    let output = Command::new("python3")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        said, "b'220 mail.test\\r\\n'\nb'221 bye\\r\\n'\n",
+        "{errors}"
+    );
+    assert_eq!(&server.join().unwrap(), b"QUIT");
+
+    // Now everything is caught, with what AJProxy sends itself.
+    catch("", &[site.port], window.port());
+    let started = Instant::now();
+    let answer = program(&[&site.url("/round")]);
+    assert_eq!(answer.status, 502, "{answer:?}");
+    assert!(started.elapsed() < at_most(Duration::from_secs(5)));
+    assert_eq!(
+        site.connections.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    window.wait_for("1 problem");
+    window.click("1 problem");
+    window.must_see(&["The rule of the system also catches what AJProxy sends itself"]);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn the_shown_commands_catch_another_device() {
+    run_in_own_network("part_device");
+}
+
+/// Three networks: a phone, this computer, and the internet behind it.
+#[test]
+#[ignore = "started by another scenario"]
+fn part_device() {
+    let mut others = ["phone", "internet"].map(|_| {
+        Command::new("unshare")
+            .args(["--net", "sleep", "300"])
+            .spawn()
+            .unwrap()
+    });
+    let [phone, internet] = [others[0].id(), others[1].id()];
+    let own = std::fs::read_link("/proc/self/ns/net").unwrap();
+    for id in [phone, internet] {
+        let link = format!("/proc/{id}/ns/net");
+        while std::fs::read_link(&link).is_ok_and(|other| other == own) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    shell(&format!(
+        "ip link set lo up
+        ip link add wlan0 type veth peer name eth0 netns {phone}
+        ip link add wan0 type veth peer name eth0 netns {internet}
+        ip addr add 10.0.0.1/24 dev wlan0; ip link set wlan0 up
+        ip addr add 203.0.113.1/24 dev wan0; ip link set wan0 up
+        nsenter -t {phone} -n sh -ec 'ip addr add 10.0.0.2/24 dev eth0; ip link set eth0 up; ip route add default via 10.0.0.1'
+        nsenter -t {internet} -n sh -ec 'ip addr add 203.0.113.5/24 dev eth0; ip link set eth0 up'"
+    ));
+    let folder = home::home_dir().unwrap().join("pages");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("hello"), "from far away").unwrap();
+    let mut server = Command::new("nsenter")
+        .args([
+            "-t",
+            &internet.to_string(),
+            "-n",
+            "python3",
+            "-m",
+            "http.server",
+        ])
+        .args(["80", "--bind", "203.0.113.5", "--directory"])
+        .arg(&folder)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut window = Window::open_with(|settings| {
+        is_transparent(settings);
+        settings.listeners[0].bind_address = "0.0.0.0".into();
+    });
+    while TcpStream::connect("203.0.113.5:80").is_err() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Exactly what the settings show, here without somebody to ask.
+    let source = Source::Interface("wlan0".into());
+    let shown = commands(&source, &Group::Users, window.port());
+    let run = |command: &str| shell(&command.replace("sudo ", ""));
+    run(&shown.begin);
+    run(&shown.begin);
+    let rules = shell("nft list ruleset");
+    assert_eq!(rules.matches("redirect").count(), 1, "{rules}");
+    let ask = |url: &str| {
+        shell(&format!(
+            "nsenter -t {phone} -n curl -sS --max-time 20 --noproxy '' --resolve far.test:80:203.0.113.5 {url}"
+        ))
+    };
+    assert_eq!(ask("http://far.test/hello"), "from far away");
+    window.wait("the history", |w| w.app.history.entries.len() == 1);
+    assert_eq!(window.entry("/hello").host, "far.test");
+
+    // Without the rule the way of the phone ends here.
+    run(&shown.end);
+    assert!(!shell("nft list ruleset").contains("ajproxy"));
+    for child in others.iter_mut().chain([&mut server]) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn the_settings_show_what_to_do() {
+    let mut window = Window::open();
+    window.go("Settings");
+    window.must_not_see(&["Take the traffic of"]);
+    window.click("Transparent");
+    window.wait_for("Running");
+    window.must_see(&["A program on this computer", "PROGRAM", "ajproxy.slice"]);
+    let copy = crate::ui::kit::icon::COPY;
+    window.click_nth(copy, 0);
+    let port = window.port();
+    assert!(window.copied.contains(&format!("redirect to :{port}")));
+    assert!(!window.copied.contains("iifname"));
+
+    window.click("A program on this computer");
+    window.click("Virtual machines behind virbr0");
+    window.must_see(&["Other devices cannot reach 127.0.0.1"]);
+    window.must_not_see(&["PROGRAM"]);
+    window.click_nth(copy, 0);
+    assert!(window.copied.contains("iifname \"virbr0\""));
+
+    // The choice is kept, and the port is free for the next one.
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Settings");
+    assert!(window.app.settings.listeners[0].transparent);
+    window.click("Transparent");
+    window.must_not_see(&["Take the traffic of"]);
+    window.wait_for("Running");
+}

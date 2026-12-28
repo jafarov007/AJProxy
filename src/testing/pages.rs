@@ -412,6 +412,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.click_at(pos2(1150.0, 397.0));
         camera.shoot("13-settings-menu", Some(pos2(1150.0, 397.0)));
         camera.click_at(pos2(700.0, 800.0));
+        camera.app.settings.listeners[0].transparent = true;
+        camera.shoot("13-settings-transparent", None);
+        camera.app.settings.listeners[0].transparent = false;
     }
     camera.app.active_tab = Tab::WebSockets;
     if is_wanted("04-websockets") {

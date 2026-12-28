@@ -184,17 +184,22 @@ pub fn connect(
     io_timeout: Duration,
     offer: Offer,
 ) -> io::Result<BufReader<Stream>> {
-    connect_by(&upstream::route(target)?, target, io_timeout, offer)
+    connect_by(&upstream::route(target)?, target, None, io_timeout, offer)
 }
 
+/// With an address, names are not looked up. Upstream proxies do that anyway.
 pub fn connect_by(
     route: &Route,
     target: &Target,
+    address: Option<SocketAddr>,
     io_timeout: Duration,
     offer: Offer,
 ) -> io::Result<BufReader<Stream>> {
     let stream = match route {
-        Route::Direct => dial(addresses(target)?)?,
+        Route::Direct => match address {
+            Some(address) => dial([address].into_iter())?,
+            None => dial(addresses(target)?)?,
+        },
         Route::Tunnel(proxy) | Route::Forward(proxy) => proxy
             .addresses()
             .and_then(dial)

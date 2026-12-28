@@ -7,6 +7,7 @@ pub mod holding;
 pub mod http2;
 pub mod landing;
 pub mod listener;
+pub mod transparent;
 
 pub mod tunnel;
 pub mod websocket;

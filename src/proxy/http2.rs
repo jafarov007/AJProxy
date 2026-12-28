@@ -32,12 +32,21 @@ const CALL_PAUSE: Duration = Duration::from_millis(100);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Serves a connection until it ends, every request on its own thread.
-pub fn serve(client: Stream, target: Target, upstream: Client) -> io::Result<()> {
+///
+/// With an address, the client went there without saying a name, and only the
+/// requests have it.
+pub fn serve(
+    client: Stream,
+    target: Target,
+    upstream: Client,
+    address: Option<SocketAddr>,
+) -> io::Result<()> {
     let server = Arc::new(Server {
         peer: client.tcp().peer_addr().ok(),
         takes_sockets: Notify::new(),
         target,
         upstream,
+        address,
     });
     let client = AsyncStream::new(client)?;
     let result: Result<(), h2::Error> = http2::runtime().block_on(async {
@@ -100,6 +109,7 @@ struct Server {
     target: Target,
     upstream: Client,
     peer: Option<SocketAddr>,
+    address: Option<SocketAddr>,
     /// Told when it turns out that WebSockets are possible over HTTP/2.
     takes_sockets: Notify,
 }
@@ -107,6 +117,16 @@ struct Server {
 impl Server {
     fn is_known_to_take_sockets(&self) -> bool {
         self.upstream.is_known_to_take_sockets(&self.target)
+    }
+
+    /// The server of a request, and how to reach it.
+    fn way(&self, head: &str) -> (Client, Target) {
+        let (mut target, upstream) = (self.target.clone(), self.upstream.clone());
+        let Some(address) = self.address else {
+            return (upstream, target);
+        };
+        handler::name_target(&mut target, head);
+        (upstream.at(&target, address), target)
     }
 }
 
@@ -134,15 +154,9 @@ fn serve_request(
         stream: None,
         server,
     };
+    let (upstream, target) = server.way(&head);
     let request = Request { head, body };
-    handler::forward(
-        &mut client,
-        &server.upstream,
-        &server.target,
-        request,
-        upload,
-    )
-    .map(drop)
+    handler::forward(&mut client, &upstream, &target, request, upload).map(drop)
 }
 
 /// Other requests go on in the same connection meanwhile.
@@ -157,7 +171,8 @@ fn serve_socket(
         stream: None,
         server,
     };
-    let next = handler::forward(&mut client, &server.upstream, &server.target, request, None)?;
+    let (upstream, target) = server.way(&request.head);
+    let next = handler::forward(&mut client, &upstream, &target, request, None)?;
     let (Next::Upgraded(upgrade), Some(sender)) = (next, client.stream) else {
         return Ok(());
     };
@@ -321,7 +336,7 @@ mod tests {
         let served = origin.clone();
         std::thread::spawn(move || {
             let client = Stream::Plain(listener.accept().unwrap().0);
-            serve(client, served, Client::new(TIMEOUT)).unwrap();
+            serve(client, served, Client::new(TIMEOUT), None).unwrap();
         });
         let stream = connect(&proxy, TIMEOUT, Offer::Http2).unwrap().into_inner();
         let connection = Connection::open(stream, TIMEOUT).unwrap();
@@ -434,7 +449,7 @@ mod tests {
         let served = origin.clone();
         std::thread::spawn(move || {
             let client = Stream::Plain(listener.accept().unwrap().0);
-            let _ = serve(client, served, Client::new(TIMEOUT));
+            let _ = serve(client, served, Client::new(TIMEOUT), None);
         });
         let stream = connect(&proxy, TIMEOUT, Offer::Http2).unwrap().into_inner();
         let stream = AsyncStream::new(stream).unwrap();

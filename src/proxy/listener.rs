@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::models::{Protocol, ProxyListenerConfig};
 use crate::net::{connection::Stream, message::read_head};
-use crate::proxy::{handler, tunnel};
+use crate::proxy::{handler, transparent, tunnel};
 
 /// The outcome for every enabled address.
 static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> =
@@ -18,8 +18,8 @@ static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> =
 
 struct Listener {
     options: Arc<Options>,
-    thread: Option<JoinHandle<()>>,
-    address: SocketAddr,
+    /// One for each socket.
+    threads: Vec<(SocketAddr, JoinHandle<()>)>,
 }
 
 /// Changed while the listener is running.
@@ -27,6 +27,7 @@ struct Options {
     running: AtomicBool,
     decrypt_tls: AtomicBool,
     protocol: Mutex<Protocol>,
+    transparent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +65,10 @@ pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
     let enabled: Vec<_> = configs.iter().filter(|config| config.enabled).collect();
     // Free ports first, since a new listener may need one of them.
     listeners.retain(|address, listener| {
-        listener.is_ok() && enabled.iter().any(|config| config.address() == *address)
+        let is_same = |config: &&&ProxyListenerConfig| config.address() == *address;
+        let config = enabled.iter().find(is_same);
+        let running = listener.as_ref().ok().zip(config);
+        running.is_some_and(|(own, config)| own.options.transparent == config.transparent)
     });
     for config in enabled {
         match listeners.get(&config.address()) {
@@ -100,19 +104,25 @@ impl Listener {
             io::Error::new(io::ErrorKind::InvalidInput, "this is not an IP address")
         })?;
         let socket = TcpListener::bind((ip, config.bind_port))?;
-        let address = socket.local_addr()?;
+        let mut sockets = vec![socket];
+        if config.transparent {
+            sockets.extend(transparent::other_socket(ip, config.bind_port));
+        }
         let options = Arc::new(Options {
             running: AtomicBool::new(true),
             decrypt_tls: AtomicBool::new(config.tls_mitm),
             protocol: Mutex::new(config.protocol),
+            transparent: config.transparent,
         });
-        let shared = options.clone();
-        let thread = thread::spawn(move || accept(&socket, &shared));
-        Ok(Self {
-            options,
-            thread: Some(thread),
-            address,
-        })
+        let mut threads = vec![];
+        for socket in sockets {
+            let shared = options.clone();
+            threads.push((
+                socket.local_addr()?,
+                thread::spawn(move || accept(&socket, &shared)),
+            ));
+        }
+        Ok(Self { options, threads })
     }
 }
 
@@ -120,17 +130,18 @@ impl Drop for Listener {
     /// Returns when the port is free again.
     fn drop(&mut self) {
         self.options.running.store(false, Ordering::Relaxed);
-        // The thread waits for a connection, so give it one.
-        let mut address = self.address;
-        if address.ip().is_unspecified() {
-            address.set_ip(match address {
-                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
-            });
-        }
-        let woken = TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok();
-        if let (true, Some(thread)) = (woken, self.thread.take()) {
-            let _ = thread.join();
+        for (mut address, thread) in self.threads.drain(..) {
+            // The thread waits for a connection, so give it one.
+            if address.ip().is_unspecified() {
+                address.set_ip(match address {
+                    SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                    SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+                });
+            }
+            let timeout = Duration::from_millis(500);
+            if TcpStream::connect_timeout(&address, timeout).is_ok() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -156,6 +167,22 @@ fn accept(socket: &TcpListener, options: &Arc<Options>) {
 
 fn handle_client(client: TcpStream, options: &Options) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(120)));
+    let decrypt = options.decrypt_tls.load(Ordering::Relaxed);
+    let protocol = options
+        .protocol
+        .lock()
+        .map(|protocol| *protocol)
+        .unwrap_or_default();
+    if options.transparent {
+        if let Some(address) = transparent::destination(&client) {
+            if transparent::is_own(&client) {
+                transparent::tell_about_loop(address);
+                return;
+            }
+            tunnel::handle_redirected(client, address, decrypt, protocol);
+            return;
+        }
+    }
     if !starts_with(&client, b"CONNECT ") {
         handler::serve(BufReader::new(Stream::Plain(client)), None);
         return;
@@ -164,12 +191,6 @@ fn handle_client(client: TcpStream, options: &Options) {
     let mut reader = BufReader::with_capacity(1, client);
     if let Ok(Some(head)) = read_head(&mut reader) {
         let authority = head.split_whitespace().nth(1).unwrap_or_default();
-        let decrypt = options.decrypt_tls.load(Ordering::Relaxed);
-        let protocol = options
-            .protocol
-            .lock()
-            .map(|protocol| *protocol)
-            .unwrap_or_default();
         tunnel::handle_connect(reader.into_inner(), authority, decrypt, protocol);
     }
 }

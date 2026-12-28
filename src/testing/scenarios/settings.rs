@@ -42,7 +42,7 @@ fn listeners_can_be_added_moved_and_turned_off() {
 
     window.click_nth(icon::TRASH, 1);
     window.must_not_see(&["Failed"]);
-    window.click_at(egui::pos2(110.0, window.leftmost("Address").y));
+    window.click_at(egui::pos2(110.0, window.leftmost("Port").y));
     window.wait_for("Off");
     window.must_see(&["No listener"]);
     assert_eq!(through(first), 0);

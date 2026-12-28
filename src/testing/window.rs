@@ -29,6 +29,9 @@ pub struct Window {
     pub size: Vec2,
     /// Pictures use a clock that does not depend on the computer.
     clock: Option<f64>,
+    /// When the button of the mouse went down. Time stands still until it is
+    /// up, as egui ignores clicks that take long, and computers can be slow.
+    pressed_at: Option<f64>,
     started: Instant,
     /// Runs in the background as in the real window, or only draws.
     is_live: bool,
@@ -81,6 +84,7 @@ impl Window {
             scale: 1.0,
             size: vec2(1440.0, 900.0),
             clock: None,
+            pressed_at: None,
             started: Instant::now(),
             is_live: false,
             texts: vec![],
@@ -100,7 +104,9 @@ impl Window {
                 *clock += 0.2;
                 *clock
             }
-            None => self.started.elapsed().as_secs_f64(),
+            None => self
+                .pressed_at
+                .unwrap_or_else(|| self.started.elapsed().as_secs_f64()),
         };
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -279,6 +285,7 @@ impl Window {
 
     fn press(&mut self, at: Pos2, button: PointerButton, modifiers: Modifiers) {
         self.frame(vec![Event::PointerMoved(at)]);
+        self.pressed_at = Some(self.started.elapsed().as_secs_f64());
         for pressed in [true, false] {
             let event = Event::PointerButton {
                 pos: at,
@@ -288,6 +295,7 @@ impl Window {
             };
             self.frame_with(vec![event], modifiers);
         }
+        self.pressed_at = None;
         self.settle();
     }
 

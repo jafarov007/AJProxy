@@ -152,6 +152,10 @@ fn transmit(tab: &mut WsRepeaterTab, opcode: WsOpcode, payload: Vec<u8>) {
             .get(&tab.id)
             .is_some_and(|(_, s)| s.send(opcode, payload))
     });
+    if !sent && tab.state == WsState::Connecting {
+        // It failed already, and the reason is on its way.
+        return;
+    }
     if !sent {
         return close(tab, "The connection is no longer open.");
     }
