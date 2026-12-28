@@ -141,7 +141,7 @@ fn a_scan_ends_at_once() {
     };
     let must_rest = || {
         // One may be on its way.
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(at_most(Duration::from_millis(100)));
         let count = site.received().len();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(site.received().len(), count);
