@@ -271,6 +271,9 @@ impl AJProxyApp {
             toast_error(ctx, format!("The open project could not be saved: {error}"));
             return;
         }
+        if let Some(crawl) = &self.crawl.crawl {
+            crawl.leave();
+        }
         let dir = storage::project_dir(name);
         match history::switch_archives(&dir) {
             Ok(unreadable) => tell_unreadable(ctx, unreadable),
