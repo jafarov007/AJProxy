@@ -641,6 +641,11 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
             copy(ui, print.to_string(), "Fingerprint");
         }
         let [created, until] = authority.validity();
+        #[cfg(test)]
+        let [created, until] = match crate::testing::draws_pages() {
+            true => ["26 Dec 2026", "24 Dec 2036"].map(str::to_string),
+            false => [created, until],
+        };
         let mut x = 0.0;
         for (name, date) in [("Created", created), ("Valid until", until)] {
             let a = cell(ui, place(x, 101.5), Align::Min, name, small.clone(), p.t2);

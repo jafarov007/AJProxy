@@ -6,7 +6,8 @@
 //!
 //! `cargo test every_scenario`, or only some with `SCENARIOS=repeater`.
 //!
-//! One that fails leaves a picture of its window in `target/scenarios`.
+//! One that fails leaves a picture of its window and all that it wrote in
+//! `target/scenarios`.
 
 mod access;
 mod capture;
@@ -146,16 +147,21 @@ fn every_scenario() {
     let here = HERE.trim_start_matches("ajproxy::");
     let mut report = String::new();
     let mut failures = String::new();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scenarios");
+    std::fs::create_dir_all(&folder).unwrap();
     for (number, result, time) in &results {
         let name = names[*number].trim_start_matches(here);
         let word = if result.is_ok() { "ok" } else { "FAILED" };
         report += &format!("{word} {name} {}\n", time.as_millis());
-        if let Err(output) = result {
-            failures += &format!("\n──── {name}\n{output}\n");
+        let own = folder.join(format!("{}.txt", name.replace("::", "-")));
+        match result {
+            Ok(()) => drop(std::fs::remove_file(own)),
+            Err(output) => {
+                std::fs::write(own, output).unwrap();
+                failures += &format!("\n──── {name}\n{output}\n");
+            }
         }
     }
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scenarios");
-    std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("report.txt"), &report).unwrap();
     assert!(failures.is_empty(), "{failures}");
 }
