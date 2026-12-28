@@ -324,7 +324,13 @@ pub mod tests {
 
     /// Echoes the body after its request head, and sends trailers.
     pub fn origin() -> Target {
-        origin_for(None)
+        origin_for(None, (Ipv4Addr::LOCALHOST, 0).into())
+    }
+
+    /// The same at an address of one's own.
+    #[cfg(target_os = "linux")]
+    pub fn origin_at(own: SocketAddr) {
+        origin_for(None, own);
     }
 
     /// How many clients have left a page that never ends.
@@ -368,7 +374,7 @@ pub mod tests {
     }
 
     /// With an authority, only its clients get in.
-    fn origin_for(authority: Option<&crate::proxy::cert::Authority>) -> Target {
+    fn origin_for(authority: Option<&crate::proxy::cert::Authority>, own: SocketAddr) -> Target {
         use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::X509};
         let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
         let mut cert = X509::builder().unwrap();
@@ -404,7 +410,7 @@ pub mod tests {
         let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
         let config = quinn::ServerConfig::with_crypto(Arc::new(config));
         let _context = runtime().enter();
-        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let endpoint = quinn::Endpoint::server(config, own).unwrap();
         let port = endpoint.local_addr().unwrap().port().to_string();
         runtime().spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
@@ -486,7 +492,7 @@ pub mod tests {
         let file = std::env::temp_dir().join(name);
         std::fs::write(&file, pem.concat()).unwrap();
 
-        let target = origin_for(Some(&authority));
+        let target = origin_for(Some(&authority), (Ipv4Addr::LOCALHOST, 0).into());
         let request = Request {
             head: "GET / HTTP/3\r\nHost: a.test".into(),
             body: vec![],

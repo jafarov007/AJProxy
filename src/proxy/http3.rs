@@ -25,8 +25,20 @@ use crate::net::body::Framing;
 use crate::net::http2::{runtime, wait_for, CONNECTION_WINDOW, MAX_HEADERS, STREAM_WINDOW};
 use crate::net::http3::{to_io, Body, FromClient, ToClient};
 use crate::net::message::Request;
+use crate::net::upstream::{self, Route};
 use crate::net::{convert, Client};
 use crate::problems;
+
+/// Hosts that only their clients could find. Over TCP, the system says where
+/// they wanted to go, but over UDP it does not.
+static UNKNOWN: Mutex<Vec<(String, Instant)>> = Mutex::new(vec![]);
+
+fn is_unknown(host: &str) -> bool {
+    const REST: Duration = Duration::from_secs(300);
+    let mut unknown = UNKNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    unknown.retain(|(_, since)| since.elapsed() < REST);
+    unknown.iter().any(|(other, _)| other == host)
+}
 
 /// Everybody else has to wait for others to leave, or use TCP.
 const MOST_CONNECTIONS: usize = 1000;
@@ -90,9 +102,16 @@ impl Drop for Listener {
     fn drop(&mut self) {
         if let Some(endpoint) = self.endpoint.take() {
             endpoint.close(VarInt::from_u32(0), b"");
-            let _ = wait_for(Duration::from_secs(1), endpoint.wait_idle());
+            // Enough to say goodbye. Clients that do not answer would keep the
+            // port for seconds, so the library gets other sockets for them. It
+            // holds on to the one before, too, so it takes two.
+            let _ = wait_for(Duration::from_millis(100), endpoint.wait_idle());
+            let _context = runtime().enter();
+            for _ in 0..2 {
+                let other = UdpSocket::bind((self.address.ip(), 0));
+                let _ = other.and_then(|other| endpoint.rebind(other));
+            }
         }
-        // The library lets go of the port when it finds the time.
         let started = Instant::now();
         while UdpSocket::bind(self.address).is_err() && started.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(5));
@@ -115,6 +134,8 @@ enum Found {
     Host(String, bool),
     /// This host must not be decrypted.
     LeftAlone,
+    /// This one has no address here, as was found out before.
+    Unknown,
     Failed(String),
 }
 
@@ -145,6 +166,9 @@ impl Names {
             let text = "it did not say which host it wants";
             return (Found::Failed(text.into()), None);
         };
+        if self.place.is_none() && is_unknown(&host) {
+            return (Found::Unknown, None);
+        }
         match cert::authority().and_then(|authority| authority.quic_key(&host)) {
             Ok(key) => (Found::Host(host, is_named), Some(key)),
             Err(error) => (Found::Failed(error.to_string()), None),
@@ -206,6 +230,18 @@ async fn connect(incoming: Incoming, names: Arc<Names>) {
         port: names.place.map_or(443, |place| place.port()).to_string(),
         is_tls: true,
     };
+    if names.place.is_none() && !can_be_found(&target).await {
+        let host = target.host.clone();
+        problems::note(&format!(
+            "HTTP/3 to {host} was turned away, as this computer does not know its address. The program may go on with HTTP/2"
+        ));
+        let mut unknown = UNKNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        unknown.push((host, Instant::now()));
+        drop(unknown);
+        // Asks for another version. Whoever tries again gets no connection.
+        let code = Code::H3_VERSION_FALLBACK.value() as u32;
+        return quic.close(VarInt::from_u32(code), b"");
+    }
     if !is_named {
         problems::note(&format!(
             "A program did not say which host it wants at {}, so the address is shown",
@@ -223,6 +259,15 @@ async fn connect(incoming: Incoming, names: Arc<Names>) {
             server.target.host
         ));
     }
+}
+
+async fn can_be_found(target: &Target) -> bool {
+    // An upstream proxy looks up names itself.
+    if !matches!(upstream::route(target), Ok(Route::Direct)) {
+        return true;
+    }
+    let found = tokio::net::lookup_host(target.host_and_port()).await;
+    found.is_ok_and(|mut addresses| addresses.next().is_some())
 }
 
 /// Says why there is no connection, unless that was on purpose.
@@ -578,14 +623,37 @@ pub mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// The first packet of a real client, which nobody hears of again.
+    fn half_a_start() -> Vec<u8> {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let address = server.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let patience = Duration::from_millis(100);
+            crate::net::http3::Connection::open(&shop(), Some(address), patience).is_ok()
+        });
+        let mut packet = vec![0; 2000];
+        let length = server.recv(&mut packet).unwrap();
+        packet.truncate(length);
+        assert!(!client.join().unwrap());
+        packet
+    }
+
     #[test]
     fn the_port_is_free_after_the_end() {
         let server = origin();
         let (listener, address) = engine_for(&server);
         let client = Client::new(TIMEOUT).at(&shop(), address);
         client.send(&shop(), &get("/")).unwrap();
+        // One that is gone in the middle of the handshake.
+        let gone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        gone.send_to(&half_a_start(), address).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        drop(gone);
+        let started = Instant::now();
         drop(listener);
         UdpSocket::bind(address).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
         assert!(client.send(&shop(), &get("/")).is_err());
     }
 

@@ -93,6 +93,8 @@ pub struct Commands {
 }
 
 /// Without `with_http3`, that is refused, so that programs use HTTP/2 instead.
+/// With it, only what begins now is sent on. The listener knows nothing of
+/// connections that were there before, so those are refused as well.
 pub fn commands(source: &Source, group: &Group, port: u16, with_http3: bool) -> Commands {
     let table = format!("ajproxy_{port}");
     let (prepare, hook, who, start) = match (source, group) {
@@ -128,7 +130,12 @@ pub fn commands(source: &Source, group: &Group, port: u16, with_http3: bool) -> 
          \x20     udp dport 443 reject\n\
          \x20 }}\n"
     );
-    let refusal = if with_http3 { "" } else { &refusal };
+    // The first bit says that this packet begins a connection.
+    let http3 = format!(
+        "\x20   {who} \\\n\
+         \x20     udp dport 443 @th,64,1 1 redirect to :{port}\n"
+    );
+    let http3 = if with_http3 { &http3 } else { "" };
     // Naming the table first makes it possible to run it twice.
     let begin = format!(
         "{prepare}sudo nft -f - <<'END'\n\
@@ -139,6 +146,7 @@ pub fn commands(source: &Source, group: &Group, port: u16, with_http3: bool) -> 
          \x20   type nat hook {hook} priority -100;\n\
          \x20   {who} \\\n\
          \x20     tcp dport {{ 80, 443 }} redirect to :{port}\n\
+         {http3}\
          \x20 }}\n\
          {refusal}\
          }}\n\
@@ -189,6 +197,14 @@ mod tests {
         let own = refusal(&Source::Programs);
         assert!(own.starts_with("type filter hook output priority 0; socket cgroupv2 level 4"));
         assert!(own.ends_with("ajproxy.slice\" udp dport 443 reject"));
-        assert_eq!(rules(&phone, &slice, "udp", true), None);
+        assert!(!commands(&phone, &slice, 1, false).begin.contains("@th"));
+
+        // Or can, but for connections that are there already.
+        let taken = rules(&phone, &slice, "@th", true).unwrap();
+        assert!(taken.ends_with(
+            "iifname \"wlan0\" fib daddr type != local udp dport 443 @th,64,1 1 redirect to :8081"
+        ));
+        let rest = rules(&phone, &slice, "reject", true).unwrap();
+        assert_eq!(rest, refusal(&phone));
     }
 }

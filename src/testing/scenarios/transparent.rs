@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::process;
@@ -20,7 +20,13 @@ fn run_in_own_network(name: &str) {
     let home = home::home_dir().unwrap();
     let own = process(&format!("{HERE}{name}"), &home, ports);
     let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--kill-child"])
+        .args([
+            "--user",
+            "--map-root-user",
+            "--net",
+            "--mount",
+            "--kill-child",
+        ])
         .arg(own.get_program())
         .args(own.get_args())
         .envs(
@@ -265,36 +271,84 @@ fn the_shown_commands_catch_another_device() {
 }
 
 /// Three networks: a phone, this computer, and the internet behind it.
+struct Networks {
+    phone: u32,
+    internet: u32,
+    running: Vec<Child>,
+}
+
+impl Networks {
+    fn new() -> Self {
+        let running = ["phone", "internet"].map(|_| {
+            Command::new("unshare")
+                .args(["--net", "sleep", "300"])
+                .spawn()
+                .unwrap()
+        });
+        let [phone, internet] = [running[0].id(), running[1].id()];
+        let own = std::fs::read_link("/proc/self/ns/net").unwrap();
+        for id in [phone, internet] {
+            let link = format!("/proc/{id}/ns/net");
+            while std::fs::read_link(&link).is_ok_and(|other| other == own) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        shell(&format!(
+            "ip link set lo up
+            ip link add wlan0 type veth peer name eth0 netns {phone}
+            ip link add wan0 type veth peer name eth0 netns {internet}
+            ip addr add 10.0.0.1/24 dev wlan0; ip addr add fd00:1::1/64 dev wlan0 nodad
+            ip addr add 203.0.113.1/24 dev wan0; ip addr add fd00:2::1/64 dev wan0 nodad
+            ip link set wlan0 up; ip link set wan0 up
+            nsenter -t {phone} -n sh -ec 'ip link set lo up; ip addr add 10.0.0.2/24 dev eth0
+              ip addr add fd00:1::2/64 dev eth0 nodad; ip link set eth0 up
+              ip route add default via 10.0.0.1; ip route add default via fd00:1::1'
+            nsenter -t {internet} -n sh -ec 'ip link set lo up; ip addr add 203.0.113.5/24 dev eth0
+              ip addr add fd00:2::5/64 dev eth0 nodad; ip link set eth0 up
+              ip route add default via 203.0.113.1; ip route add default via fd00:2::1'"
+        ));
+        Self {
+            phone,
+            internet,
+            running: running.into(),
+        }
+    }
+
+    /// Runs a part of a scenario in one of the other networks.
+    fn part(name: &str, network: u32) -> Command {
+        let ports = std::env::var("SCENARIO_PORTS").unwrap().parse().unwrap();
+        let own = process(&format!("{HERE}{name}"), &home::home_dir().unwrap(), ports);
+        let mut command = Command::new("nsenter");
+        command
+            .args(["-t", &network.to_string(), "-n"])
+            .arg(own.get_program())
+            .args(own.get_args())
+            .envs(
+                own.get_envs()
+                    .filter_map(|(key, value)| Some((key, value?))),
+            );
+        command
+    }
+}
+
+impl Drop for Networks {
+    fn drop(&mut self) {
+        for child in &mut self.running {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[test]
 #[ignore = "started by another scenario"]
 fn part_device() {
-    let mut others = ["phone", "internet"].map(|_| {
-        Command::new("unshare")
-            .args(["--net", "sleep", "300"])
-            .spawn()
-            .unwrap()
-    });
-    let [phone, internet] = [others[0].id(), others[1].id()];
-    let own = std::fs::read_link("/proc/self/ns/net").unwrap();
-    for id in [phone, internet] {
-        let link = format!("/proc/{id}/ns/net");
-        while std::fs::read_link(&link).is_ok_and(|other| other == own) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    shell(&format!(
-        "ip link set lo up
-        ip link add wlan0 type veth peer name eth0 netns {phone}
-        ip link add wan0 type veth peer name eth0 netns {internet}
-        ip addr add 10.0.0.1/24 dev wlan0; ip link set wlan0 up
-        ip addr add 203.0.113.1/24 dev wan0; ip link set wan0 up
-        nsenter -t {phone} -n sh -ec 'ip addr add 10.0.0.2/24 dev eth0; ip link set eth0 up; ip route add default via 10.0.0.1'
-        nsenter -t {internet} -n sh -ec 'ip addr add 203.0.113.5/24 dev eth0; ip link set eth0 up'"
-    ));
+    let mut networks = Networks::new();
+    let (phone, internet) = (networks.phone, networks.internet);
     let folder = home::home_dir().unwrap().join("pages");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("hello"), "from far away").unwrap();
-    let mut server = Command::new("nsenter")
+    let server = Command::new("nsenter")
         .args([
             "-t",
             &internet.to_string(),
@@ -309,6 +363,7 @@ fn part_device() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    networks.running.push(server);
     let mut window = Window::open_with(|settings| {
         is_transparent(settings);
         settings.listeners[0].bind_address = "0.0.0.0".into();
@@ -336,13 +391,7 @@ fn part_device() {
 
     // HTTP/3 is refused at once, so that programs try something else. Other
     // packets go on.
-    for id in [phone, internet] {
-        shell(&format!("nsenter -t {id} -n ip link set lo up"));
-    }
     shell("echo 1 > /proc/sys/net/ipv4/ip_forward");
-    shell(&format!(
-        "nsenter -t {internet} -n ip route add 10.0.0.0/24 via 203.0.113.1"
-    ));
     let packet = |port: u16| {
         let script = format!(
             "import socket
@@ -366,10 +415,11 @@ def serve(port):
     while True: s.sendto(b'there', s.recvfrom(9)[1])
 threading.Thread(target=serve, args=(443,)).start()
 serve(53)";
-    let mut echo = Command::new("nsenter")
+    let echo = Command::new("nsenter")
         .args(["-t", &internet.to_string(), "-n", "python3", "-c", echo])
         .spawn()
         .unwrap();
+    networks.running.push(echo);
     window.wait("the other server", |_| packet(53) == "there");
     assert_eq!(packet(443), "ConnectionRefusedError");
 
@@ -377,9 +427,138 @@ serve(53)";
     run(&shown.end);
     assert!(!shell("nft list ruleset").contains("ajproxy"));
     assert_eq!(packet(443), "there");
-    for child in others.iter_mut().chain([&mut server, &mut echo]) {
-        child.kill().unwrap();
-        child.wait().unwrap();
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn http3_of_another_device_is_read() {
+    run_in_own_network("part_http3");
+}
+
+/// A name for each kind of address, and one that only the phone knows.
+const HOSTS: [(&str, &str); 3] = [
+    ("four.test", "203.0.113.5"),
+    ("six.test", "fd00:2::5"),
+    ("secret.test", "203.0.113.5"),
+];
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_http3() {
+    let mut networks = Networks::new();
+    let hosts = home::home_dir().unwrap().join("hosts");
+    let lines = HOSTS[..2].iter().map(|(name, ip)| format!("{ip} {name}\n"));
+    std::fs::write(&hosts, lines.collect::<String>()).unwrap();
+    shell(&format!("mount --bind {} /etc/hosts", hosts.display()));
+    shell(
+        "echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding",
+    );
+    let site = Networks::part("part_far_site", networks.internet).spawn();
+    networks.running.push(site.unwrap());
+    let mut window = Window::open_with(|settings| {
+        is_transparent(settings);
+        settings.listeners[0].capture_http3 = true;
+        settings.listeners[0].bind_address = "0.0.0.0".into();
+    });
+    let ask = |path: &str| {
+        let part = Networks::part("part_phone", networks.phone)
+            .env("ASKED", path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&part.stdout).into_owned();
+        assert!(
+            part.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&part.stderr)
+        );
+        let answers = text.lines().filter(|line| line.contains("test: "));
+        answers.map(str::to_string).collect::<Vec<_>>()
+    };
+    window.wait("the far site", |_| {
+        ask("/before")[0] == "four.test: HTTP/3 207"
+    });
+    assert!(
+        window.app.history.entries.is_empty(),
+        "there is no rule yet"
+    );
+
+    let source = Source::Interface("wlan0".into());
+    let shown = commands(&source, &Group::Users, window.port(), true);
+    let run = |command: &str| shell(&command.replace("sudo ", ""));
+    run(&shown.begin);
+    let answers = ask("/after");
+    assert_eq!(
+        answers[..2],
+        ["four.test: HTTP/3 207", "six.test: HTTP/3 207"]
+    );
+    assert!(answers[2].contains("no HTTP/3"), "{answers:?}");
+    window.wait("the history", |w| w.app.history.entries.len() == 2);
+    for (host, _) in &HOSTS[..2] {
+        let entries = &window.app.history.entries;
+        let entry = entries.iter().find(|entry| entry.host == *host).unwrap();
+        assert_eq!((entry.path.as_str(), entry.status_code), ("/after", 207));
+        assert_eq!(entry.protocol, "HTTP/3");
+        assert!(entry.request_headers.starts_with("POST /after HTTP/3"));
+    }
+
+    // Whoever turns the box off without a new rule still reads nothing wrong:
+    // nobody listens any more, which programs notice as well.
+    window.app.settings.listeners[0].capture_http3 = false;
+    crate::proxy::listener::sync_listeners(&window.app.settings.listeners);
+    assert!(ask("/off")
+        .iter()
+        .all(|answer| answer.contains("no HTTP/3")));
+    run(&shown.end);
+    assert!(!shell("nft list ruleset").contains("ajproxy"));
+    assert_eq!(ask("/end")[1], "six.test: HTTP/3 207");
+    window.settle();
+    assert_eq!(window.app.history.entries.len(), 2);
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_far_site() {
+    for ip in ["203.0.113.5", "fd00:2::5"] {
+        crate::net::http3::tests::origin_at((ip.parse::<std::net::IpAddr>().unwrap(), 443).into());
+    }
+    std::thread::sleep(Duration::from_secs(300));
+}
+
+/// A program that knows nothing of a proxy, and says how it went.
+#[test]
+#[ignore = "started by another scenario"]
+fn part_phone() {
+    use crate::net::{message::Request, Client};
+    let path = std::env::var("ASKED").unwrap();
+    let mut asked = vec![];
+    for (host, ip) in HOSTS {
+        asked.push(std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let target = crate::models::Target {
+                    host: host.into(),
+                    port: "443".into(),
+                    is_tls: true,
+                };
+                let request = Request {
+                    head: format!("POST {path} HTTP/3\r\nHost: {host}\r\nContent-Length: 200000"),
+                    body: vec![b'x'; 200_000],
+                };
+                let address = (ip.parse::<std::net::IpAddr>().unwrap(), 443).into();
+                let client = Client::new(Duration::from_secs(20)).at(&target, address);
+                match client.send(&target, &request) {
+                    Ok(answer) if answer.body.ends_with(&request.body) => {
+                        let status = answer.head.lines().next().unwrap().to_string();
+                        format!("{host}: {status}")
+                    }
+                    other => format!("{host}: no HTTP/3, {:?}", other.map(|answer| answer.head)),
+                }
+            }
+        }));
+    }
+    println!();
+    for thread in asked {
+        println!("{}", thread.join().unwrap());
     }
 }
 
@@ -393,12 +572,22 @@ fn the_settings_show_what_to_do() {
     window.wait_for("Running");
     window.must_see(&["A program on this computer", "PROGRAM", "ajproxy.slice"]);
     window.must_see(&["HTTP/3 is refused, so that programs use HTTP/2 instead"]);
+    let is_taken = |port: u16| std::net::UdpSocket::bind(("127.0.0.1", port)).is_err();
+    assert!(!is_taken(window.port()));
     let copy = crate::ui::kit::icon::COPY;
     window.click_nth(copy, 0);
     let port = window.port();
     assert!(window.copied.contains(&format!("redirect to :{port}")));
     assert!(window.copied.contains("udp dport 443 reject"));
     assert!(!window.copied.contains("iifname"));
+
+    window.click("HTTP/3");
+    window.must_see(&["Browsers do not use it with a certificate that was added"]);
+    window.wait("the port", |w| is_taken(w.port()));
+    window.wait_for("Running");
+    window.click_nth(copy, 0);
+    let line = format!("udp dport 443 @th,64,1 1 redirect to :{port}");
+    assert!(window.copied.contains(&line), "{}", window.copied);
 
     window.click("A program on this computer");
     window.click("Virtual machines behind virbr0");
@@ -412,7 +601,8 @@ fn the_settings_show_what_to_do() {
     drop(window);
     let mut window = Window::open();
     window.go("Settings");
-    assert!(window.app.settings.listeners[0].transparent);
+    let own = &window.app.settings.listeners[0];
+    assert!(own.transparent && own.capture_http3);
     window.click("Transparent");
     window.must_not_see(&["Take the traffic of"]);
     window.wait_for("Running");

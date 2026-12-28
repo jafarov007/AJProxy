@@ -204,7 +204,9 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
             y += height + 8.0;
         }
         if config.transparent && crate::looks_like_linux() {
+            let was_on = config.capture_http3;
             y = redirection(ui, space, y, index, config);
+            changed |= config.capture_http3 != was_on;
         }
     }
     if let Some(index) = remove {
@@ -250,7 +252,7 @@ fn redirection(
     space: Rect,
     y: f32,
     index: usize,
-    config: &ProxyListenerConfig,
+    config: &mut ProxyListenerConfig,
 ) -> f32 {
     let p = pal();
     let id = ui.id().with(("source", index));
@@ -270,6 +272,9 @@ fn redirection(
                 }
             }
         });
+        ui.add_space(6.0);
+        let hint = "Reads HTTP/3 instead of refusing it. For programs that use nothing else, or behave differently with it";
+        check(ui, &mut config.capture_http3, "HTTP/3").on_hover_text(hint);
     });
     y += 38.0;
     let commands = rules::commands(
@@ -294,8 +299,8 @@ fn redirection(
         y += command_box(ui, pos2(left, y), width, command) + 11.0;
     };
     let begin = match is_program {
-        true => "Run this in a terminal. The rule only catches programs of its own group, everything else stays as it is.",
-        false => "Run this in a terminal. The rule only catches what comes through this interface and goes on to the internet. The devices have to use this computer as their gateway, as with a hotspot.",
+        true => "Run this in a terminal, and again when something changes here. The rule only catches programs of its own group, everything else stays as it is.",
+        false => "Run this in a terminal, and again when something changes here. The rule only catches what comes through this interface and goes on to the internet. The devices have to use this computer as their gateway, as with a hotspot.",
     };
     step(ui, begin, &commands.begin);
     if let Some(start) = &commands.start {
@@ -304,7 +309,10 @@ fn redirection(
     }
     let end = "This ends it. So does a restart of the computer.";
     step(ui, end, &commands.end);
-    let text = "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken. HTTP/3 is refused, so that programs use HTTP/2 instead.";
+    let text = match config.capture_http3 {
+        true => "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken. HTTP/3 is read as well. Browsers do not use it with a certificate that was added, and go on with HTTP/2.",
+        false => "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken. HTTP/3 is refused, so that programs use HTTP/2 instead.",
+    };
     y += paragraph(ui, pos2(left, y), width, text, 12.5, p.t2) + 6.0;
     ui.data_mut(|d| d.insert_temp(id, source));
     y
