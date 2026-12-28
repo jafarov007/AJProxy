@@ -348,7 +348,7 @@ fn a_socket_can_change_the_version_on_its_way() {
     let mut window = Window::open();
     let page = Http2::open(&window, &site);
     assert_eq!(page.get("/"), 200);
-    assert!(page.takes_sockets());
+    assert!(page.has_heard_of_sockets());
     window.go("Intercept");
     window.click("Intercept off");
     let opening = std::thread::spawn(move || (page.socket("/live"), page));
