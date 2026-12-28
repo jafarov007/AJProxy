@@ -32,7 +32,7 @@ pub fn render(
         .retain(|id, _| pending.iter().any(|p| p.id == *id));
 
     let [left, right] = draggable(ui, "intercept", rect, false, 380.0, 330.0);
-    let parts = split_y(left, &[0.0, 225.0], pal().gap);
+    let parts = split_y(left, &[0.0, 162.0], pal().gap);
     pane(ui, parts[0], "queue", |ui| {
         queue(ui, parts[0], &pending, state)
     });
@@ -140,29 +140,11 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
             9.0,
         )
     });
-    let title = "Never decrypt these hosts";
-    cell(
-        ui,
-        line(74.0, 17.0),
-        Align::Min,
-        title,
-        font(W::Regular, 12.0),
-        pal().t2,
-    );
-    flow(ui, line(97.0, 30.0), 0.0, |ui| {
-        field(width)
-            .mono()
-            .hint("*.example.com, bank.com")
-            .show(ui, &mut settings.passthrough_hosts)
-            .on_hover_text(
-                "Their TLS traffic passes through untouched, also of everything below them. Separate hosts with commas.",
-            )
-    });
     let mut text = "Answers without an end or above 10 MB are never held.".to_string();
     if noise > 0 {
         text += &format!(" {} passed as noise.", plural(noise, "request"));
     }
-    paragraph(ui, line(137.0, 0.0).min, width, &text, 12.0, pal().t2);
+    paragraph(ui, line(74.0, 0.0).min, width, &text, 12.0, pal().t2);
 }
 
 fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptState) -> Handoff {

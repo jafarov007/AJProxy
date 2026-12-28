@@ -29,6 +29,41 @@ pub fn matches(pattern: &str, host: &str) -> bool {
             .any(|(dot, _)| fits(wanted, &name[dot + 1..]))
 }
 
+/// The hosts in a text. People separate them in many ways.
+pub fn split(text: &str) -> Vec<String> {
+    text.split([',', ';', ' ', '\t', '\r', '\n'])
+        .filter(|host| !host.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Without the sign that changes nothing.
+pub fn short(host: &str) -> &str {
+    host.strip_prefix("*.").unwrap_or(host)
+}
+
+/// What somebody wrote, as it comes into a list, or what is wrong with it.
+pub fn check(text: &str, list: &[String]) -> Result<String, String> {
+    // Often a copied address.
+    let host = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    // Before the last dot goes, or half a host would stand for all of them.
+    let host = clean(short(host));
+    let is_known = |c: char| c.is_alphanumeric() || "-_.*:[]".contains(c);
+    let (name, port) = split_port(&host);
+    let is_port = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port != 0));
+    if name.is_empty() || !is_port || !host.chars().all(is_known) || host.contains("..") {
+        return Err(format!("{text} is not a host"));
+    }
+    match list.iter().find(|own| matches(own, &host)) {
+        Some(own) if short(own).eq_ignore_ascii_case(&host) => {
+            Err(format!("{host} is in the list already"))
+        }
+        Some(own) => Err(format!("{} already stands for {host}", short(own))),
+        None => Ok(host),
+    }
+}
+
 fn clean(host: &str) -> String {
     host.trim().trim_end_matches('.').to_lowercase()
 }
@@ -57,7 +92,46 @@ fn fits(pattern: &str, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{check, matches, split};
+
+    #[test]
+    fn hosts_are_taken_as_people_write_them() {
+        let none = [];
+        for (text, host) in [
+            ("Example.com", "example.com"),
+            ("*.example.com", "example.com"),
+            ("https://shop.test/cart?id=1", "shop.test"),
+            ("http://shop.test:8443", "shop.test:8443"),
+            ("api-*.shop.test", "api-*.shop.test"),
+            ("[::1]:443", "[::1]:443"),
+            ("192.168.1.1", "192.168.1.1"),
+        ] {
+            assert_eq!(check(text, &none).as_deref(), Ok(host));
+        }
+        for text in [
+            "",
+            "*.",
+            "https://",
+            "a b",
+            "shop.test:0",
+            "a..b",
+            "me@shop.test",
+        ] {
+            assert!(check(text, &none).is_err(), "{text}");
+        }
+        let list = ["*.shop.test".to_string()];
+        let error = |text| check(text, &list).unwrap_err();
+        assert_eq!(error("shop.test"), "shop.test is in the list already");
+        assert_eq!(
+            error("a.shop.test"),
+            "shop.test already stands for a.shop.test"
+        );
+        assert!(check("eshop.test", &list).is_ok());
+        assert_eq!(
+            split(" a.test,b.test;\n c.test ,"),
+            ["a.test", "b.test", "c.test"]
+        );
+    }
 
     #[test]
     fn hosts_of_others_never_match() {

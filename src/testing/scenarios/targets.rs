@@ -192,7 +192,9 @@ fn only_allowed_hosts_get_requests() {
     // A rule works as well, and all of it is there after a restart.
     window.go("Target map");
     window.click("Scope: allowed hosts");
-    window.fill("shop.com, *.example.com", &other.host());
+    window.fill("example.com", &other.url("/any/page"));
+    window.click("Add");
+    window.must_see(&[&other.host()]);
     window.key(egui::Key::Escape);
     window.app.close();
     drop(window);

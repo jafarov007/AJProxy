@@ -8,6 +8,7 @@ use crate::models::{ProxyKind, Target};
 use crate::net::message::{read_head, status_of, Request};
 use crate::net::Client;
 use crate::testing::*;
+use crate::ui::kit::icon;
 
 /// What the site says first on every WebSocket.
 const WELCOME: &str = r#"{"type":"welcome","version":3}"#;
@@ -66,7 +67,11 @@ fn everything_can_go_through_an_http_proxy() {
     // Hosts of the list are reached directly.
     assert_eq!(window.curl(&[&plain.url("/direct")]).status, 200);
     assert_eq!(other.take_asked(), [""; 0]);
-    window.fill("localhost, 127.0.0.1", "");
+    window.click("2 hosts");
+    window.click_near(icon::X, "localhost");
+    window.click_near(icon::X, "Each also stands for everything below it");
+    window.key(egui::Key::Escape);
+    window.must_see(&["no exceptions"]);
     assert_eq!(window.curl(&[&plain.url("/direct")]).status, 200);
     assert_eq!(other.take_asked().len(), 1);
 

@@ -47,8 +47,10 @@ fn programs_that_refuse_the_certificate_are_named() {
     window.must_see(&["127.0.0.1 is no longer decrypted"]);
     window.must_not_see(&["Pass it on undecrypted"]);
     assert_eq!(strict(&window, &site, "/pinned").status, 200);
-    window.go("Intercept");
-    window.must_see(&["*.ytimg.com, 127.0.0.1"]);
+    window.go("Settings");
+    window.click("6 hosts");
+    window.must_see(&["ytimg.com", "127.0.0.1"]);
+    window.key(egui::Key::Escape);
 
     window.click("1 problem");
     window.click("Clear");

@@ -182,7 +182,8 @@ fn part_programs() {
     window.click("Intercept on");
 
     // Left alone by its name, although the address says nothing.
-    window.fill(crate::models::PASSED_ON, "*.example.com, shop.test");
+    window.go("Settings");
+    window.add_hosts("5 hosts", "shop.test");
     let theirs = closed.certificate();
     let (at, to) = (place(&closed), url("https", &closed, "/private"));
     let theirs = theirs.to_str().unwrap();

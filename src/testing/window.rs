@@ -468,6 +468,15 @@ impl Window {
         self.settle();
     }
 
+    /// Adds hosts to the list behind a button.
+    #[track_caller]
+    pub fn add_hosts(&mut self, button: &str, hosts: &str) {
+        self.click(button);
+        self.fill("example.com", hosts);
+        self.key(Key::Enter);
+        self.key(Key::Escape);
+    }
+
     /// The same for the lowest of several fields.
     #[track_caller]
     pub fn fill_last(&mut self, text: &str, new: &str) {

@@ -76,47 +76,16 @@ fn bar(ui: &mut Ui, rect: Rect, page: &mut WsSubTab, left: impl FnOnce(&mut Ui))
 fn scope_menu(ui: &mut Ui, connections: &[WsConnection]) {
     let chosen = holding::frame_hosts();
     let mut hosts = chosen.clone();
-    let title = match &hosts[..] {
-        [] => "all hosts".to_string(),
-        [host] => host.clone(),
-        more => plural(more.len(), "host"),
+    let mut known: Vec<String> = connections.iter().map(|c| c.host.clone()).collect();
+    known.sort_unstable();
+    known.dedup();
+    let offer = Offer {
+        title: "Captured",
+        hosts: known,
     };
+    let title = hosts_title(&hosts, "all hosts");
     menu(ui, "ws_scope", btn(title).caret(), |ui| {
-        ui.set_width(280.0);
-        muted(ui, "Only from these hosts and those below them");
-        ui.add_space(6.0);
-        let input_id = ui.id().with("ws_scope_input");
-        let mut input: String = ui.data(|d| d.get_temp(input_id)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let response = field(190.0).mono().hint("example.com").show(ui, &mut input);
-            let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.add(btn("Add")).clicked() || entered {
-                let host = input.trim().to_lowercase();
-                if !host.is_empty() && !hosts.contains(&host) {
-                    hosts.push(host);
-                }
-                input.clear();
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(input_id, input));
-        if !hosts.is_empty() {
-            ui.add_space(6.0);
-            hosts.retain(|host| !filter_chip(ui, host));
-        }
-        let mut known: Vec<&str> = connections.iter().rev().map(|c| c.host.as_str()).collect();
-        known.sort_unstable();
-        known.dedup();
-        known.retain(|known| !hosts.iter().any(|host| host == known));
-        if !known.is_empty() {
-            ui.add_space(6.0);
-            muted(ui, "Captured");
-        }
-        for host in known.into_iter().take(8) {
-            if item(ui, host, false) {
-                hosts.push(host.to_lowercase());
-            }
-        }
+        hosts_list(ui, &mut hosts, Some(offer));
     });
     if hosts != chosen {
         holding::choose_frame_hosts(hosts);
