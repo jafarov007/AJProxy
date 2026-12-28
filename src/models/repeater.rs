@@ -25,6 +25,9 @@ pub struct RepeaterTab {
     /// Number and text of the captured request this started from.
     #[serde(default)]
     pub origin: Option<(u32, String)>,
+    /// Its body, if that is no text.
+    #[serde(default)]
+    pub origin_body: Option<Vec<u8>>,
     /// Sends exactly what is written, whatever sessions there are.
     #[serde(default)]
     pub without_session: bool,
@@ -58,9 +61,14 @@ pub struct RepeaterSend {
 /// An answer, prepared for display.
 pub struct RepeaterAnswer {
     pub text: String,
+    /// The same with the numbers of its fields instead of names, if it has
+    /// messages of gRPC. Other tools compare this one.
+    pub numbered: Option<String>,
     /// The same with JSON spread over several lines.
     pub indented: Option<String>,
     pub status: u16,
+    /// How the call ended, if it is one of gRPC.
+    pub call: Option<crate::grpc::Status>,
     pub size: usize,
     pub duration_ms: u64,
     pub is_error: bool,
@@ -74,8 +82,10 @@ impl RepeaterAnswer {
     pub fn failed(error: String, duration_ms: u64) -> Self {
         Self {
             text: error,
+            numbered: None,
             indented: None,
             status: 0,
+            call: None,
             size: 0,
             duration_ms,
             is_error: true,
@@ -113,6 +123,7 @@ impl RepeaterTab {
             against: Some(1),
             unsent: None,
             origin: None,
+            origin_body: None,
             without_session: false,
             in_group: false,
             copies: once(),

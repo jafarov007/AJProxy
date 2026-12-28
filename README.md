@@ -207,6 +207,23 @@ News that a page listens to come over a **WebSocket**. The messages have the nam
   </picture>
 </p>
 
+### gRPC
+
+The messages of gRPC are bytes. AJProxy shows them as text that you can change, in History, Repeater, Intercept, the comparer and the access test.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/grpc-dark.png">
+    <img src="docs/grpc-light.png" alt="Repeater with a gRPC message as text, and the answers of two users" width="100%">
+  </picture>
+</p>
+
+- **Without a schema**, fields have their numbers: `1: 1042`. If a value could mean something else, a menu shows the other ways to read it.
+- **With a schema**, they have their names. Open `.proto` files or the output of `protoc --descriptor_set_out` under **API files**, where every method becomes a ready request. **Get schema** in Repeater asks the server itself, which works if it offers reflection.
+- What you do not change stays the same, byte by byte, also fields that the schema does not know.
+- Calls that fail have status 200 in HTTP. History and Repeater show the real one, such as `PERMISSION_DENIED`, and the access test counts it as a refusal.
+- gRPC-Web, Connect and plain Protobuf work, too, with or without compression.
+
 ### More tools
 
 **Target map** lists all hosts and paths seen so far, with the answers to each method, the inputs, and what you have not tested yet.
@@ -323,6 +340,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
 - HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
+- gRPC needs TLS. Calls without it use a form of HTTP/2 that AJProxy does not speak.
 - Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 

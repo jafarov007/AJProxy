@@ -1,6 +1,7 @@
 use egui::{pos2, vec2, Align, Rect, Ui};
 
-use super::graphql::{self, view_switch, Source};
+use super::graphql::{self, Source};
+use super::grpc::{self, view_switch, Side};
 use super::hex::hex_edit;
 use super::kit::*;
 use super::syntax::Language;
@@ -225,8 +226,13 @@ fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptSta
         true => ("Request", Tone::Request),
         false => ("Response", Tone::Response),
     };
+    let path = url::Url::parse(&item.url).map_or_else(|_| "/".into(), |url| url.path().to_string());
+    let side = match is_request {
+        true => Side::Request,
+        false => Side::Answer(&path),
+    };
     let rest = header(ui, rest, title, tone, |ui| {
-        view_switch(ui, &mut state.view, &draft.text, Source::Request);
+        view_switch(ui, &mut state.view, &draft);
         if !changes.is_empty() {
             label(ui, count_changes(&changes), W::Semi, 12.5, tone.color());
         } else if is_edited {
@@ -238,6 +244,7 @@ fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptSta
         rest,
         "intercept_message",
         &mut draft,
+        side,
         state.view,
         &Notes::of(&changes, tone),
     );
@@ -268,11 +275,15 @@ pub fn draft_edit(
     rect: Rect,
     id: &str,
     draft: &mut Draft,
+    side: Side<'_>,
     view: MessageView,
     notes: &Notes,
 ) {
     if view == MessageView::GraphQl && graphql::edit(ui, rect, id, &mut draft.text, Source::Request)
     {
+        return;
+    }
+    if view == MessageView::Grpc && grpc::edit(ui, rect, id, draft, side) {
         return;
     }
     if view == MessageView::Hex {
@@ -288,8 +299,9 @@ pub fn draft_edit(
     let mut rest = rect;
     if let Some(body) = &draft.binary_body {
         let text = format!(
-            "Binary body, {}. Switch to Hex to change it.",
-            format_size(body.len())
+            "Binary body, {}. Switch to {} to change it.",
+            format_size(body.len()),
+            if grpc::can_edit(draft) { "gRPC" } else { "Hex" },
         );
         let at = rect.min + vec2(12.0, 10.0);
         rest.min.y += notice(ui, at, rect.width() - 24.0, icon::FILE, &text, pal().res) + 12.0;

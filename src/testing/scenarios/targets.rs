@@ -218,7 +218,7 @@ fn api_descriptions_become_requests() {
     pretended::answer_next(Some(vec![file.clone()]));
     window.click("Open a file");
     window.wait_for(
-        "Could not read the description: it is no OpenAPI, Swagger or GraphQL description",
+        "Could not read the description: it is no OpenAPI, Swagger, GraphQL or gRPC description",
     );
     let text = "openapi: 3.0.0\ninfo: { title: Small one }\npaths: { /api/export: { get: {} } }";
     std::fs::write(&file, text).unwrap();

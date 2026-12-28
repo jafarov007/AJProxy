@@ -1,4 +1,4 @@
-use crate::net::message::message_text;
+use crate::grpc::message_text;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -45,7 +45,7 @@ impl HttpEntry {
     }
 
     pub fn raw_request(&self) -> String {
-        message_text(&self.request_headers, &self.request_body)
+        message_text(&self.path, true, &self.request_headers, &self.request_body)
     }
 
     pub fn request_head(&self) -> String {
@@ -53,7 +53,12 @@ impl HttpEntry {
     }
 
     pub fn raw_response(&self) -> String {
-        message_text(&self.response_headers, &self.response_body)
+        message_text(
+            &self.path,
+            false,
+            &self.response_headers,
+            &self.response_body,
+        )
     }
 }
 
@@ -104,6 +109,7 @@ pub enum MessageView {
     #[default]
     Text,
     GraphQl,
+    Grpc,
     Hex,
 }
 

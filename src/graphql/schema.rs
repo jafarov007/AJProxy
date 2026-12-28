@@ -437,6 +437,7 @@ impl Schema {
             server: server.map(|url| url.to_string()).unwrap_or_default(),
             operations,
             left_out,
+            grpc: None,
         })
     }
 

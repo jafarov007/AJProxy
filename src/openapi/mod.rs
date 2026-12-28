@@ -5,8 +5,10 @@ mod example;
 
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::graphql::{schema, Kind};
+use crate::grpc::{self, Schema};
 use crate::models::{HttpEntry, OutgoingRequest, Target};
 use crate::net::Draft;
 use crate::targets::Targets;
@@ -28,6 +30,8 @@ pub struct Api {
     pub operations: Vec<Operation>,
     /// What could not be read.
     pub left_out: usize,
+    /// The types of the messages, if this is an API of gRPC.
+    pub grpc: Option<Schema>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -97,8 +101,80 @@ pub fn looks_like_one(body: &[u8]) -> bool {
     ["\"openapi\"", "\"swagger\"", "\nopenapi:", "\nswagger:"]
         .iter()
         .any(|word| start.contains(word))
+        || grpc::proto::looks_like_one(&start)
         || start.starts_with("openapi:")
         || start.starts_with("swagger:")
+}
+
+/// Reads a file. Some need others that are in folders around it.
+pub fn read_file(path: &Path, text: &[u8]) -> Result<Api, String> {
+    if text.len() > MAX_FILE {
+        return Err("it is too large".into());
+    }
+    if path.extension().is_some_and(|end| end == "proto") {
+        let text = std::str::from_utf8(text).map_err(|_| "it is not a text")?;
+        return from_grpc(grpc::proto::open(path, text)?, None);
+    }
+    read(text, None)
+}
+
+/// The requests that a server of gRPC takes.
+pub fn from_grpc(schema: Schema, from: Option<&str>) -> Result<Api, String> {
+    let mut services: Vec<&str> = vec![];
+    let mut operations = vec![];
+    for (path, method) in schema.methods.iter().take(MOST) {
+        let service = path.trim_start_matches('/').split('/').next().unwrap_or("");
+        if !services.contains(&service) {
+            services.push(service);
+        }
+        let many = match (method.sends_many, method.gets_many) {
+            (true, true) => "Stream in both directions",
+            (true, false) => "Stream to the server",
+            (false, true) => "Stream from the server",
+            (false, false) => "",
+        };
+        let comment: String = method.comment.chars().take(200).collect();
+        let parts = [comment.trim_end_matches('.'), many];
+        let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        operations.push(Operation {
+            method: "POST".into(),
+            path: path.clone(),
+            summary: parts.join(". "),
+            body: Some(Body {
+                kind: "application/grpc".into(),
+                text: schema.example(&method.input),
+                short: String::new(),
+            }),
+            ..Default::default()
+        });
+    }
+    if operations.is_empty() && schema.messages.is_empty() {
+        return Err("it describes no requests and no messages".into());
+    }
+    let server = from.and_then(Target::from_url).map(|target| target.url());
+    // The part that all have in common, which is often the package.
+    let title = match services[..] {
+        [] => {
+            let name = schema
+                .files
+                .iter()
+                .find(|name| !name.starts_with("google/"));
+            name.cloned().unwrap_or_else(|| "gRPC".into())
+        }
+        [one] => one.to_string(),
+        [first, ..] => {
+            let package = first.rsplit_once('.').map_or(first, |(package, _)| package);
+            format!("{package} and more")
+        }
+    };
+    Ok(Api {
+        title,
+        servers: server.iter().cloned().collect(),
+        server: server.unwrap_or_default(),
+        left_out: schema.methods.len() - operations.len(),
+        operations,
+        grpc: Some(schema),
+    })
 }
 
 /// Reads a description in JSON or YAML. `from` is the address where it was
@@ -107,8 +183,17 @@ pub fn read(text: &[u8], from: Option<&str>) -> Result<Api, String> {
     if text.len() > MAX_FILE {
         return Err("it is too large".into());
     }
+    // Compilers and servers write the schema of gRPC as bytes.
+    if text.first() == Some(&0x0a) {
+        if let Some(schema) = Schema::from_descriptors(text) {
+            return from_grpc(schema, from);
+        }
+    }
     let text = std::str::from_utf8(text).map_err(|_| "it is not a text")?;
     let text = text.trim_start_matches('\u{feff}');
+    if grpc::proto::looks_like_one(text) {
+        return from_grpc(grpc::proto::read("the file", text, &mut |_| None)?, from);
+    }
     if schema::looks_like_one(text) {
         return schema::from_text(text, from);
     }
@@ -128,7 +213,7 @@ pub fn read(text: &[u8], from: Option<&str>) -> Result<Api, String> {
     let is_old = match (version[0].as_str(), version[1].as_str()) {
         (new, _) if new.starts_with('3') => false,
         (_, old) if old.starts_with('2') => true,
-        _ => return Err("it is no OpenAPI, Swagger or GraphQL description".into()),
+        _ => return Err("it is no OpenAPI, Swagger, GraphQL or gRPC description".into()),
     };
     Reader {
         root: &root,
@@ -205,6 +290,7 @@ impl<'a> Reader<'a> {
             servers,
             operations,
             left_out: self.left_out,
+            grpc: None,
         })
     }
 
@@ -473,6 +559,23 @@ impl Api {
             address if base.is_empty() && address.is_empty() => "/".into(),
             address => address,
         };
+        if let Some(schema) = &self.grpc {
+            let own = operation.body.as_ref()?;
+            let text = if with_optional { &own.text } else { &own.short };
+            let input = schema.type_of(&operation.path, true)?;
+            let body = grpc::body_of(schema, input, text).unwrap_or_else(|_| grpc::frame(&[]));
+            let head = format!(
+                "POST {base}{address} HTTP/2\r\nHost: {}\r\nContent-Type: {}\r\nTE: trailers",
+                target.authority(),
+                own.kind,
+            );
+            return Some(OutgoingRequest {
+                target,
+                draft: Draft::new(&head, &body),
+                entry: None,
+                answer: None,
+            });
+        }
         let mut head = format!(
             "{} {base}{address} HTTP/1.1\r\nHost: {}\r\nAccept: */*",
             operation.method,
@@ -752,7 +855,7 @@ components:
         let error = |text: &str| read(text.as_bytes(), None).unwrap_err();
         assert_eq!(
             error("{\"a\": 1}"),
-            "it is no OpenAPI, Swagger or GraphQL description"
+            "it is no OpenAPI, Swagger, GraphQL or gRPC description"
         );
         assert_eq!(
             error("openapi: 3.0.0\npaths: {}"),

@@ -4,6 +4,7 @@ use crate::extensions::{self, Finding, Usage};
 use crate::insight::Counts;
 use crate::intruder::{Attack, AttackResult, AttackType, Payloads, Plan};
 use crate::models::*;
+use crate::net::message::Request;
 use crate::net::Draft;
 use crate::proxy::history;
 use crate::proxy::holding::{self, HeldFrame, HeldMessage};
@@ -589,6 +590,52 @@ pub fn graphql() -> Vec<HttpEntry> {
     entries.collect()
 }
 
+/// A shop with gRPC, whose messages are bytes.
+pub fn grpc() -> Vec<HttpEntry> {
+    let schema = crate::grpc::Schema::from_descriptors(super::orders_grpc::SCHEMA).unwrap();
+    let refund = "order_id: 1042 amount { currency: 'EUR' amount: 129.95 } reason: 'damaged'";
+    let list = [
+        ("GetOrder", "id: 1041", "ada"),
+        ("GetInvoice", "id: 1041", "bob"),
+        ("Watch", "id: 1042", "ada"),
+        ("Refund", refund, "bob"),
+        ("Refund", refund, "ada"),
+    ];
+    let entries = list.into_iter().enumerate();
+    let entries = entries.map(|(i, (method, message, user))| {
+        let path = format!("/shop.v1.Orders/{method}");
+        let input = schema.type_of(&path, true).unwrap();
+        let request = Request {
+            head: format!(
+                "POST {path} HTTP/2\r\nHost: api.acme.test\r\nContent-Type: application/grpc\r\nTE: trailers\r\nAuthorization: Bearer {user}"
+            ),
+            body: crate::grpc::body_of(&schema, input, message).unwrap(),
+        };
+        let (answer, status, why) = super::orders_grpc::respond(&request);
+        HttpEntry {
+            id: 4101 + i as u32,
+            timestamp: time((14 * 3600 + 32 * 60 + i as i64) * 1000),
+            method: "POST".into(),
+            host: "api.acme.test".into(),
+            url: format!("https://api.acme.test{path}"),
+            path,
+            status_code: 200,
+            content_type: "application/grpc".into(),
+            length: answer.len(),
+            duration_ms: 21 + 6 * i as u64,
+            protocol: "HTTP/2".into(),
+            request_headers: request.head,
+            request_body: request.body,
+            response_headers: format!(
+                "HTTP/2 200\r\nContent-Type: application/grpc\r\ngrpc-status: {status}\r\ngrpc-message: {why}"
+            ),
+            response_body: answer,
+            ..Default::default()
+        }
+    });
+    entries.collect()
+}
+
 /// A page that listens to news in GraphQL. Returns its connection and one of
 /// the answers.
 pub fn news() -> (u32, u64) {
@@ -956,6 +1003,8 @@ pub fn sends(tab: &mut RepeaterTab) {
             json.len()
         );
         RepeaterAnswer {
+            call: None,
+            numbered: None,
             text: format!("{head}\r\n\r\n{json}"),
             indented: Some(format!("{head}\r\n\r\n{}", pretty(json))),
             status: status[..3].parse().unwrap(),

@@ -14,6 +14,7 @@ mod capture;
 mod crawler;
 mod extensions;
 mod graphql;
+mod grpc;
 mod history;
 mod intercept;
 mod intruder;

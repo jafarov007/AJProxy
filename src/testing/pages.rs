@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::app::AJProxyApp;
+use crate::grpc;
 use crate::models::*;
+use crate::net::Draft;
 use crate::proxy::cert_installer::{self, Kind, Store};
 use crate::proxy::{history, holding};
 use crate::storage::JsonFile;
@@ -26,7 +28,7 @@ use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
 use crate::ui::target_map::Part;
 
-use super::{sample, Window, DRAWS_PAGES};
+use super::{orders_grpc, sample, Window, DRAWS_PAGES};
 
 /// The side of the squares that become one pixel in `looks/`.
 const SQUARE: usize = 8;
@@ -474,6 +476,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         let origin = "https://graph.acme.test".to_string();
         camera.app.target_map.selected = Some((origin, place));
         camera.app.active_tab = Tab::TargetMap;
+        camera.app.target_map.made_from = None;
         camera.shoot("16-graphql-targetmap", None);
         camera.app.target_map.part = Part::Apis;
         let from = Some("https://graph.acme.test/graphql");
@@ -495,6 +498,8 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             draft: tab.draft.clone(),
             target: tab.target().url(),
             answer: Some(RepeaterAnswer {
+                call: None,
+                numbered: None,
                 indented: crate::codec::json::indent_message(&text),
                 text,
                 status: 200,
@@ -531,6 +536,56 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         };
         camera.app.ws_sub_tab = WsSubTab::History;
         camera.shoot("16-graphql-socket-cable", None);
+    }
+    if is_wanted("17-grpc") {
+        history::clear_captured_entries();
+        let entries = sample::grpc();
+        entries
+            .iter()
+            .cloned()
+            .for_each(history::push_captured_entry);
+        camera.app.filter_state.time = None;
+        camera.app.active_tab = Tab::Traffic;
+        camera.app.selected_entry = Some(4105);
+        camera.shoot("17-grpc-history", None);
+        camera.app.repeater_tabs.clear();
+        camera.settle();
+        let row = camera.leftmost("/shop.v1.Orders/Refund");
+        camera.right_click_at(row);
+        camera.click("Send to Repeater");
+        camera.shoot("17-grpc-numbers", None);
+        let from = Some("https://api.acme.test");
+        let api = crate::openapi::read(orders_grpc::SCHEMA, from).unwrap();
+        camera.app.apis.add(api);
+        let tab = camera.app.repeater_tabs.last_mut().unwrap();
+        for (number, entry) in [(1, &entries[3]), (2, &entries[4])] {
+            tab.draft = Draft::new(&entry.request_headers, &entry.request_body);
+            tab.sends.push(RepeaterSend {
+                number,
+                draft: tab.draft.clone(),
+                target: tab.target().url(),
+                answer: Some(RepeaterAnswer {
+                    text: entry.raw_response(),
+                    numbered: None,
+                    indented: None,
+                    status: 200,
+                    call: grpc::status(&entry.response_headers, &entry.response_body),
+                    size: entry.length,
+                    duration_ms: entry.duration_ms,
+                    is_error: false,
+                    session: None,
+                    spread: None,
+                }),
+            });
+        }
+        tab.shown = Some(2);
+        camera.shoot("17-grpc-repeater", None);
+        camera.app.active_tab = Tab::TargetMap;
+        camera.app.target_map.part = Part::Apis;
+        // It would wait for a second before it counts again.
+        camera.app.target_map.made_from = None;
+        camera.app.apis.selected = Some(2);
+        camera.shoot("17-grpc-schema", None);
     }
     camera.differences
 }

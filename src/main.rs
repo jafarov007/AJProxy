@@ -9,6 +9,7 @@ mod crawler;
 mod extensions;
 mod extract;
 mod graphql;
+mod grpc;
 mod har;
 mod insight;
 mod intruder;

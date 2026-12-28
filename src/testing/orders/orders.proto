@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "common/money.proto";
+import "google/protobuf/timestamp.proto";
+
+service Orders {
+  // One order, for everybody with a login.
+  rpc GetOrder(OrderRequest) returns (Order);
+  // The bill of an order, only for its owner.
+  rpc GetInvoice(OrderRequest) returns (Order);
+  // Gives the money back.
+  rpc Refund(RefundRequest) returns (Order);
+  rpc Watch(OrderRequest) returns (stream Order);
+}
+
+message OrderRequest {
+  int64 id = 1;
+}
+
+message RefundRequest {
+  int64 order_id = 1;
+  common.Money amount = 2;
+  string reason = 3;
+}
+
+message Order {
+  enum Status {
+    STATUS_UNKNOWN = 0;
+    STATUS_PAID = 1;
+    STATUS_REFUNDED = 2;
+  }
+  message Line {
+    string product = 1;
+    int32 count = 2;
+  }
+  int64 id = 1;
+  string customer = 2;
+  Status status = 3;
+  repeated Line lines = 4;
+  common.Money total = 5;
+  google.protobuf.Timestamp created = 6;
+}

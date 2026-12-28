@@ -10,6 +10,7 @@ use egui::{Color32, TextFormat};
 use std::sync::Arc;
 
 use crate::graphql::document::{self, TokenKind};
+use crate::grpc;
 use crate::theme::*;
 
 /// Larger texts are shown without colours to keep typing and scrolling smooth.
@@ -29,6 +30,8 @@ pub enum Language {
     GraphQl,
     /// A request with GraphQL below its headers.
     HttpGraphQl,
+    /// Messages of Protobuf.
+    Proto,
     Plain,
 }
 
@@ -132,6 +135,10 @@ fn highlight(text: &str, language: Language) -> LayoutJob {
         graphql_text(&mut out, text);
         return out.job;
     }
+    if language == Language::Proto {
+        proto_text(&mut out, text);
+        return out.job;
+    }
     let mut in_body = language == Language::Body;
     let mut at = 0;
     for (index, raw) in text.split_inclusive('\n').enumerate() {
@@ -140,6 +147,14 @@ fn highlight(text: &str, language: Language) -> LayoutJob {
         if language == Language::HttpGraphQl && line.is_empty() {
             out.put(raw, p.t2);
             graphql_text(&mut out, &text[at..]);
+            break;
+        }
+        // Bytes that could not be read are shown with their places.
+        let is_dump = || text[at..].starts_with("0000  ");
+        let ends_head = !in_body && line.is_empty() && index > 0 && language == Language::Http;
+        if ends_head && grpc::is_protobuf(&text[..at]) && !is_dump() {
+            out.put(raw, p.t2);
+            proto_text(&mut out, &text[at..]);
             break;
         }
         if language == Language::Script {
@@ -280,6 +295,50 @@ fn graphql_text(out: &mut Writer, text: &str) {
             TokenKind::Name => p.t0,
         };
         out.put(token.text, color);
+    }
+}
+
+fn proto_text(out: &mut Writer, text: &str) {
+    let p = pal();
+    for raw in text.split_inclusive('\n') {
+        let mut rest = raw;
+        // The name or the number comes first.
+        let mut is_value = false;
+        while let Some(first) = rest.chars().next() {
+            let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '+');
+            let (end, color) = match first {
+                '#' => (rest.len(), p.t2),
+                '"' | '\'' => {
+                    let mut is_escaped = false;
+                    let end = rest[1..].find(|c| {
+                        let is_end = c == first && !is_escaped;
+                        is_escaped = c == '\\' && !is_escaped;
+                        is_end
+                    });
+                    (end.map_or(rest.len(), |end| end + 2), p.string)
+                }
+                c if is_word(c) => {
+                    let end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+                    let is_number = first.is_ascii_digit() || matches!(first, '-' | '+');
+                    let is_known = matches!(&rest[..end], "true" | "false" | "inf" | "nan");
+                    let color = match is_value {
+                        false if raw.len() - rest.len() == raw.len() - raw.trim_start().len() => {
+                            p.key
+                        }
+                        false => p.t2,
+                        true if is_number || is_known => p.number,
+                        true => p.t0,
+                    };
+                    (end, color)
+                }
+                c => {
+                    is_value |= c == ':';
+                    (c.len_utf8(), p.t2)
+                }
+            };
+            out.put(&rest[..end], color);
+            rest = &rest[end..];
+        }
     }
 }
 
