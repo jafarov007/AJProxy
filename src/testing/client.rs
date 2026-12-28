@@ -4,14 +4,18 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use openssl::ssl::{SslConnector, SslMethod};
 
 use super::{Site, Window};
+use crate::models::Target;
 use crate::net::connection::{Stream, Wire};
-use crate::net::message::{header, read_head, status_of};
+use crate::net::duplex::{Line, Reader, Writer};
+use crate::net::http2;
+use crate::net::message::{header, read_head, status_of, Request};
 use crate::proxy::cert::get_cert_path;
 use crate::proxy::websocket::protocol::{read_ws_frame, WsRawFrame};
 
@@ -151,9 +155,66 @@ impl Window {
     }
 }
 
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// An HTTP/2 connection through the proxy.
+pub struct Http2 {
+    connection: http2::Connection,
+    target: Target,
+}
+
+impl Http2 {
+    pub fn open(window: &Window, site: &Site) -> Self {
+        let stream = Socket::connect(window, site, b"\x02h2");
+        Self {
+            connection: http2::Connection::open(stream, PATIENCE).unwrap(),
+            target: Target::from_url(&site.url("/")).unwrap(),
+        }
+    }
+
+    /// Whether a browser would open WebSockets in here.
+    pub fn takes_sockets(&self) -> bool {
+        self.connection.asks_for_sockets(PATIENCE)
+    }
+
+    pub fn socket(&self, path: &str) -> Socket {
+        let request = Request {
+            head: format!(
+                "GET {path} HTTP/2\r\nHost: {}\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Extensions: permessage-deflate",
+                self.target.authority()
+            ),
+            body: vec![],
+        };
+        let opened = self
+            .connection
+            .open_socket(&self.target, &request, PATIENCE);
+        let Ok((head, body, Some(sender))) = opened else {
+            panic!("the WebSocket was refused");
+        };
+        assert_eq!(head, "HTTP/2 200");
+        let peer = None;
+        let (reader, writer) = Line::Part { body, sender, peer }.split().unwrap();
+        Socket { reader, writer }
+    }
+
+    /// Returns the status.
+    pub fn get(&self, path: &str) -> u16 {
+        let request = Request {
+            head: format!("GET {path} HTTP/2\r\nHost: {}", self.target.authority()),
+            body: vec![],
+        };
+        match self.connection.send(&self.target, &request, PATIENCE) {
+            Ok((head, _)) => status_of(&head),
+            Err(http2::Failure::Final(e) | http2::Failure::Unused(e)) => panic!("{e}"),
+        }
+    }
+}
+
 /// A page that has a WebSocket open through the proxy.
 pub struct Socket {
-    stream: BufReader<Stream>,
+    reader: Reader,
+    writer: Arc<Writer>,
 }
 
 impl Socket {
@@ -163,26 +224,35 @@ impl Socket {
 
     /// With more lines in the request, which end with a line break.
     pub fn open_with(window: &Window, site: &Site, path: &str, more: &str) -> Self {
+        let stream = Self::connect(window, site, b"\x08http/1.1");
+        Self::upgrade(BufReader::new(stream), site, path, more)
+    }
+
+    fn connect(window: &Window, site: &Site, protocols: &[u8]) -> Stream {
         let mut tcp = TcpStream::connect(("127.0.0.1", window.port())).unwrap();
-        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        tcp.set_read_timeout(Some(PATIENCE)).unwrap();
         let host = site.host();
         write!(tcp, "CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
         let mut reply = [0; 39];
         tcp.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"HTTP/1.1 200 Connection Established\r\n\r\n");
-        let stream = match site.is_tls {
+        match site.is_tls {
             false => Stream::Plain(tcp),
             true => {
                 let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
                 connector.set_ca_file(get_cert_path()).unwrap();
+                connector.set_alpn_protos(protocols).unwrap();
                 let stream = connector
                     .build()
                     .connect("127.0.0.1", Wire::new(tcp))
                     .unwrap();
                 Stream::Tls(Box::new(stream))
             }
-        };
-        let mut stream = BufReader::new(stream);
+        }
+    }
+
+    fn upgrade(mut stream: BufReader<Stream>, site: &Site, path: &str, more: &str) -> Self {
+        let host = site.host();
         let head = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -195,7 +265,8 @@ impl Socket {
             header(&head, "sec-websocket-accept"),
             Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
         );
-        Self { stream }
+        let (reader, writer) = Line::from(stream).split().unwrap();
+        Self { reader, writer }
     }
 
     pub fn send(&mut self, opcode: u8, payload: &[u8]) {
@@ -206,8 +277,7 @@ impl Socket {
             mask_key: Some([9, 8, 7, 6]),
             payload: payload.to_vec(),
         };
-        self.stream.get_mut().write_all(&frame.to_bytes()).unwrap();
-        self.stream.get_mut().flush().unwrap();
+        self.writer.write_all(&frame.to_bytes()).unwrap();
     }
 
     pub fn say(&mut self, text: &str) {
@@ -216,7 +286,7 @@ impl Socket {
 
     /// Opcode and payload of the next message.
     pub fn receive(&mut self) -> io::Result<(u8, Vec<u8>)> {
-        let frame = read_ws_frame(&mut self.stream)?;
+        let frame = read_ws_frame(&mut self.reader)?;
         assert!(
             frame.mask_key.is_none(),
             "servers do not mask their messages"

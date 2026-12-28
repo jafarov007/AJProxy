@@ -1,21 +1,27 @@
 //! Clients that speak HTTP/2 to the proxy.
 
+use std::future::{poll_fn, Future};
 use std::io;
+use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use h2::server::SendResponse;
 use h2::{RecvStream, SendStream};
+use tokio::sync::Notify;
 
-use super::handler::{self, ClientSide};
+use super::handler::{self, ClientSide, Next};
+use super::websocket;
 use crate::models::Target;
 use crate::net::body::Framing;
 use crate::net::connection::Stream;
 use crate::net::convert;
+use crate::net::duplex::Line;
 use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody, Upload};
-use crate::net::message::{header, Request};
+use crate::net::message::{header, remove_header, status_of, Request};
 use crate::net::Client;
 
 const IDLE: Duration = Duration::from_secs(300);
@@ -27,10 +33,21 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Serves a connection until it ends, every request on its own thread.
 pub fn serve(client: Stream, target: Target, upstream: Client) -> io::Result<()> {
+    let server = Arc::new(Server {
+        peer: client.tcp().peer_addr().ok(),
+        takes_sockets: Notify::new(),
+        target,
+        upstream,
+    });
     let client = AsyncStream::new(client)?;
-    let target = Arc::new(target);
     let result: Result<(), h2::Error> = http2::runtime().block_on(async {
-        let mut connection = h2::server::Builder::new()
+        let mut settings = h2::server::Builder::new();
+        // Browsers would no longer try HTTP/1.1, so only if the server does.
+        let mut takes_sockets = server.is_known_to_take_sockets();
+        if takes_sockets {
+            settings.enable_connect_protocol();
+        }
+        let mut connection = settings
             .max_concurrent_streams(100)
             .initial_window_size(http2::STREAM_WINDOW)
             .initial_connection_window_size(http2::CONNECTION_WINDOW)
@@ -38,11 +55,25 @@ pub fn serve(client: Stream, target: Target, upstream: Client) -> io::Result<()>
             .handshake(client)
             .await?;
         loop {
-            let next = match tokio::time::timeout(IDLE, connection.accept()).await {
-                Ok(next) => next,
+            let mut learned = pin!(server.takes_sockets.notified());
+            // Whether the server takes WebSockets, or else the next request.
+            let event = poll_fn(|cx| {
+                if !takes_sockets && learned.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                connection.poll_accept(cx).map(Some)
+            });
+            let next = match tokio::time::timeout(IDLE, event).await {
+                Ok(Some(next)) => next,
+                Ok(None) => {
+                    // Fails while the client has not confirmed the settings
+                    // before. The next answer brings us here again.
+                    takes_sockets = connection.enable_connect_protocol().is_ok();
+                    continue;
+                }
                 Err(_) => {
                     // Every running request holds a reference.
-                    if Arc::strong_count(&target) == 1 {
+                    if Arc::strong_count(&server) == 1 {
                         connection.graceful_shutdown();
                     }
                     continue;
@@ -50,10 +81,10 @@ pub fn serve(client: Stream, target: Target, upstream: Client) -> io::Result<()>
             };
             let Some(next) = next else { return Ok(()) };
             let (request, response) = next?;
-            let (target, upstream) = (target.clone(), upstream.clone());
+            let server = server.clone();
             std::thread::spawn(move || {
                 // On errors the stream is reset, and the client knows.
-                let _ = serve_request(request, response, &target, &upstream);
+                let _ = serve_request(request, response, &server);
             });
         }
     });
@@ -64,21 +95,81 @@ pub fn serve(client: Stream, target: Target, upstream: Client) -> io::Result<()>
     }
 }
 
+/// What the requests of a connection have in common.
+struct Server {
+    target: Target,
+    upstream: Client,
+    peer: Option<SocketAddr>,
+    /// Told when it turns out that WebSockets are possible over HTTP/2.
+    takes_sockets: Notify,
+}
+
+impl Server {
+    fn is_known_to_take_sockets(&self) -> bool {
+        self.upstream.is_known_to_take_sockets(&self.target)
+    }
+}
+
 fn serve_request(
     request: http::Request<RecvStream>,
-    response: SendResponse<Bytes>,
-    target: &Target,
-    upstream: &Client,
+    mut response: SendResponse<Bytes>,
+    server: &Server,
 ) -> io::Result<()> {
     let (parts, body) = request.into_parts();
     let head = convert::request_head("HTTP/2", &parts);
+    match convert::protocol(&parts) {
+        None => {}
+        Some("websocket") => {
+            let request = Request { head, body: vec![] };
+            return serve_socket(request, body, response, server);
+        }
+        Some(_) => {
+            let head = convert::to_response("HTTP/2 501")?;
+            return response.send_response(head, true).map(drop).map_err(to_io);
+        }
+    }
     let (body, upload) = receive(&head, Body::new(body))?;
     let mut client = Http2 {
         response,
         stream: None,
+        server,
     };
     let request = Request { head, body };
-    handler::forward(&mut client, upstream, target, request, upload).map(drop)
+    handler::forward(
+        &mut client,
+        &server.upstream,
+        &server.target,
+        request,
+        upload,
+    )
+    .map(drop)
+}
+
+/// Other requests go on in the same connection meanwhile.
+fn serve_socket(
+    request: Request,
+    body: RecvStream,
+    response: SendResponse<Bytes>,
+    server: &Server,
+) -> io::Result<()> {
+    let mut client = Http2 {
+        response,
+        stream: None,
+        server,
+    };
+    let next = handler::forward(&mut client, &server.upstream, &server.target, request, None)?;
+    let (Next::Upgraded(upgrade), Some(sender)) = (next, client.stream) else {
+        return Ok(());
+    };
+    let line = Line::Part {
+        body: Body::new(body),
+        sender,
+        peer: server.peer,
+    };
+    match upgrade.websocket {
+        Some(entry) => websocket::relay(line, upgrade.server, &entry),
+        None => websocket::relay_raw(line, upgrade.server),
+    }
 }
 
 /// Reads the body. If the client stops in the middle without saying how much
@@ -114,14 +205,18 @@ fn receive(head: &str, mut body: Body) -> io::Result<(Vec<u8>, Option<Upload>)> 
     Ok((data, Some(Upload::new(rest, limit))))
 }
 
-struct Http2 {
+struct Http2<'a> {
+    server: &'a Server,
     response: SendResponse<Bytes>,
     /// Missing until the head is sent, and when there is no body.
     stream: Option<SendStream<Bytes>>,
 }
 
-impl ClientSide for Http2 {
+impl ClientSide for Http2<'_> {
     fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()> {
+        if self.server.is_known_to_take_sockets() {
+            self.server.takes_sockets.notify_one();
+        }
         let is_empty = framing == Framing::Length(0);
         let head = convert::to_response(head)?;
         let stream = self.response.send_response(head, is_empty).map_err(to_io)?;
@@ -134,6 +229,16 @@ impl ClientSide for Http2 {
             Some(stream) => http2::send(stream, data, SEND_TIMEOUT),
             None => Ok(()),
         }
+    }
+
+    fn accept(&mut self, head: &str, _request: &str) -> io::Result<()> {
+        let mut head = head.to_string();
+        if status_of(&head) == 101 {
+            let lines = head.find("\r\n").map_or("", |end| &head[end..]);
+            head = format!("HTTP/2 200{lines}");
+            remove_header(&mut head, "Sec-WebSocket-Accept");
+        }
+        self.send_head(&head, Framing::UntilClose)
     }
 
     fn finish(&mut self, trailers: Option<http::HeaderMap>) -> io::Result<()> {

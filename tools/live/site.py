@@ -86,7 +86,8 @@ class Server(http.server.ThreadingHTTPServer):
 
 subprocess.run(
     ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30",
-     "-subj", "/CN=site", "-keyout", f"{folder}/site.key", "-out", f"{folder}/site.crt"],
+     "-subj", "/CN=site", "-addext", "subjectAltName=DNS:both.test,DNS:only.test",
+     "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", f"{folder}/site.key", "-out", f"{folder}/site.crt"],
     check=True, capture_output=True)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(f"{folder}/site.crt", f"{folder}/site.key")

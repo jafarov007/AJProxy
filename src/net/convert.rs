@@ -7,6 +7,8 @@ use std::io;
 
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
+use h2::ext::Protocol;
+
 use super::message::{header, headers, status_of, Request};
 use crate::models::Target;
 
@@ -58,6 +60,23 @@ pub fn to_request(target: &Target, request: &Request) -> io::Result<http::Reques
     Ok(message)
 }
 
+/// The request that opens a WebSocket in HTTP/2 (RFC 8441). Everywhere else
+/// it looks like the one of HTTP/1.1.
+pub fn to_socket(target: &Target, request: &Request) -> io::Result<http::Request<()>> {
+    let mut message = to_request(target, request)?;
+    *message.method_mut() = http::Method::CONNECT;
+    // HTTP/1.1 needs this one to be sure that nobody mixed things up.
+    message.headers_mut().remove("sec-websocket-key");
+    let protocol = Protocol::from_static("websocket");
+    message.extensions_mut().insert(protocol);
+    Ok(message)
+}
+
+/// The protocol that a CONNECT request of HTTP/2 wants to speak.
+pub fn protocol(request: &http::request::Parts) -> Option<&str> {
+    request.extensions.get::<Protocol>().map(Protocol::as_str)
+}
+
 fn parse_header(name: &str, value: &str) -> io::Result<(HeaderName, HeaderValue)> {
     let error = || {
         invalid(format!(
@@ -75,10 +94,15 @@ pub fn request_head(version: &str, request: &http::request::Parts) -> String {
         .uri
         .path_and_query()
         .map_or("/", |path| path.as_str());
-    let mut head = format!("{} {path} {version}", request.method);
+    let protocol = protocol(request);
+    let method = protocol.map_or(request.method.as_str(), |_| "GET");
+    let mut head = format!("{method} {path} {version}");
     let authority = request.uri.authority().map(|authority| authority.as_str());
     if let Some(authority) = authority {
         head += &format!("\r\nHost: {authority}");
+    }
+    if let Some(protocol) = protocol {
+        head += &format!("\r\nConnection: Upgrade\r\nUpgrade: {protocol}");
     }
     let mut cookies = Vec::new();
     for (name, value) in &request.headers {

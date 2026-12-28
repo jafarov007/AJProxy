@@ -4,17 +4,19 @@ pub mod protocol;
 pub mod repeater_client;
 
 use std::collections::HashMap;
-use std::io::{self, BufReader};
+use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 
 use self::protocol::{parse_close_code, read_ws_frame, WsRawFrame};
 use super::history::*;
 use super::holding::{self, FrameDecision, HeldFrame};
 use crate::models::{HttpEntry, WsConnection, WsDirection, WsFrameEntry, WsOpcode};
-use crate::net::connection::Stream;
-use crate::net::duplex::{split, Reader, Writer};
-use crate::net::message::{header, header_has_token};
+use crate::net::duplex::{Line, Reader, Writer};
+use crate::net::message::{header, set_header};
 
 /// Every open connection, to close it or to send something from the UI.
 static OPEN: LazyLock<Mutex<HashMap<u32, Sides>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -30,21 +32,39 @@ struct Sides {
 /// come in between.
 type InParts = Mutex<bool>;
 
-pub fn is_websocket_upgrade(head: &str) -> bool {
-    header_has_token(head, "connection", "upgrade")
-        && header_has_token(head, "upgrade", "websocket")
+/// Requests that came over HTTP/2 have no key, but HTTP/1.1 needs one.
+pub fn add_key(head: &mut String) -> io::Result<()> {
+    if header(head, "sec-websocket-key").is_none() {
+        set_header(head, "Sec-WebSocket-Key", &new_key()?);
+    }
+    Ok(())
+}
+
+/// A random value, with which a client notices whether its request was
+/// understood.
+pub fn new_key() -> io::Result<String> {
+    let mut key = [0; 16];
+    openssl::rand::rand_bytes(&mut key)?;
+    Ok(BASE64.encode(key))
+}
+
+/// What a server has to answer to a key.
+pub fn answer_to(key: &str) -> String {
+    let text = format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key.trim());
+    BASE64.encode(openssl::sha::sha1(text.as_bytes()))
 }
 
 /// Relays both directions until the connection ends. The server has already
 /// accepted the upgrade and the client has been told.
 pub fn relay(
-    client: BufReader<Stream>,
-    server: BufReader<Stream>,
+    client: impl Into<Line>,
+    server: impl Into<Line>,
     request: &HttpEntry,
 ) -> io::Result<()> {
-    let peer = client.get_ref().tcp().peer_addr();
-    let (client_reader, client_writer) = split(client)?;
-    let (server_reader, server_writer) = split(server)?;
+    let client = client.into();
+    let peer = client.peer();
+    let (client_reader, client_writer) = client.split()?;
+    let (server_reader, server_writer) = server.into().split()?;
     let id = next_ws_conn_id();
     let upload_parts = Arc::new(InParts::default());
     if let Ok(mut open) = OPEN.lock() {
@@ -96,7 +116,7 @@ pub fn relay(
 }
 
 /// Passes on an upgraded connection that is not a captured WebSocket.
-pub fn relay_raw(client: BufReader<Stream>, server: BufReader<Stream>) -> io::Result<()> {
+pub fn relay_raw(client: Line, server: Line) -> io::Result<()> {
     fn copy(mut from: Reader, to: &Writer, back: &Writer) {
         let mut buf = [0; 16 * 1024];
         while let Ok(read) = io::Read::read(&mut from, &mut buf) {
@@ -107,8 +127,8 @@ pub fn relay_raw(client: BufReader<Stream>, server: BufReader<Stream>) -> io::Re
         to.close();
         back.close();
     }
-    let (client_reader, client_writer) = split(client)?;
-    let (server_reader, server_writer) = split(server)?;
+    let (client_reader, client_writer) = client.split()?;
+    let (server_reader, server_writer) = server.split()?;
     let (from, to) = (client_writer.clone(), server_writer.clone());
     let upload = thread::spawn(move || copy(client_reader, &to, &from));
     copy(server_reader, &client_writer, &server_writer);
@@ -285,7 +305,8 @@ pub fn without_extensions(mut head: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use crate::net::connection::Stream;
+    use std::io::{BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
 
     fn request(path: &str) -> HttpEntry {
@@ -316,19 +337,6 @@ mod tests {
             mask_key,
             payload: payload.to_vec(),
         }
-    }
-
-    #[test]
-    fn upgrade_needs_both_headers() {
-        assert!(is_websocket_upgrade(
-            "GET / HTTP/1.1\r\nconnection: keep-alive, Upgrade\r\nUpgrade: WebSocket"
-        ));
-        assert!(!is_websocket_upgrade(
-            "GET / HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: h2c"
-        ));
-        assert!(!is_websocket_upgrade(
-            "GET / HTTP/1.1\r\nUpgrade: websocket"
-        ));
     }
 
     #[test]

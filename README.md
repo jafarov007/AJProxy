@@ -177,6 +177,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 </p>
 
 - Records the messages of `ws://` and `wss://` connections as text, JSON or hex
+- Sees them inside of HTTP/2 connections as well (RFC 8441), which browsers use if the server allows it. Such a connection is shown as a `GET` request with `Upgrade: websocket`, like the others
 - Holds and changes messages in both directions
 - Opens own connections and sends messages of any type. A connection made from a captured one says the same as the page did: its headers, such as `Origin` and `Cookie`, and its first message with the login. Both can be changed under **Handshake**
 

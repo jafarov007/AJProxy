@@ -13,6 +13,7 @@ use crate::net::body::{decode_content, write_chunk, BodyState, Framing};
 use crate::net::client::Exchange;
 use crate::net::connection::Stream;
 use crate::net::convert::{as_http1_response, header_lines};
+use crate::net::duplex::Line;
 use crate::net::http2::Upload;
 use crate::net::message::*;
 use crate::net::{Client, Draft};
@@ -44,6 +45,9 @@ pub trait ClientSide {
     fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()>;
     fn send_data(&mut self, data: &[u8]) -> io::Result<()>;
     fn finish(&mut self, trailers: Option<http::HeaderMap>) -> io::Result<()>;
+    /// Says yes to an upgrade, which the server did with this head. After
+    /// this the client speaks the other protocol.
+    fn accept(&mut self, head: &str, request: &str) -> io::Result<()>;
     /// Whether nobody waits for the response any more, if that is known.
     fn has_left(&mut self) -> bool {
         false
@@ -81,6 +85,23 @@ impl ClientSide for Http1<'_> {
             self.client.write_all(data)?;
         }
         self.client.flush()
+    }
+
+    fn accept(&mut self, head: &str, request: &str) -> io::Result<()> {
+        let mut head = head.to_string();
+        if status_of(&head) != 101 {
+            // The server did it in HTTP/2, which has other words for it.
+            let (_, lines) = head.split_once("\r\n").unwrap_or_default();
+            let more = if lines.is_empty() { "" } else { "\r\n" };
+            let key = header(request, "sec-websocket-key").unwrap_or_default();
+            head = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+                 Upgrade: websocket\r\nSec-WebSocket-Accept: {}{more}{lines}",
+                websocket::answer_to(key)
+            );
+        }
+        // Whatever follows is not HTTP.
+        self.send_head(&head, Framing::UntilClose)
     }
 
     fn finish(&mut self, _trailers: Option<http::HeaderMap>) -> io::Result<()> {
@@ -147,7 +168,7 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
             Ok(Next::Upgraded(upgrade)) => {
                 let _ = match upgrade.websocket {
                     Some(entry) => websocket::relay(client, upgrade.server, &entry),
-                    None => websocket::relay_raw(client, upgrade.server),
+                    None => websocket::relay_raw(client.into(), upgrade.server),
                 };
                 return;
             }
@@ -164,9 +185,9 @@ pub enum Next {
 }
 
 pub struct Upgrade {
-    server: BufReader<Stream>,
+    pub server: Line,
     /// The request that opened a WebSocket, unless it is not captured.
-    websocket: Option<HttpEntry>,
+    pub websocket: Option<HttpEntry>,
 }
 
 /// Reads one request. Chunked bodies are decoded and sent on with a length.
@@ -222,6 +243,8 @@ pub fn forward(
     upload: Option<Upload>,
 ) -> io::Result<Next> {
     let started = Instant::now();
+    let is_http2 = |request: &Request| request.version().starts_with("HTTP/2");
+    let came_over_http2 = is_http2(&request);
     let mut target = target.clone();
     let mut request = apply_rules(request, &target.host);
     let url = new_entry(0, &target, &request).url;
@@ -259,9 +282,17 @@ pub fn forward(
     remove_header(&mut outgoing.head, "Proxy-Connection");
     remove_header(&mut outgoing.head, "Proxy-Authorization");
 
-    let is_websocket = captures_frames() && websocket::is_websocket_upgrade(&outgoing.head);
+    let asked = outgoing.head.clone();
+    let opens_socket = asks_for_websocket(&asked);
+    let is_websocket = captures_frames() && opens_socket;
     if is_websocket {
         outgoing.head = websocket::without_extensions(outgoing.head);
+    }
+    if opens_socket && is_http2(&outgoing) && !upstream.takes_sockets(&target).unwrap_or(false) {
+        outgoing.set_version("HTTP/1.1");
+    }
+    if opens_socket && came_over_http2 && !is_http2(&outgoing) {
+        websocket::add_key(&mut outgoing.head)?;
     }
 
     let copy = upload.as_ref().map(Upload::copy);
@@ -280,7 +311,7 @@ pub fn forward(
         Some(session) => {
             // What the client is still sending cannot be sent twice.
             let has_ended = |session: &Session, exchange: &mut Exchange| {
-                !is_open && has_ended(session, exchange)
+                !is_open && !exchange.is_upgraded() && has_ended(session, exchange)
             };
             let (exchange, sent, _) =
                 session.send(Origin::Proxy, &target, &outgoing, start, has_ended);
@@ -306,17 +337,18 @@ pub fn forward(
             return Ok(Next::Close);
         }
     };
-    if status_of(&exchange.head) == 101 {
-        entry.status_code = 101;
+    if exchange.is_upgraded() {
+        entry.status_code = status_of(&exchange.head);
         entry.response_headers = exchange.head.clone();
-        entry.protocol = "HTTP/1.1".into();
+        let version = exchange.head.split(' ').next();
+        entry.protocol = version.unwrap_or_default().into();
         if is_websocket {
             entry.content_type = "websocket".into();
         }
-        client.send_head(&exchange.head, Framing::Length(0))?;
+        client.accept(&exchange.head, &asked)?;
         let websocket = is_websocket.then(|| entry.clone());
         record(entry, started);
-        return Ok(match exchange.into_connection() {
+        return Ok(match exchange.into_line() {
             Some(server) => Next::Upgraded(Box::new(Upgrade { server, websocket })),
             None => Next::Close,
         });

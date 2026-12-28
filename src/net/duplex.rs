@@ -1,56 +1,117 @@
-//! Reading and writing one connection from two threads.
+//! Reading and writing one connection from two threads. A single stream of an
+//! HTTP/2 connection can be used the same way.
 
 use std::io::{self, BufReader, Cursor, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use h2::SendStream;
+
 use super::connection::Stream;
+use super::http2::{self, StreamBody};
 
 /// How long one side may keep the TLS session before the other gets a turn.
 const TURN: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub struct Writer {
-    tcp: TcpStream,
-    /// Reading and writing change the same TLS state, so they take turns.
-    /// Plain connections need no lock.
-    tls: Option<Mutex<Stream>>,
+/// Something that carries bytes in both directions.
+pub enum Line {
+    Connection(BufReader<Stream>),
+    /// A stream next to others in the same connection.
+    Part {
+        body: http2::Body,
+        sender: SendStream<Bytes>,
+        peer: Option<SocketAddr>,
+    },
 }
 
-pub struct Reader {
+impl From<BufReader<Stream>> for Line {
+    fn from(connection: BufReader<Stream>) -> Self {
+        Self::Connection(connection)
+    }
+}
+
+impl Line {
+    pub fn peer(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Connection(connection) => connection.get_ref().tcp().peer_addr().ok(),
+            Self::Part { peer, .. } => *peer,
+        }
+    }
+
+    pub fn split(self) -> io::Result<(Reader, Arc<Writer>)> {
+        match self {
+            Self::Connection(connection) => split(connection),
+            Self::Part { body, sender, .. } => {
+                let writer = Arc::new(Writer(Way::Part {
+                    sender: Mutex::new(sender),
+                    is_closed: AtomicBool::new(false),
+                }));
+                Ok((Reader(Source::Part(body), writer.clone()), writer))
+            }
+        }
+    }
+}
+
+pub struct Writer(Way);
+
+enum Way {
+    Connection {
+        tcp: TcpStream,
+        /// Reading and writing change the same TLS state, so they take turns.
+        /// Plain connections need no lock.
+        tls: Option<Mutex<Stream>>,
+    },
+    Part {
+        sender: Mutex<SendStream<Bytes>>,
+        /// Tells the reading side, too.
+        is_closed: AtomicBool,
+    },
+}
+
+pub struct Reader(Source, Arc<Writer>);
+
+enum Source {
     /// Bytes that arrived together with the HTTP head.
-    early: Cursor<Vec<u8>>,
-    shared: Arc<Writer>,
+    Connection(Cursor<Vec<u8>>),
+    Part(http2::Body),
 }
 
-pub fn split(connection: BufReader<Stream>) -> io::Result<(Reader, Arc<Writer>)> {
+fn split(connection: BufReader<Stream>) -> io::Result<(Reader, Arc<Writer>)> {
     let early = Cursor::new(connection.buffer().to_vec());
     let stream = connection.into_inner();
     let tcp = stream.tcp().try_clone()?;
     tcp.set_read_timeout(Some(TURN))?;
     tcp.set_write_timeout(Some(TURN))?;
     let tls = matches!(stream, Stream::Tls(_)).then(|| Mutex::new(stream));
-    let shared = Arc::new(Writer { tcp, tls });
-    Ok((
-        Reader {
-            early,
-            shared: shared.clone(),
-        },
-        shared,
-    ))
+    let shared = Arc::new(Writer(Way::Connection { tcp, tls }));
+    Ok((Reader(Source::Connection(early), shared.clone()), shared))
 }
 
 impl Read for Reader {
     /// Waits as long as needed. Zero bytes mean that the connection ended.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let early = self.early.read(buf)?;
+        let (early, tcp, tls) = match (&mut self.0, &self.1 .0) {
+            (Source::Connection(early), Way::Connection { tcp, tls }) => (early, tcp, tls),
+            (Source::Part(body), Way::Part { is_closed, .. }) => loop {
+                match body.read(buf, TURN) {
+                    _ if is_closed.load(Ordering::SeqCst) => return Ok(0),
+                    Err(error) if is_timeout(&error) => {}
+                    result => return result,
+                }
+            },
+            _ => return Err(poisoned()),
+        };
+        let early = early.read(buf)?;
         if early > 0 || buf.is_empty() {
             return Ok(early);
         }
-        let Some(tls) = &self.shared.tls else {
+        let Some(tls) = tls else {
             loop {
-                match (&self.shared.tcp).read(buf) {
+                match (&*tcp).read(buf) {
                     Err(error) if is_timeout(&error) => {}
                     result => return result,
                 }
@@ -63,7 +124,7 @@ impl Read for Reader {
                 Err(_) => return Err(poisoned()),
             };
             if !decrypted {
-                match self.shared.tcp.peek(&mut [0]) {
+                match tcp.peek(&mut [0]) {
                     Err(error) if is_timeout(&error) => continue,
                     Err(error) => return Err(error),
                     Ok(_) => {}
@@ -82,9 +143,15 @@ impl Writer {
     pub fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
         let mut last_progress = Instant::now();
         while !data.is_empty() {
-            let result = match &self.tls {
-                Some(tls) => tls.lock().map_err(|_| poisoned())?.write(data),
-                None => (&self.tcp).write(data),
+            let result = match &self.0 {
+                Way::Connection { tls: Some(tls), .. } => {
+                    tls.lock().map_err(|_| poisoned())?.write(data)
+                }
+                Way::Connection { tcp, .. } => (&*tcp).write(data),
+                Way::Part { sender, .. } => {
+                    let mut sender = sender.lock().map_err(|_| poisoned())?;
+                    http2::send_some(&mut sender, data, TURN)
+                }
             };
             match result {
                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
@@ -104,10 +171,32 @@ impl Writer {
 
     /// Ends the connection. Waiting reads return.
     pub fn close(&self) {
-        if let Some(Ok(mut stream)) = self.tls.as_ref().map(Mutex::try_lock) {
-            stream.close_tls();
+        match &self.0 {
+            Way::Connection { tcp, tls } => {
+                if let Some(Ok(mut stream)) = tls.as_ref().map(Mutex::try_lock) {
+                    stream.close_tls();
+                }
+                let _ = tcp.shutdown(Shutdown::Both);
+            }
+            Way::Part { sender, is_closed } => {
+                if is_closed.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                // What was written before still arrives.
+                if let Ok(mut sender) = sender.lock() {
+                    let _ = sender.send_data(Bytes::new(), true);
+                }
+            }
         }
-        let _ = self.tcp.shutdown(Shutdown::Both);
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Connections end on their own, streams would be cut off.
+        if let Way::Part { .. } = self.0 {
+            self.close();
+        }
     }
 }
 
@@ -170,7 +259,7 @@ mod tests {
                         let mut data = vec![0; SIZE];
                         reader.read_exact(&mut data).unwrap();
                         assert!(data.iter().all(|b| *b == 7));
-                        reader.shared
+                        reader.1
                     });
                     [send, receive]
                 })

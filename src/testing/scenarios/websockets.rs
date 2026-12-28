@@ -1,5 +1,7 @@
 //! WebSockets: reading, holding and sending messages.
 
+use std::sync::atomic::Ordering;
+
 use egui::Key;
 
 use crate::testing::*;
@@ -278,4 +280,112 @@ fn captured_connections_can_be_exported_and_left_alone() {
     unread.hears("echo: secret");
     window.settle();
     window.must_not_see(&["secret", "/unread"]);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn sockets_inside_of_http2_connections() {
+    for site in [Site::only_http2(), Site::with_http2_sockets()] {
+        let mut window = Window::open();
+        let page = Http2::open(&window, &site);
+        assert_eq!(page.get("/"), 200);
+        assert!(page.takes_sockets(), "known since the first answer");
+        let mut socket = page.socket("/live?room=1");
+        let mut other = page.socket("/other");
+        socket.hears(WELCOME);
+        other.hears(WELCOME);
+        // More than fits into the windows, in both directions.
+        let long = "long ".repeat(1_000_000);
+        socket.say(&long);
+        assert_eq!(page.get("/meanwhile"), 200);
+        socket.hears(&format!("echo: {long}"));
+        other.say("two");
+        other.hears("echo: two");
+        window.go("WebSockets");
+        window.wait_for("echo: two");
+        window.must_see(&["/live?room=1", "/other", "open"]);
+        let asked = site.wait_for("/live").head;
+        assert!(asked.contains("Upgrade: websocket"), "{asked}");
+        assert!(!asked.contains("permessage-deflate"), "{asked}");
+        assert!(!asked.contains("ajproxy"), "{asked}");
+
+        let entry = window.entry("/live");
+        assert_eq!((entry.method.as_str(), entry.status_code), ("GET", 200));
+        assert_eq!(entry.protocol, "HTTP/2");
+        assert_eq!(entry.content_type, "websocket");
+        socket.say("say goodbye");
+        assert_eq!(socket.receive().unwrap().0, 8);
+        socket.send(8, &1001_u16.to_be_bytes());
+        assert!(socket.receive().is_err(), "the stream ends");
+        window.wait_for("going away (1001), closing time");
+        other.say("hang up");
+        assert!(other.receive().is_err(), "the server left without a word");
+        window.wait("both to be closed", |w| {
+            let all = crate::proxy::history::get_ws_connections();
+            let own = all.iter().filter(|c| c.host == "127.0.0.1");
+            w.sees("closed") && own.filter(|c| c.status == "Active").count() == 0
+        });
+        assert_eq!(page.get("/after"), 200);
+        assert_eq!(site.connections.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn browsers_only_hear_of_http2_sockets_if_the_server_takes_them() {
+    let site = Site::http2();
+    let window = Window::open();
+    let page = Http2::open(&window, &site);
+    assert_eq!(page.get("/"), 200);
+    assert!(!page.takes_sockets());
+    assert_eq!(page.get("/after"), 200);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn a_socket_can_change_the_version_on_its_way() {
+    let site = Site::with_http2_sockets();
+    let mut window = Window::open();
+    let page = Http2::open(&window, &site);
+    assert_eq!(page.get("/"), 200);
+    assert!(page.takes_sockets());
+    window.go("Intercept");
+    window.click("Intercept off");
+    let opening = std::thread::spawn(move || (page.socket("/live"), page));
+    window.wait_for("Request to 127.0.0.1");
+    window.edit("GET /live HTTP/2", "GET /live HTTP/1.1");
+    window.click("Forward");
+    let (mut socket, page) = opening.join().unwrap();
+    socket.hears(WELCOME);
+    socket.say("one");
+    socket.hears("echo: one");
+    let asked = site.wait_for("/live").head;
+    assert!(asked.starts_with("GET /live HTTP/1.1"), "{asked}");
+    assert!(asked.contains("Sec-WebSocket-Key: "), "{asked}");
+    window.click("Intercept on");
+    assert_eq!(page.get("/after"), 200);
+    window.go("History");
+    window.wait_for("/live");
+    assert_eq!(window.entry("/live").status_code, 101);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn the_repeater_reaches_servers_with_http2_only() {
+    let site = Site::only_http2();
+    let mut window = Window::open();
+    window.go("WebSockets");
+    window.click("Repeater");
+    window.fill(
+        "wss://example.com/socket",
+        &format!("wss://{}/live", site.host()),
+    );
+    window.click("Connect");
+    window.wait_for("welcome");
+    window.click_in_editor("Message");
+    window.replace_editor("hello");
+    window.click("Send");
+    window.wait_for("echo: hello");
+    window.click("Disconnect");
+    window.must_see(&["Not connected"]);
 }

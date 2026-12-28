@@ -224,7 +224,7 @@ impl AsyncWrite for AsyncStream {
 
 /// A connection to a server that takes many requests at once.
 #[derive(Clone)]
-pub struct Connection(SendRequest<Bytes>);
+pub struct Connection(SendRequest<Bytes>, Arc<Mutex<Pinger>>);
 
 /// Why there is no response.
 pub enum Failure {
@@ -235,7 +235,8 @@ pub enum Failure {
 
 impl Connection {
     pub fn open(stream: Stream, timeout: Duration) -> io::Result<Self> {
-        Self::open_on(AsyncStream::new(stream)?, timeout).map(|(connection, _)| connection)
+        let (sender, pinger) = Self::open_on(AsyncStream::new(stream)?, timeout)?;
+        Ok(Self(sender, Arc::new(Mutex::new(pinger))))
     }
 
     /// Opens one whose writes can be held back.
@@ -243,11 +244,15 @@ impl Connection {
         let mut stream = AsyncStream::new(stream)?;
         let gate = Gate::default();
         stream.1 = Some(gate.clone());
-        let (connection, pinger) = Self::open_on(stream, timeout)?;
-        Ok((connection, gate, pinger))
+        let (sender, pinger) = Self::open_on(stream, timeout)?;
+        Ok((
+            Self(sender, Arc::new(Mutex::new(Pinger(None)))),
+            gate,
+            pinger,
+        ))
     }
 
-    fn open_on(stream: AsyncStream, timeout: Duration) -> io::Result<(Self, Pinger)> {
+    fn open_on(stream: AsyncStream, timeout: Duration) -> io::Result<(SendRequest<Bytes>, Pinger)> {
         wait(timeout, async {
             let (sender, mut connection) = h2::client::Builder::new()
                 .enable_push(false)
@@ -259,7 +264,7 @@ impl Connection {
             let pinger = Pinger(connection.ping_pong());
             // Ends when nobody uses the connection any more.
             tokio::spawn(connection);
-            Ok((Self(sender), pinger))
+            Ok((sender, pinger))
         })
     }
 
@@ -325,6 +330,50 @@ impl Connection {
         };
         let (parts, body) = response.into_parts();
         Ok((convert::response_head("HTTP/2", &parts), Body::new(body)))
+    }
+}
+
+/// A WebSocket that a server has accepted, and what it answered.
+pub type Opened = (String, Body, Option<SendStream<Bytes>>);
+
+impl Connection {
+    /// Whether the server is known to take WebSockets (RFC 8441).
+    pub fn takes_sockets(&self) -> bool {
+        self.0.is_extended_connect_protocol_enabled()
+    }
+
+    /// The same, but waits until the server has said it.
+    pub fn asks_for_sockets(&self, timeout: Duration) -> bool {
+        if !self.takes_sockets() {
+            // The answer comes after the settings, which are always first.
+            let mut pinger = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = pinger.wait(timeout);
+        }
+        self.takes_sockets()
+    }
+
+    /// Opens a WebSocket. Without a way to send the server has refused, and
+    /// the body says why.
+    pub fn open_socket(
+        &self,
+        target: &Target,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<Opened, Failure> {
+        let message = convert::to_socket(target, request).map_err(Failure::Final)?;
+        let sender = self.0.clone();
+        let mut sender = wait(timeout, sender.ready()).map_err(Failure::Unused)?;
+        let (response, stream) = sender
+            .send_request(message, false)
+            .map_err(|error| Failure::Final(to_io(error)))?;
+        let (parts, body) = match wait_for(timeout, response).map_err(Failure::Final)? {
+            Ok(response) => response.into_parts(),
+            Err(error) if is_unused(&error) => return Err(Failure::Unused(to_io(error))),
+            Err(error) => return Err(Failure::Final(to_io(error))),
+        };
+        let head = convert::response_head("HTTP/2", &parts);
+        let stream = parts.status.is_success().then_some(stream);
+        Ok((head, Body::new(body), stream))
     }
 }
 
@@ -548,15 +597,34 @@ pub fn send(stream: &mut SendStream<Bytes>, data: &[u8], timeout: Duration) -> i
     wait(timeout, send_all(stream, Bytes::copy_from_slice(data)))
 }
 
+/// Sends a part of the data and returns how much.
+pub fn send_some(
+    stream: &mut SendStream<Bytes>,
+    data: &[u8],
+    timeout: Duration,
+) -> io::Result<usize> {
+    wait(timeout, async {
+        let some = data.len().min(64 * 1024);
+        let available = room(stream, some).await?.min(some);
+        stream.send_data(Bytes::copy_from_slice(&data[..available]), false)?;
+        Ok(available)
+    })
+}
+
+/// How much the peer takes, once it is something.
+async fn room(stream: &mut SendStream<Bytes>, wanted: usize) -> Result<usize, h2::Error> {
+    stream.reserve_capacity(wanted);
+    match stream.capacity() {
+        0 => std::future::poll_fn(|cx| stream.poll_capacity(cx))
+            .await
+            .unwrap_or_else(|| Err(h2::Reason::CANCEL.into())),
+        available => Ok(available),
+    }
+}
+
 pub async fn send_all(stream: &mut SendStream<Bytes>, mut data: Bytes) -> Result<(), h2::Error> {
     while !data.is_empty() {
-        stream.reserve_capacity(data.len());
-        let available = match stream.capacity() {
-            0 => std::future::poll_fn(|cx| stream.poll_capacity(cx))
-                .await
-                .unwrap_or_else(|| Err(h2::Reason::CANCEL.into()))?,
-            available => available,
-        };
+        let available = room(stream, data.len()).await?;
         stream.send_data(data.split_to(available.min(data.len())), false)?;
     }
     Ok(())

@@ -6,14 +6,13 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use base64::Engine;
-
 use super::protocol::{read_ws_frame, WsRawFrame};
 use crate::graphql::socket;
 use crate::models::{Target, WsDirection, WsFrameEntry, WsOpcode};
 use crate::net::connection::{connect, Offer};
-use crate::net::duplex::{split, Reader, Writer};
-use crate::net::message::{header, headers, read_head, status_of};
+use crate::net::duplex::{Line, Reader, Writer};
+use crate::net::message::{header, headers, read_head, status_of, Request};
+use crate::net::Client;
 
 pub enum Event {
     Connected,
@@ -141,9 +140,7 @@ fn handshake(opening: &Opening) -> io::Result<(Reader, Arc<Writer>)> {
     let path = &parsed[url::Position::BeforePath..url::Position::AfterQuery];
     let host = &parsed[url::Position::BeforeHost..url::Position::AfterPort];
     let scheme = parsed.scheme();
-    let mut key = [0; 16];
-    openssl::rand::rand_bytes(&mut key)?;
-    let key = base64::engine::general_purpose::STANDARD.encode(key);
+    let key = super::new_key()?;
     let own = head_of(&opening.headers);
     let mut request = format!("GET {path} HTTP/1.1\r\n");
     for (name, value) in [
@@ -165,16 +162,39 @@ fn handshake(opening: &Opening) -> io::Result<(Reader, Arc<Writer>)> {
         }
         request += &format!("{line}\r\n");
     }
-    request += "\r\n";
-
-    let mut connection = connect(&target, Duration::from_secs(15), Offer::Http1)?;
-    io::Write::write_all(connection.get_mut(), request.as_bytes())?;
-    let head = read_head(&mut connection)?.ok_or(io::ErrorKind::UnexpectedEof)?;
-    if status_of(&head) != 101 {
+    let (head, line) = match over_http1(&target, &request) {
+        Err(error) if target.is_tls => over_http2(&target, &request).map_err(|_| error)?,
+        result => result?,
+    };
+    let Some(line) = line else {
         let line = head.lines().next().unwrap_or_default();
         return Err(io::Error::other(format!("the server answered \"{line}\"")));
-    }
-    split(connection)
+    };
+    line.split()
+}
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The answer, and the open connection if the server agreed.
+type Answer = (String, Option<Line>);
+
+fn over_http1(target: &Target, request: &str) -> io::Result<Answer> {
+    let mut connection = connect(target, TIMEOUT, Offer::Http1)?;
+    io::Write::write_all(connection.get_mut(), format!("{request}\r\n").as_bytes())?;
+    let head = read_head(&mut connection)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    let is_open = status_of(&head) == 101;
+    Ok((head, is_open.then(|| connection.into())))
+}
+
+/// For servers that speak nothing else.
+fn over_http2(target: &Target, request: &str) -> io::Result<Answer> {
+    let mut request = Request {
+        head: request.trim_end().to_string(),
+        body: vec![],
+    };
+    request.set_version("HTTP/2");
+    let exchange = Client::new(TIMEOUT).start(target, &request)?;
+    Ok((exchange.head.clone(), exchange.into_line()))
 }
 
 /// With `accepted` everything after the first message waits for that.
