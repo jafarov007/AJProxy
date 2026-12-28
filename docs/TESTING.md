@@ -56,8 +56,9 @@ The boxes have no network and do not see your files. The internet is
 - Active scans of sites that others wrote. How often they are wrong there is not
   known.
 - Upstream proxies that others wrote. The tests have a proxy of their own.
-- Phones as clients.
-- Transparent listeners with a real phone or virtual machine. The rule for
+- iPhones as clients. An Android phone was tried by hand on 29 December 2026.
+- Transparent listeners with a virtual machine or an iPhone. An Android phone was
+  tried by hand on 29 December 2026, with this computer as its gateway. The rule for
   programs of the slice of systemd was tried by hand, in a network of its own,
   on 28 December 2026. The script uses another rule for programs there.
 - Which programs go on with HTTP/2 when the rule refuses HTTP/3. The tests show

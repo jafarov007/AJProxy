@@ -346,7 +346,13 @@ Scripts cannot reach files, programs or the network. Three are included and turn
 
 Everyone in the same network can use the proxy then. Change the address back to `127.0.0.1` when you are done.
 
-Many mobile apps do not trust certificates that the user installed. Their traffic cannot be decrypted this way.
+Some apps ignore the proxy setting of the device. Their traffic can still be captured, see [A phone in the same network](#a-phone-in-the-same-network).
+
+### When an app does not work
+
+Many mobile apps do not trust certificates that the user installed, or only accept their own. On Android, Chrome trusts yours, but most other apps do not. They then say that there is no connection, and none of their requests show up in History.
+
+AJProxy tells you which ones these are. Click **problems** in the top bar: each entry names the host whose certificate was refused, how often, and the reason that the app gave. **Pass it on undecrypted** adds the host to **Never decrypt** in Settings, and the app works again, but you cannot read what it sends.
 
 ## Capture programs that ignore the proxy
 
@@ -374,6 +380,19 @@ Until you remove it, those programs or devices reach the web only while the list
 - If a rule of your own also catches AJProxy, the connection is closed and the reason shown, instead of going in circles.
 
 The commands need `nftables`, and for a single program `systemd` with cgroup v2. Without systemd, a group of users is shown instead.
+
+### A phone in the same network
+
+A hotspot is not needed. A phone, a TV or any other device in your network can send its traffic through this computer, also if it has no setting for a proxy:
+
+1. Install the certificate as [above](#capture-another-device), then remove the proxy from the device again.
+2. In **Settings**, set the listener to `0.0.0.0`, tick **Transparent**, and choose the interface that connects this computer to your network. Run the shown commands.
+3. In the Wi-Fi settings of the device, change the IP settings from DHCP to static. Keep its address, and enter the IP address of this computer as the **gateway** (or router). For DNS, use the address of your router.
+4. Turn off mobile data, or the device may go around this computer.
+
+If other programs of the device have no connection, let this computer pass their traffic on with `sudo sysctl net.ipv4.ip_forward=1`.
+
+When you are done, change the device back to DHCP and run the last command. While its gateway is this computer, the device is only online when this computer is.
 
 ## Your data
 
