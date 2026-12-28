@@ -84,11 +84,44 @@ fn split(connection: BufReader<Stream>) -> io::Result<(Reader, Arc<Writer>)> {
     let early = Cursor::new(connection.buffer().to_vec());
     let stream = connection.into_inner();
     let tcp = stream.tcp().try_clone()?;
-    tcp.set_read_timeout(Some(TURN))?;
-    tcp.set_write_timeout(Some(TURN))?;
+    take_turns(&tcp)?;
     let tls = matches!(stream, Stream::Tls(_)).then(|| Mutex::new(stream));
     let shared = Arc::new(Writer(Way::Connection { tcp, tls }));
     Ok((Reader(Source::Connection(early), shared.clone()), shared))
+}
+
+/// Makes everything that waits return after a while.
+#[cfg(not(windows))]
+fn take_turns(tcp: &TcpStream) -> io::Result<()> {
+    tcp.set_read_timeout(Some(TURN))?;
+    tcp.set_write_timeout(Some(TURN))
+}
+
+/// Windows does not tell how much was sent when that has timed out, so bytes
+/// could be lost or sent twice. Here nothing waits but `wait_for_data`.
+#[cfg(windows)]
+fn take_turns(tcp: &TcpStream) -> io::Result<()> {
+    tcp.set_nonblocking(true)
+}
+
+/// Waits a while for something to read, or for the end of the connection.
+/// Reading does that by itself where it can.
+#[cfg(not(windows))]
+fn wait_for_data(_: &TcpStream) {}
+
+#[cfg(windows)]
+fn wait_for_data(tcp: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{WSAPoll, POLLRDNORM, WSAPOLLFD};
+    let mut asked = WSAPOLLFD {
+        fd: tcp.as_raw_socket() as _,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    // SAFETY: It gets one entry, which lives until it returns.
+    if unsafe { WSAPoll(&mut asked, 1, TURN.as_millis() as i32) } < 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 impl Read for Reader {
@@ -111,6 +144,7 @@ impl Read for Reader {
         }
         let Some(tls) = tls else {
             loop {
+                wait_for_data(tcp);
                 match (&*tcp).read(buf) {
                     Err(error) if is_timeout(&error) => {}
                     result => return result,
@@ -124,6 +158,7 @@ impl Read for Reader {
                 Err(_) => return Err(poisoned()),
             };
             if !decrypted {
+                wait_for_data(tcp);
                 match tcp.peek(&mut [0]) {
                     Err(error) if is_timeout(&error) => continue,
                     Err(error) => return Err(error),

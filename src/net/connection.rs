@@ -117,6 +117,11 @@ fn uninterrupted<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> 
     loop {
         match action() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            // Windows has an own error for this, and OpenSSL would give up the
+            // connection as well.
+            Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::TimedOut => {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             result => return result,
         }
     }
