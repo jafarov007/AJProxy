@@ -17,6 +17,8 @@ use openssl::x509::extension::{
     SubjectKeyIdentifier,
 };
 use openssl::x509::{X509Builder, X509NameBuilder, X509};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::sign::CertifiedKey;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -94,6 +96,8 @@ pub struct Authority {
     /// Shared by all host certificates, which only live as long as the app.
     host_key: PKey<Private>,
     acceptors: Mutex<HashMap<(String, bool), SslAcceptor>>,
+    /// The same for HTTP/3, which another library takes care of.
+    quic_keys: Mutex<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 impl Authority {
@@ -109,6 +113,7 @@ impl Authority {
             key,
             host_key: new_key()?,
             acceptors: Mutex::default(),
+            quic_keys: Mutex::default(),
         })
     }
 
@@ -185,6 +190,24 @@ impl Authority {
         let acceptor = builder.build();
         acceptors.insert((host.to_string(), http2), acceptor.clone());
         Ok(acceptor)
+    }
+
+    /// What a server for HTTP/3 shows for a host.
+    pub fn quic_key(&self, host: &str) -> Result<Arc<CertifiedKey>> {
+        let mut keys = self
+            .quic_keys
+            .lock()
+            .map_err(|_| "the cache is unavailable")?;
+        if let Some(key) = keys.get(host) {
+            return Ok(key.clone());
+        }
+        let own = self.host_certificate(host)?;
+        let chain = [own.to_der()?, self.cert.to_der()?].map(CertificateDer::from);
+        let key = PrivatePkcs8KeyDer::from(self.host_key.private_key_to_pkcs8()?);
+        let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key.into())?;
+        let key = Arc::new(CertifiedKey::new(chain.into(), key));
+        keys.insert(host.to_string(), key.clone());
+        Ok(key)
     }
 
     fn host_certificate(&self, host: &str) -> Result<X509> {

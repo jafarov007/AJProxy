@@ -15,8 +15,8 @@ use crate::net::client::Exchange;
 use crate::net::connection::Stream;
 use crate::net::convert::{as_http1_response, header_lines};
 use crate::net::duplex::Line;
-use crate::net::http2::Upload;
 use crate::net::message::*;
+use crate::net::upload::Upload;
 use crate::net::{Client, Draft};
 use crate::session::{self, Origin, Session};
 

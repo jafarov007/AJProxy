@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::models::{Protocol, ProxyListenerConfig};
 use crate::net::{connection::Stream, message::read_head};
-use crate::proxy::{handler, transparent, tunnel};
+use crate::proxy::{handler, http3, transparent, tunnel};
 
 /// The outcome for every enabled address.
 static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> =
@@ -20,12 +20,14 @@ struct Listener {
     options: Arc<Options>,
     /// One for each socket.
     threads: Vec<(SocketAddr, JoinHandle<()>)>,
+    /// The same for HTTP/3, if that is wanted.
+    http3: Vec<http3::Listener>,
 }
 
 /// Changed while the listener is running.
 struct Options {
     running: AtomicBool,
-    decrypt_tls: AtomicBool,
+    decrypt_tls: Arc<AtomicBool>,
     protocol: Mutex<Protocol>,
     transparent: bool,
 }
@@ -68,7 +70,10 @@ pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
         let is_same = |config: &&&ProxyListenerConfig| config.address() == *address;
         let config = enabled.iter().find(is_same);
         let running = listener.as_ref().ok().zip(config);
-        running.is_some_and(|(own, config)| own.options.transparent == config.transparent)
+        running.is_some_and(|(own, config)| {
+            own.options.transparent == config.transparent
+                && own.http3.is_empty() != takes_http3(config)
+        })
     });
     for config in enabled {
         match listeners.get(&config.address()) {
@@ -98,6 +103,10 @@ pub fn sync_listeners(configs: &[ProxyListenerConfig]) {
     }
 }
 
+fn takes_http3(config: &ProxyListenerConfig) -> bool {
+    config.transparent && config.capture_http3
+}
+
 impl Listener {
     fn start(config: &ProxyListenerConfig) -> io::Result<Self> {
         let ip: IpAddr = config.bind_address.trim().parse().map_err(|_| {
@@ -110,10 +119,20 @@ impl Listener {
         }
         let options = Arc::new(Options {
             running: AtomicBool::new(true),
-            decrypt_tls: AtomicBool::new(config.tls_mitm),
+            decrypt_tls: Arc::new(AtomicBool::new(config.tls_mitm)),
             protocol: Mutex::new(config.protocol),
             transparent: config.transparent,
         });
+        let mut http3 = vec![];
+        for socket in sockets.iter().filter(|_| takes_http3(config)) {
+            let own = http3::Options {
+                decrypt: options.decrypt_tls.clone(),
+                place: None,
+                refuses_own: true,
+            };
+            let socket = transparent::packet_socket(socket.local_addr()?)?;
+            http3.push(http3::Listener::start(socket, own)?);
+        }
         let mut threads = vec![];
         for socket in sockets {
             let shared = options.clone();
@@ -122,7 +141,11 @@ impl Listener {
                 thread::spawn(move || accept(&socket, &shared)),
             ));
         }
-        Ok(Self { options, threads })
+        Ok(Self {
+            options,
+            threads,
+            http3,
+        })
     }
 }
 
