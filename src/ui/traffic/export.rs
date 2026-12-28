@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use egui::Ui;
 
 use crate::models::HttpEntry;
 use crate::ui::widgets::*;
 
-pub fn menu(ui: &mut Ui, entries: &[HttpEntry]) {
-    type Render = fn(&[HttpEntry]) -> String;
+pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
+    type Render = fn(&[Arc<HttpEntry>]) -> String;
     let formats: [(&str, &str, Render); 3] = [
         ("JSON with full messages", "json", to_json),
         ("CSV table", "csv", to_csv),
@@ -33,7 +35,7 @@ pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOn
     }
 }
 
-fn to_json(entries: &[HttpEntry]) -> String {
+fn to_json(entries: &[Arc<HttpEntry>]) -> String {
     serde_json::to_string_pretty(entries).unwrap_or_default()
 }
 
@@ -45,7 +47,7 @@ pub fn csv_row(cells: &[&str]) -> String {
     quoted.join(",") + "\n"
 }
 
-fn to_csv(entries: &[HttpEntry]) -> String {
+fn to_csv(entries: &[Arc<HttpEntry>]) -> String {
     let mut out = String::from("ID,Timestamp,Method,Host,Path,Status,Length,DurationMs,URL\n");
     for e in entries {
         out += &csv_row(&[
@@ -63,7 +65,7 @@ fn to_csv(entries: &[HttpEntry]) -> String {
     out
 }
 
-fn to_log(entries: &[HttpEntry]) -> String {
+fn to_log(entries: &[Arc<HttpEntry>]) -> String {
     let line = "=".repeat(72);
     entries
         .iter()

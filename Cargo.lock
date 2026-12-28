@@ -140,6 +140,7 @@ dependencies = [
  "html-escape",
  "idna_adapter",
  "lazy_static",
+ "memchr",
  "mime_guess2",
  "openssl",
  "rfd",

@@ -30,7 +30,18 @@ pub enum SortColumn {
     Time,
 }
 
-#[derive(Clone, Debug, Default)]
+/// What a request has to match to be listed.
+#[derive(Clone, PartialEq)]
+pub struct FilterCriteria {
+    pub search_query: String,
+    pub status_classes: Vec<u16>,
+    pub hide_zero_size: bool,
+    pub host_filters: Vec<String>,
+    pub method_filters: Vec<String>,
+    pub path_filters: Vec<String>,
+}
+
+#[derive(Default)]
 pub struct FilterState {
     pub search_query: String,
     /// Leading digit of the status codes to show, e.g. 4 for 4xx.
@@ -44,6 +55,7 @@ pub struct FilterState {
     pub new_path_filter_input: String,
     pub sort: SortColumn,
     pub sort_ascending: bool,
+    pub shown: crate::capture::Filtered<super::HttpEntry, FilterCriteria, (SortColumn, bool)>,
 }
 
 #[derive(Clone, Debug, Default)]

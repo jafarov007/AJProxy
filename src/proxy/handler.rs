@@ -387,6 +387,7 @@ fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> Interc
     if let Ok(mut queue) = PENDING_INTERCEPTS.lock() {
         queue.push(pending);
     }
+    wake_ui();
     // Intercept may have been turned off, and the queue emptied, meanwhile.
     if !is_intercept_enabled() {
         resolve_pending_intercept(id, InterceptDecision::Forward(None));
@@ -481,10 +482,9 @@ mod tests {
         let answer = exchange(&mut client, request.as_bytes(), b"never");
         assert!(answer.starts_with(b"HTTP/1.1 502"));
         let url = format!("http://127.0.0.1:{port}/gone");
-        let entry = get_captured_entries()
-            .into_iter()
-            .find(|e| e.url == url)
-            .unwrap();
+        let mut history = Default::default();
+        update_captured_entries(&mut history);
+        let entry = history.entries.into_iter().find(|e| e.url == url).unwrap();
         assert_eq!(
             (entry.status_code, entry.status_label()),
             (0, "Failed".into())

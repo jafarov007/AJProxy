@@ -1,5 +1,6 @@
 mod app;
 mod browser;
+mod capture;
 mod codec;
 mod comparer;
 mod intruder;
@@ -49,7 +50,7 @@ fn main() -> eframe::Result<()> {
             // Enable image loading for egui_extras
             egui_extras::install_image_loaders(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx);
-            Box::new(AJProxyApp::new())
+            Box::new(AJProxyApp::new(&cc.egui_ctx))
         }),
     )
 }

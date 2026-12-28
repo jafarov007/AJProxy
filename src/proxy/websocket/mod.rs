@@ -209,6 +209,7 @@ fn hold(connection_id: u32, direction: WsDirection, frame: WsRawFrame) -> WsDeci
     if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
         queue.push(pending);
     }
+    wake_ui();
     // Holding may have been turned off, and the queue emptied, meanwhile.
     if !is_ws_intercept_enabled() {
         if let Ok(mut queue) = PENDING_WS_FRAMES.lock() {
@@ -304,7 +305,10 @@ mod tests {
             .find(|c| c.url == "ws://t/one")
             .unwrap();
         assert!(connection.status.contains("1000"), "{}", connection.status);
-        let frames: Vec<_> = get_ws_frames()
+        let mut frames = Default::default();
+        update_ws_frames(&mut frames);
+        let frames: Vec<_> = frames
+            .entries
             .into_iter()
             .filter(|f| f.connection_id == connection.id && f.opcode == WsOpcode::Text)
             .collect();

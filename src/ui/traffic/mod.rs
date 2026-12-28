@@ -1,9 +1,12 @@
 pub mod export;
 pub mod table;
 
+use std::sync::Arc;
+
 use egui::{Key, Margin, Modifiers, Ui};
 
 use super::widgets::*;
+use crate::capture::contains;
 use crate::models::*;
 use crate::theme::*;
 
@@ -21,7 +24,8 @@ const METHODS: [&str; 8] = [
 
 pub fn render(
     ui: &mut Ui,
-    entries: &[HttpEntry],
+    entries: &[Arc<HttpEntry>],
+    version: u64,
     hidden_as_noise: usize,
     selected: &mut Option<u32>,
     filter: &mut FilterState,
@@ -32,8 +36,7 @@ pub fn render(
     toolbar(ui, entries, filter, &mut action);
     active_filters(ui, filter);
 
-    let mut shown: Vec<&HttpEntry> = entries.iter().filter(|e| filter.matches(e)).collect();
-    filter.sort_entries(&mut shown);
+    let shown = filter.update_shown(entries, version);
     keyboard(ui, &shown, selected, &mut action);
 
     let current = selected.and_then(|id| entries.iter().find(|e| e.id == id));
@@ -81,7 +84,7 @@ pub fn render(
 
 fn toolbar(
     ui: &mut Ui,
-    entries: &[HttpEntry],
+    entries: &[Arc<HttpEntry>],
     filter: &mut FilterState,
     action: &mut TrafficAction,
 ) {
@@ -237,7 +240,12 @@ fn active_filters(ui: &mut Ui, filter: &mut FilterState) {
 }
 
 /// Arrow keys move the selection, Ctrl+R and Ctrl+I hand it to a tool.
-fn keyboard(ui: &Ui, shown: &[&HttpEntry], selected: &mut Option<u32>, action: &mut TrafficAction) {
+fn keyboard(
+    ui: &Ui,
+    shown: &[Arc<HttpEntry>],
+    selected: &mut Option<u32>,
+    action: &mut TrafficAction,
+) {
     if let Some(id) = *selected {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
             action.send_to = Some((id, Tool::Repeater));
@@ -364,19 +372,10 @@ fn response_pane(ui: &mut Ui, entry: &HttpEntry) {
     );
 }
 
-impl FilterState {
-    fn active_count(&self) -> usize {
-        self.method_filters.len()
-            + self.status_classes.len()
-            + self.host_filters.len()
-            + self.path_filters.len()
-    }
-
+impl FilterCriteria {
     pub fn matches(&self, e: &HttpEntry) -> bool {
-        let contains =
-            |text: &str, needle: &str| text.to_lowercase().contains(&needle.to_lowercase());
         let any = |list: &[String], text: &str| {
-            list.is_empty() || list.iter().any(|needle| contains(text, needle))
+            list.is_empty() || list.iter().any(|needle| contains(text.as_bytes(), needle))
         };
 
         !(self.hide_zero_size && e.length == 0)
@@ -389,17 +388,62 @@ impl FilterState {
                     .any(|m| m.eq_ignore_ascii_case(&e.method)))
             && (self.status_classes.is_empty()
                 || self.status_classes.contains(&(e.status_code / 100)))
-            && (self.search_query.is_empty()
-                || [&e.url, &e.method, &e.request_headers, &e.response_headers]
-                    .into_iter()
-                    .any(|text| contains(text, &self.search_query))
-                || [&e.request_body, &e.response_body]
-                    .into_iter()
-                    .any(|body| contains(&String::from_utf8_lossy(body), &self.search_query)))
+            && [
+                e.url.as_bytes(),
+                e.method.as_bytes(),
+                e.request_headers.as_bytes(),
+            ]
+            .into_iter()
+            .chain([
+                e.response_headers.as_bytes(),
+                &e.request_body,
+                &e.response_body,
+            ])
+            .any(|part| contains(part, &self.search_query))
+    }
+}
+
+impl FilterState {
+    fn active_count(&self) -> usize {
+        self.method_filters.len()
+            + self.status_classes.len()
+            + self.host_filters.len()
+            + self.path_filters.len()
+    }
+
+    fn criteria(&self) -> FilterCriteria {
+        FilterCriteria {
+            search_query: self.search_query.clone(),
+            status_classes: self.status_classes.clone(),
+            hide_zero_size: self.hide_zero_size,
+            host_filters: self.host_filters.clone(),
+            method_filters: self.method_filters.clone(),
+            path_filters: self.path_filters.clone(),
+        }
+    }
+
+    fn update_shown(
+        &mut self,
+        entries: &[Arc<HttpEntry>],
+        version: u64,
+    ) -> Arc<Vec<Arc<HttpEntry>>> {
+        let criteria = self.criteria();
+        let mut cache = std::mem::take(&mut self.shown);
+        let shown = cache.get(
+            entries,
+            version,
+            criteria.clone(),
+            (self.sort, self.sort_ascending),
+            |entry| entry.id.into(),
+            |entry| criteria.matches(entry),
+            |shown| self.sort_entries(shown),
+        );
+        self.shown = cache;
+        shown
     }
 
     /// Newest first unless a column header was clicked.
-    pub fn sort_entries(&self, entries: &mut [&HttpEntry]) {
+    pub fn sort_entries(&self, entries: &mut [Arc<HttpEntry>]) {
         entries.sort_by(|a, b| {
             let order = match self.sort {
                 SortColumn::Id => a.id.cmp(&b.id),
@@ -450,17 +494,17 @@ mod tests {
     fn filters_combine() {
         let e = entry(1, "POST", "api.example.com", "/login", 401, 0);
         let mut f = FilterState::default();
-        assert!(f.matches(&e));
+        assert!(f.criteria().matches(&e));
         f.host_filters = vec!["EXAMPLE".into()];
         f.status_classes = vec![4];
         f.method_filters = vec!["post".into()];
         f.search_query = "token=abc".into();
-        assert!(f.matches(&e));
+        assert!(f.criteria().matches(&e));
         f.path_filters = vec!["/admin".into()];
-        assert!(!f.matches(&e));
+        assert!(!f.criteria().matches(&e));
         f.path_filters.clear();
         f.hide_zero_size = true;
-        assert!(!f.matches(&e));
+        assert!(!f.criteria().matches(&e));
     }
 
     #[test]
@@ -471,7 +515,7 @@ mod tests {
             entry(3, "GET", "a", "/", 200, 1),
         );
         let ids = |f: &FilterState| {
-            let mut list = vec![&a, &b, &c];
+            let mut list = [&a, &b, &c].map(|e| Arc::new(e.clone()));
             f.sort_entries(&mut list);
             list.iter().map(|e| e.id).collect::<Vec<_>>()
         };
