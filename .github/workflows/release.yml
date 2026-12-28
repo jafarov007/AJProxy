@@ -26,12 +26,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev squashfs-tools
+
+      # The older the system, the more others the packages run on.
+      - name: Packages for Linux
+        if: runner.os == 'Linux'
+        run: |
+          tools/package/linux.py
+          mv target/packages/*.AppImage target/packages/*.deb .
 
       - name: Build
+        if: runner.os != 'Linux'
         run: cargo build --release --locked
 
       - name: Package
+        if: runner.os != 'Linux'
         shell: bash
         run: |
           dir="ajproxy-${{ matrix.name }}"
@@ -49,6 +58,8 @@ jobs:
         with:
           name: ajproxy-${{ matrix.name }}
           path: |
+            *.AppImage
+            *.deb
             ajproxy-*.tar.gz
             ajproxy-*.zip
           if-no-files-found: error
@@ -60,6 +71,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -69,6 +82,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # What the changelog says about this version.
+          awk -v version="## ${GITHUB_REF_NAME#v}" '$0 == version {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md
           cd dist
-          sha256sum ajproxy-* > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "AJProxy $GITHUB_REF_NAME" --notes "" ajproxy-* SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --title "AJProxy $GITHUB_REF_NAME" --notes-file ../notes.md *

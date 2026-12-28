@@ -33,6 +33,9 @@ def linter():
         if not ok:
             return False, f"run: cargo fmt --manifest-path {package}\n" + text[:1500]
     ok, text = run("cargo", "clippy", "--all-targets", "--", "-D", "warnings")
+    if ok:
+        # As in the AppImage.
+        ok, text = run("cargo", "clippy", "--no-default-features", "--", "-D", "warnings")
     return ok, "no warnings" if ok else text[-3000:]
 
 

@@ -47,9 +47,10 @@ fn looks_like_linux() -> bool {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(feature = "built-in-browser")]
     let args: Vec<String> = std::env::args().collect();
-
     // The built-in browser is this program, started again.
+    #[cfg(feature = "built-in-browser")]
     if let [_, mode, host, port, url] = args.as_slice() {
         if mode == "--internal-browser" {
             let proxy = browser::Proxy::new(host, port.parse().unwrap_or(8080));

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AJProxy
+GenericName=Intercepting proxy
+Comment=Capture, change and repeat the traffic of browsers and apps
+Exec=ajproxy
+Icon=ajproxy
+Terminal=false
+Categories=Development;Security;Network;
+Keywords=proxy;http;https;security;pentest;intercept;
+StartupWMClass=AJProxy
