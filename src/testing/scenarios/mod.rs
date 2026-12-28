@@ -20,6 +20,7 @@ mod intercept;
 mod intruder;
 mod load;
 mod looks;
+mod probe;
 mod problems;
 mod programs;
 mod projects;

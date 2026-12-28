@@ -269,4 +269,6 @@ pub struct Workspace {
     pub access: super::AccessState,
     /// Findings of the scanner that are no problem here.
     pub hidden_findings: std::collections::BTreeSet<String>,
+    /// What the scans of single requests have found.
+    pub scan_findings: Vec<crate::probe::Finding>,
 }

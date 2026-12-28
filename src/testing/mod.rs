@@ -7,6 +7,7 @@
 mod client;
 #[cfg(target_os = "linux")]
 mod desktop_bus;
+pub mod holes;
 mod maze;
 pub mod members;
 mod orders_graphql;

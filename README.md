@@ -167,6 +167,23 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Findings are hints. Check each one yourself before you report it
 - Findings of [extensions](#extensions) are in the same list
 
+### Active scan
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/scan-dark.png">
+    <img src="docs/scan-light.png" alt="Findings of a scan, the changed request next to the line of the answer that shows the problem, and the plan of the scan" width="100%">
+  </picture>
+</p>
+
+- Tests **one request that you choose**, from History or Repeater, on the **Active scan** page of the Scanner
+- Looks for three problems: input that becomes part of the page (XSS), redirects to any other site, and input that reaches the database query (SQL injection)
+- Shows the plan before anything is sent: which values are changed, what is looked for, how fast, and how many requests that takes at most
+- Only goes to hosts that you have allowed by name, waits longer if the server asks for it, and stops at once
+- Requests that may change something, such as POST or a GraphQL mutation, wait until you agree
+- Sends only harmless signs. It reads no data out of the database, writes no files, and does not try to slow the server down
+- Asks a second time before it lists a finding, and shows the request, the line of the answer and how sure it is. Still, check each one yourself
+
 ### WebSocket
 
 <p align="center">

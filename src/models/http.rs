@@ -202,6 +202,8 @@ pub enum Tool {
     Session,
     /// Is sent as different users.
     Access,
+    /// Is sent with other values, to find problems.
+    Scanner,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

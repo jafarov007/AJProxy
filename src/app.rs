@@ -18,7 +18,7 @@ use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
     access, apis, comparer, crawl, dashboard, decoder, extensions, grpc, intercept, intruder, kit,
-    repeater, scanner, sessions, settings, shell, target_map, traffic, websocket,
+    probe, repeater, scanner, sessions, settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -157,7 +157,7 @@ impl AJProxyApp {
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
             crawl: Default::default(),
-            scanner: scanner::ScannerState::new(workspace.hidden_findings),
+            scanner: scanner::ScannerState::new(workspace.hidden_findings, workspace.scan_findings),
             apis: apis::ApisState::new(vec![]),
             apis_file: JsonFile::new(storage::project_dir(&settings.project).join("apis.json")),
             extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
@@ -278,6 +278,7 @@ impl AJProxyApp {
                 "sessions": self.sessions.list,
                 "access": self.access,
                 "hidden_findings": self.scanner.hidden,
+                "scan_findings": self.scanner.probe.findings,
             }))?;
             // These can be long and rarely change.
             if self.apis.has_changed {
@@ -380,6 +381,11 @@ impl AJProxyApp {
                 self.sessions.part = SessionsPart::Access;
                 self.active_tab = Tab::Sessions;
             }
+            Tool::Scanner => {
+                self.scanner.probe.choose(request);
+                self.scanner.part = scanner::Part::Request;
+                self.active_tab = Tab::Scanner;
+            }
         }
     }
 
@@ -481,6 +487,7 @@ impl AJProxyApp {
         self.sync_live_traffic();
         apis::receive(ctx, &mut self.apis);
         crawl::follow(ctx, &mut self.crawl, &self.settings.scope);
+        probe::follow(ctx, &mut self.scanner.probe, &self.settings.scope);
         self.handle_shortcuts(ctx);
         CentralPanel::default()
             .frame(Frame::none().fill(pal().bg))
@@ -542,6 +549,7 @@ impl AJProxyApp {
                 match scanner::render(ui, rect, &mut self.scanner, settings, entries) {
                     Some(scanner::Action::Show(id)) => self.show_entry(id),
                     Some(scanner::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+                    Some(scanner::Action::Open(tool, request)) => self.open_in(tool, request),
                     None => {}
                 }
             }

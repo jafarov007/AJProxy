@@ -13,6 +13,7 @@ mod icons;
 pub mod intercept;
 pub mod intruder;
 pub mod kit;
+pub mod probe;
 pub mod problems;
 pub mod projects;
 pub mod repeater;

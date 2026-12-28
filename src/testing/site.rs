@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use openssl::nid::Nid;
 use openssl::ssl::{Ssl, SslVerifyMode};
 
-use super::maze;
 use super::members::Members;
+use super::{holes, maze};
 use crate::net::body::BodyState;
 use crate::net::body::Framing;
 use crate::net::connection::{Stream, Wire};
@@ -223,13 +223,13 @@ impl Site {
     }
 }
 
-struct Answer {
+pub struct Answer {
     status: &'static str,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
 }
 
-fn answer(kind: &str, body: impl Into<Vec<u8>>) -> Answer {
+pub fn answer(kind: &str, body: impl Into<Vec<u8>>) -> Answer {
     Answer {
         status: "200 OK",
         headers: vec![("Content-Type", kind.to_string())],
@@ -238,12 +238,12 @@ fn answer(kind: &str, body: impl Into<Vec<u8>>) -> Answer {
 }
 
 impl Answer {
-    fn status(mut self, status: &'static str) -> Self {
+    pub fn status(mut self, status: &'static str) -> Self {
         self.status = status;
         self
     }
 
-    fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+    pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
         self
     }
@@ -299,6 +299,7 @@ fn respond(shared: &Shared, request: &Request) -> Answer {
                 .header("Server", "nginx/1.18.0")
                 .header("Set-Cookie", "sid=4f1c; Path=/")
         }
+        ["holes", ref parts @ ..] => holes::respond(request, parts),
         ["status", "404"] => answer("text/plain", "not here").status("404 Not Found"),
         ["status", "403"] => json(r#"{"error":"forbidden"}"#).status("403 Forbidden"),
         ["status", "500"] => answer("text/plain", "it broke").status("500 Internal Server Error"),

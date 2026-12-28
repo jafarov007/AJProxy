@@ -12,8 +12,25 @@ use crate::scanner::{excerpt, report, Issue, Issues, Wanted, SEVERITIES};
 
 const ROW: f32 = 57.0;
 
+/// Which page is shown.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Part {
+    /// What the captured traffic shows, without sending anything.
+    #[default]
+    Traffic,
+    /// The scan of a single request.
+    Request,
+}
+
+pub fn page_switch(ui: &mut Ui, part: &mut Part) {
+    let parts = [(Part::Traffic, "Traffic"), (Part::Request, "Active scan")];
+    seg(ui, part, &parts, false);
+}
+
 #[derive(Default)]
 pub struct ScannerState {
+    pub part: Part,
+    pub probe: super::probe::ProbeState,
     pub issues: Issues,
     /// Keys of issues that somebody has hidden in this project.
     pub hidden: BTreeSet<String>,
@@ -26,12 +43,14 @@ pub struct ScannerState {
 pub enum Action {
     Show(u32),
     SendTo(u32, Tool),
+    Open(Tool, OutgoingRequest),
 }
 
 impl ScannerState {
-    pub fn new(hidden: BTreeSet<String>) -> Self {
+    pub fn new(hidden: BTreeSet<String>, findings: Vec<crate::probe::Finding>) -> Self {
         Self {
             hidden,
+            probe: super::probe::ProbeState::new(findings),
             ..Default::default()
         }
     }
@@ -135,6 +154,10 @@ pub fn render(
     settings: &mut AppSettings,
     entries: &[Arc<HttpEntry>],
 ) -> Option<Action> {
+    if state.part == Part::Request {
+        let part = &mut state.part;
+        return super::probe::render(ui, rect, part, &mut state.probe, &mut settings.scope);
+    }
     let all = state.issues.list.clone();
     let needle = state.query.trim().to_lowercase();
     let matching: Vec<&Issue> = all
@@ -197,9 +220,10 @@ fn toolbar(
         checks_menu(ui, settings);
         end = ui.min_rect().left();
     });
-    let left = Rect::from_min_max(rect.min + vec2(18.0, 0.0), pos2(end - 10.0, rect.bottom()));
+    let left = Rect::from_min_max(rect.min + vec2(10.0, 0.0), pos2(end - 10.0, rect.bottom()));
     flow(ui, left, 7.0, |ui| {
-        let width = (left.width() - 240.0).clamp(110.0, 260.0);
+        page_switch(ui, &mut state.part);
+        let width = (left.width() - 420.0).clamp(90.0, 260.0);
         let hint = match width {
             170.0.. => "Search findings",
             _ => "Search",
