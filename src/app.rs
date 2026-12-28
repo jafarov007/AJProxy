@@ -179,7 +179,7 @@ impl AJProxyApp {
             }
             Tool::Intruder => {
                 self.bruteforce_state.target_url = request.target.url();
-                self.bruteforce_state.body_template = request.draft.text;
+                self.bruteforce_state.template = request.draft;
                 self.active_tab = Tab::BruteForce;
             }
         }

@@ -152,6 +152,19 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Clickable column title. `direction` is set for the sorted column, true
+/// when ascending. Returns true when it is clicked.
+pub fn sort_header(ui: &mut Ui, label: &str, direction: Option<bool>) -> bool {
+    let (text, color) = match direction {
+        Some(true) => (format!("{label} {}", icon::CARET_UP), TEXT_0),
+        Some(false) => (format!("{label} {}", icon::CARET_DOWN), TEXT_0),
+        None => (label.to_string(), TEXT_2),
+    };
+    ui.add(egui::Label::new(muted(text).color(color)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 /// Shared spacing for data tables. Column lines only show while resizing.
 pub fn table_frame(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::none()
