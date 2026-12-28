@@ -116,6 +116,8 @@ fn a_crawl_can_be_stopped_at_once() {
     let count = site.received().len();
     std::thread::sleep(std::time::Duration::from_millis(600));
     assert!(site.received().len() <= count);
+    // Nor does the answer that was still on its way.
+    window.settle();
     assert!(window.app.history.entries.is_empty());
     assert!(window.app.crawl.crawl.is_none());
 }

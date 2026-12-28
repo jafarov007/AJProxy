@@ -119,8 +119,9 @@ struct Shared {
     state: Mutex<State>,
     scope: Mutex<Scope>,
     stop: AtomicBool,
-    /// Nobody wants the last answer, as there is another project now.
-    is_gone: AtomicBool,
+    /// Nobody wants the last answer, as there is another project now. Locked
+    /// while one is written down.
+    is_gone: Mutex<bool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -173,7 +174,7 @@ impl Crawl {
             state: Mutex::new(state),
             scope: Mutex::new(scope.clone()),
             stop: AtomicBool::new(false),
-            is_gone: AtomicBool::new(false),
+            is_gone: Mutex::new(false),
         });
         Self { plan, shared }
     }
@@ -191,6 +192,13 @@ impl Crawl {
         self.shared.end(End::Stopped);
     }
 
+    /// Stops, and writes down nothing after this returns. The answer that is
+    /// on its way must not end up in the traffic of another project.
+    pub fn leave(&self) {
+        *lock(&self.shared.is_gone) = true;
+        self.stop();
+    }
+
     /// Takes over a change of what may be visited.
     pub fn follow(&self, scope: &Scope) {
         let mut own = lock(&self.shared.scope);
@@ -202,8 +210,7 @@ impl Crawl {
 
 impl Drop for Crawl {
     fn drop(&mut self) {
-        self.shared.is_gone.store(true, Ordering::SeqCst);
-        self.shared.stop.store(true, Ordering::SeqCst);
+        self.leave();
     }
 }
 
@@ -361,7 +368,7 @@ impl<'a> Worker<'a> {
         let mut entry = handler::new_entry(history::next_entry_id(), &target, &request);
         let started = Instant::now();
         let fetched = self.fetch(&target, request);
-        if self.shared.is_gone.load(Ordering::SeqCst) {
+        if *lock(&self.shared.is_gone) {
             return Err(End::Stopped);
         }
         entry.duration_ms = started.elapsed().as_millis() as u64;
@@ -452,7 +459,10 @@ impl<'a> Worker<'a> {
             error: entry.error.clone(),
         };
         lock(&self.shared.state).visited.push(visited);
-        history::push_captured_entry(entry.clone());
+        let is_gone = lock(&self.shared.is_gone);
+        if !*is_gone {
+            history::push_captured_entry(entry.clone());
+        }
     }
 
     fn failed(
