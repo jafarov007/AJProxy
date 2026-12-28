@@ -4,6 +4,7 @@
 //! its certificate. The user's profiles and trust stores stay unchanged.
 
 mod firefox;
+#[cfg(feature = "built-in-browser")]
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -115,8 +116,8 @@ pub fn open(proxy: &Proxy, url: &str) -> Result<String, String> {
         }
     }
 
-    if cfg!(target_os = "macos") {
-        // The web view of macOS ignores the proxy, so it would show nothing.
+    // The web view of macOS ignores the proxy, so it would show nothing.
+    if cfg!(target_os = "macos") || cfg!(not(feature = "built-in-browser")) {
         problems.push("install Chrome or Firefox".into());
         return Err(problems.join("; "));
     }

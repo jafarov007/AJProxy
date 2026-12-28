@@ -11,6 +11,19 @@ AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, writte
   <img src="docs/history-both.png" alt="HTTP history with a request, its response and the time each request took, half in the light and half in the dark look" width="100%">
 </p>
 
+## Download
+
+Ready to use, nothing to build:
+
+| System | File | How to start it |
+| --- | --- | --- |
+| **Any Linux** (64-bit) | [**AJProxy-x86_64.AppImage**](https://github.com/jafarov007/AJProxy/releases/latest/download/AJProxy-x86_64.AppImage) | `chmod +x AJProxy-x86_64.AppImage`, then double-click it |
+| **Kali, Debian, Ubuntu** | [**ajproxy_amd64.deb**](https://github.com/jafarov007/AJProxy/releases/latest/download/ajproxy_amd64.deb) | `sudo apt install ./ajproxy_amd64.deb`, then open AJProxy from the menu |
+| Windows, experimental | [ajproxy-windows-x86_64.zip](https://github.com/jafarov007/AJProxy/releases/latest/download/ajproxy-windows-x86_64.zip) | Unpack it and open `ajproxy.exe` |
+| macOS (Apple silicon), experimental | [ajproxy-macos-arm64.tar.gz](https://github.com/jafarov007/AJProxy/releases/latest/download/ajproxy-macos-arm64.tar.gz) | Unpack it and run `./ajproxy` in a terminal |
+
+Linux needs to be from 2022 or later, such as Ubuntu 22.04 or Debian 12. [All versions, notes and checksums](https://github.com/jafarov007/AJProxy/releases) · [Problems with starting it](#problems-with-starting-it) · [Build it yourself](#build-it-yourself)
+
 ## Contents
 
 - [Quick start](#quick-start)
@@ -21,26 +34,13 @@ AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, writte
 - [Your data](#your-data)
 - [Limits](#limits)
 - [Platforms](#platforms)
+- [Build it yourself](#build-it-yourself)
 - [Legal](#legal)
 - [License](#license)
 
 ## Quick start
 
-You need [Rust](https://rustup.rs). On Debian, Ubuntu and Kali Linux, also install:
-
-```bash
-sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
-```
-
-Then build and start AJProxy:
-
-```bash
-git clone https://github.com/jafarov007/AJProxy.git
-cd AJProxy
-cargo run --release
-```
-
-Press **Open browser**. The browser gets its own profile that uses the proxy and trusts its certificate, so HTTPS works at once and your normal profile stays unchanged.
+[Download](#download) AJProxy, start it, and press **Open browser**. The browser gets its own profile that uses the proxy and trusts its certificate, so HTTPS works at once and your normal profile stays unchanged.
 
 To use another program, set its proxy to `127.0.0.1:8080` and trust the certificate under **Settings**.
 
@@ -419,6 +419,31 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 | Linux | Developed and tested here, mainly on Debian, Ubuntu and Kali |
 | Windows | Experimental. Trusting the certificate is automated, but little tested |
 | macOS | Experimental. Trusting the certificate is automated, but little tested. Needs Chrome or Firefox for "Open browser" |
+
+### Problems with starting it
+
+- **The AppImage does not open.** Some systems lack FUSE. Start it with `./AJProxy-x86_64.AppImage --appimage-extract-and-run`, or install `fuse3`.
+- **"Open browser" finds no browser.** The AppImage needs Chrome, Chromium, Brave, Edge or Firefox. The `.deb` has a simple browser of its own as well.
+- **Trusting the certificate fails for Chrome or Firefox.** Install `certutil`, which is in the package `libnss3-tools` on Debian, Ubuntu and Kali, and in `nss-tools` on Fedora. The `.deb` brings it along.
+- **Windows and macOS warn about an unknown developer.** The files are not signed. On Windows, choose *More info* and *Run anyway*. On macOS, run `xattr -d com.apple.quarantine ajproxy` once.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs). On Debian, Ubuntu and Kali Linux, also install:
+
+```bash
+sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+```
+
+Then build and start AJProxy:
+
+```bash
+git clone https://github.com/jafarov007/AJProxy.git
+cd AJProxy
+cargo run --release
+```
+
+Without the built-in browser, GTK and WebKitGTK are not needed: `cargo run --release --no-default-features`. The packages for Linux are made with `tools/package/linux.py`.
 
 ## Legal
 

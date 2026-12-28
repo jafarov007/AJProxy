@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "AJProxy — Professional HTTP Intercepting Proxy"
 
+[features]
+default = ["built-in-browser"]
+# A simple browser for computers without Chrome and Firefox. On Linux it needs
+# WebKitGTK, without which the program would not even start.
+built-in-browser = ["dep:wry", "dep:tao", "dep:gtk", "dep:webkit2gtk"]
+
 [dependencies]
 eframe = { version = "0.27", default-features = true }
 egui = "0.27"
@@ -13,8 +19,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 home = "0.5"
 rfd = "0.18"
-wry = "0.58"
-tao = "0.38"
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
 h2 = "0.4"
 http = "1"
@@ -42,8 +48,8 @@ serde-saphyr = { version = "3.2.0", default-features = false, features = ["deser
 html5gum = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.19"
-webkit2gtk = "3"
+gtk = { version = "0.19", optional = true }
+webkit2gtk = { version = "3", optional = true }
 # Tells where a connection wanted to go before a rule of the system sent it here.
 socket2 = { version = "0.6", features = ["all"] }
 

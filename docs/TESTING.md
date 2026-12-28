@@ -42,7 +42,11 @@ The boxes have no network and do not see your files. The internet is
 - **Windows and macOS.** The workflow runs `cargo test` there, but nobody has
   used the finished program: certificate stores, browsers and dialogs of these
   systems are untested.
-- Wayland without X11, screens with other scales in the finished program, and
+- The packages are not part of the script. On 29 December 2026, the AppImage was
+  started by hand in clean systems with Debian 12, Ubuntu 22.04 and 24.04, Kali
+  and Fedora, and the `.deb` in all of them but Fedora. They captured HTTPS.
+- Wayland without X11 (the AppImage was only started there, on 29 December
+  2026), screens with other scales in the finished program, and
   screen readers.
 - HTTP/3 with programs that others wrote is not part of the script. On 28
   December 2026, Chrome 158 and the Python library aioquic 1.10 were tried by
