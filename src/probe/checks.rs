@@ -16,14 +16,18 @@ pub enum Check {
     Redirect,
     Database,
     Condition,
+    File,
+    Template,
 }
 
 impl Check {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Reflection,
         Self::Redirect,
         Self::Database,
         Self::Condition,
+        Self::File,
+        Self::Template,
     ];
 
     pub fn title(self) -> &'static str {
@@ -32,6 +36,8 @@ impl Check {
             Self::Redirect => "Redirect to any other site",
             Self::Database => "Input reaches the database query",
             Self::Condition => "Input is understood as a condition",
+            Self::File => "Input chooses any file",
+            Self::Template => "Input runs as a template",
         }
     }
 
@@ -39,7 +45,7 @@ impl Check {
         match self {
             Self::Reflection => "medium",
             Self::Redirect => "low",
-            Self::Database | Self::Condition => "high",
+            _ => "high",
         }
     }
 
@@ -50,6 +56,8 @@ impl Check {
             Self::Redirect => "An address that cannot exist. AJProxy does not follow it",
             Self::Database => "The value with one quote, and with two. It reads and changes nothing",
             Self::Condition => "The value with a condition that is true, and with one that is false. Finds what shows no error",
+            Self::File => "The way to a file that every system has and that holds no secret: its name and version, or win.ini",
+            Self::Template => "Two random numbers to multiply, as four kinds of templates write it. It runs nothing else",
         }
     }
 
@@ -59,6 +67,8 @@ impl Check {
             Self::Redirect => "A link to this site can lead people to any other one, for example to a copy of the login page.",
             Self::Database => "A single quote leads to an error of the database, so the value is probably put into the query as it is. That is how SQL injection starts.",
             Self::Condition => "The answer depends on whether a condition is true that was written behind the value, so the server probably runs it as a part of its query (SQL injection). No error is shown, but the difference is enough to ask for anything.",
+            Self::File => "The answer has a file in it that lies outside of the folder of the site. In the same way, somebody could read passwords and keys of the server.",
+            Self::Template => "The server has calculated what was sent, so the value is a part of the template and not only shown in it. With many templates that leads to running any program on the server.",
         }
     }
 
@@ -68,6 +78,8 @@ impl Check {
             Self::Redirect => "Redirect only to own pages, or to addresses from a fixed list.",
             Self::Database => "Pass values to the database as parameters, and answer errors with a general text.",
             Self::Condition => "Pass values to the database as parameters, and accept only what is a number where one is expected.",
+            Self::File => "Choose files from a fixed list, or refuse every way that leads out of the folder after it was resolved.",
+            Self::Template => "Give values to the template as variables, and never build the template itself out of them.",
         }
     }
 
@@ -78,6 +90,9 @@ impl Check {
             Self::Redirect | Self::Database => 3,
             // Two for the way of a number, and six for the one of a text.
             Self::Condition => 8,
+            // Three ways, once more, and one to a file that does not exist.
+            Self::File => 5,
+            Self::Template => 2,
         }
     }
 }
@@ -442,6 +457,44 @@ pub fn pieces(answer: &Response, sent: &str, value: &str) -> BTreeSet<String> {
     pieces
 }
 
+// ── File ──────────────────────────────────────────────────────────
+
+/// Ways to files that every system has, and that hold no secret.
+pub const FILES: [&str; 3] = [
+    "../../../../../../../../etc/os-release",
+    "/etc/os-release",
+    "../../../../../../../../windows/win.ini",
+];
+
+/// Whether an answer has one of these files in it.
+pub fn file(answer: &Response) -> Option<Hit> {
+    let text = text_of(answer);
+    let has = |all: [&'static str; 2]| all.iter().all(|own| text.contains(own)).then_some(all[0]);
+    let start = has(["PRETTY_NAME=", "ID="]).or_else(|| has(["[fonts]", "[extensions]"]))?;
+    Some(Hit {
+        evidence: start.into(),
+        note: "The file is in the answer, and it is not there if its name is another one.".into(),
+        is_sure: true,
+    })
+}
+
+// ── Template ──────────────────────────────────────────────────────
+
+/// A sum for the usual kinds of templates. The word before it shows that the
+/// result is the one of this sum.
+pub fn sum(word: &str, a: u32, b: u32) -> String {
+    format!("{word}{{{{{a}*{b}}}}}{word}${{{a}*{b}}}{word}<%= {a}*{b} %>{word}#{{{a}*{b}}}")
+}
+
+pub fn template(answer: &Response, word: &str, a: u32, b: u32) -> Option<Hit> {
+    let evidence = format!("{word}{}", a * b);
+    text_of(answer).contains(&evidence).then(|| Hit {
+        evidence,
+        note: format!("{a} times {b} was sent, and {} came back.", a * b),
+        is_sure: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +634,25 @@ mod tests {
             "<!-- <meta http-equiv=\"refresh\" content=\"0; URL=https://{}/\"> -->"
         ));
         assert!(!page("<a href=\"https://{}/\">Go on</a>"));
+    }
+
+    #[test]
+    fn a_sum_is_written_as_templates_do() {
+        let sent = sum(WORD, 1200, 3400);
+        for way in [
+            "{{1200*3400}}",
+            "${1200*3400}",
+            "<%= 1200*3400 %>",
+            "#{1200*3400}",
+        ] {
+            assert!(sent.contains(&format!("{WORD}{way}")), "{sent}");
+            let page = answer("200 OK", &sent.replace(way, "4080000"));
+            assert!(template(&page, WORD, 1200, 3400).is_some(), "{way}");
+        }
+        for same in [sent.as_str(), "4080000", "1200*3400"] {
+            let page = answer("200 OK", same);
+            assert_eq!(template(&page, WORD, 1200, 3400), None, "{same}");
+        }
     }
 
     #[test]

@@ -301,7 +301,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &mut ProbeState, i: usize) -> Option<
     let width = rest.width() - 36.0;
     let sure = match own.check {
         _ if !own.is_sure => "Check this by hand.",
-        Check::Database => "Seen twice.",
+        Check::Database | Check::File => "Seen twice.",
         Check::Condition => "Seen three times with different numbers.",
         _ => "Seen twice with different values.",
     };

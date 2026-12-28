@@ -192,9 +192,9 @@ fn a_request_of_the_history_is_scanned() {
     window.go("History");
     window.right_click("/holes/search?q=shoes&page=2");
     window.click("Scan this request");
-    // Two values with sixteen requests each, and the one without a change twice.
+    // Two values with 23 requests each, and the one without a change twice.
     window.must_see(&[
-        "At most 34 requests, in about 17 seconds",
+        "At most 48 requests, in about 24 seconds",
         "Values to change, 2 of 5",
     ]);
     window.click("Start");
@@ -202,13 +202,13 @@ fn a_request_of_the_history_is_scanned() {
     window.click(&format!("Allow {}", site.host()));
     assert!(window.app.settings.scope.only_allowed);
     window.click("page");
-    window.must_see(&["At most 18 requests, in about 9 seconds"]);
+    window.must_see(&["At most 25 requests, in about 12 seconds"]);
     window.app.scanner.probe.plan.as_mut().unwrap().per_second = 50.0;
     assert_eq!(site.received().len(), 1);
     window.click("Start");
     window.wait_for("The scan found 1 problem");
     let sent = site.received().len() - 1;
-    assert!(sent <= 18, "{sent}");
+    assert!(sent <= 25, "{sent}");
     window.must_see(&[
         "Input becomes part of the page: q",
         "q was changed",
@@ -275,7 +275,7 @@ fn changes_need_somebody_to_agree() {
         w.app.scanner.probe.scan.as_ref().unwrap().state().sent > 0
     });
     window.settle();
-    window.must_see(&["of at most 34."]);
+    window.must_see(&["of at most 48."]);
     window.click("Stop");
     window.must_see(&["Stopped after"]);
     std::thread::sleep(Duration::from_millis(100));
