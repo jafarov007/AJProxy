@@ -11,7 +11,7 @@ use std::thread;
 use self::protocol::{parse_close_code, read_ws_frame, WsRawFrame};
 use super::history::*;
 use super::holding::{self, FrameDecision, HeldFrame};
-use crate::models::{WsConnection, WsDirection, WsFrameEntry, WsOpcode};
+use crate::models::{HttpEntry, WsConnection, WsDirection, WsFrameEntry, WsOpcode};
 use crate::net::connection::Stream;
 use crate::net::duplex::{split, Reader, Writer};
 use crate::net::message::{header, header_has_token};
@@ -40,9 +40,7 @@ pub fn is_websocket_upgrade(head: &str) -> bool {
 pub fn relay(
     client: BufReader<Stream>,
     server: BufReader<Stream>,
-    url: &str,
-    host: &str,
-    path: &str,
+    request: &HttpEntry,
 ) -> io::Result<()> {
     let peer = client.get_ref().tcp().peer_addr();
     let (client_reader, client_writer) = split(client)?;
@@ -59,13 +57,14 @@ pub fn relay(
     }
     push_ws_connection(WsConnection {
         id,
-        url: url.to_string(),
-        host: host.to_string(),
-        path: path.to_string(),
+        url: request.url.clone(),
+        host: request.host.clone(),
+        path: request.path.clone(),
         client_addr: peer.map(|a| a.to_string()).unwrap_or_default(),
         connected_at: crate::models::now(),
         status: "Active".to_string(),
         message_count: 0,
+        request: request.request_headers.as_str().into(),
     });
 
     let upload = {
@@ -289,6 +288,15 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
 
+    fn request(path: &str) -> HttpEntry {
+        HttpEntry {
+            url: format!("ws://t{path}"),
+            host: "t".into(),
+            path: path.into(),
+            ..Default::default()
+        }
+    }
+
     fn pair() -> (TcpStream, BufReader<Stream>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -327,8 +335,7 @@ mod tests {
     fn frames_pass_unchanged_and_messages_are_joined() {
         let (mut client, near_client) = pair();
         let (mut server, near_server) = pair();
-        let relay =
-            thread::spawn(move || relay(near_client, near_server, "ws://t/one", "t", "/one"));
+        let relay = thread::spawn(move || relay(near_client, near_server, &request("/one")));
 
         let key = Some([1, 2, 3, 4]);
         let sent = [
@@ -375,7 +382,7 @@ mod tests {
     fn messages_are_in_the_history_before_they_arrive() {
         let (mut client, near_client) = pair();
         let (mut server, near_server) = pair();
-        thread::spawn(move || relay(near_client, near_server, "ws://t/four", "t", "/four"));
+        thread::spawn(move || relay(near_client, near_server, &request("/four")));
         let mut history = Default::default();
         for number in 0..300 {
             let text = format!("four {number}");
@@ -391,7 +398,7 @@ mod tests {
     fn a_message_can_be_sent_for_the_client() {
         let (mut client, near_client) = pair();
         let (mut server, near_server) = pair();
-        thread::spawn(move || relay(near_client, near_server, "ws://t/three", "t", "/three"));
+        thread::spawn(move || relay(near_client, near_server, &request("/three")));
         let key = Some([1, 2, 3, 4]);
         let parts = [frame(false, 1, key, b"he"), frame(true, 0, key, b"llo")];
         client.write_all(&parts[0].to_bytes()).unwrap();
@@ -419,8 +426,7 @@ mod tests {
     fn a_lost_connection_ends_both_sides() {
         let (client, near_client) = pair();
         let (mut server, near_server) = pair();
-        let relay =
-            thread::spawn(move || relay(near_client, near_server, "ws://t/two", "t", "/two"));
+        let relay = thread::spawn(move || relay(near_client, near_server, &request("/two")));
         drop(client);
         assert_eq!(server.read(&mut [0; 8]).unwrap(), 0);
         relay.join().unwrap().unwrap();

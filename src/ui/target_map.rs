@@ -41,11 +41,23 @@ pub struct TargetMap {
     pub selected: Option<(String, String)>,
 }
 
+/// Everything that the targets are made from.
+pub struct Traffic<'a> {
+    pub entries: &'a [Arc<HttpEntry>],
+    pub connections: &'a [WsConnection],
+    pub frames: &'a [Arc<WsFrameEntry>],
+    /// Another number after each change.
+    pub version: u64,
+}
+
 pub enum Action {
     Requests(String, Arc<HashSet<u32>>),
     SendTo(u32, Tool),
     /// The same request with another method.
     Try(u32, String),
+    /// Messages that asked for something over a WebSocket, by the newest one.
+    ShowMessage(u64),
+    OpenMessage(u64),
     /// Requests that nobody has sent yet.
     Open(Tool, Vec<OutgoingRequest>),
 }
@@ -54,18 +66,21 @@ pub fn render(
     ui: &mut Ui,
     rect: Rect,
     map: &mut TargetMap,
-    entries: &[Arc<HttpEntry>],
-    version: u64,
+    traffic: &Traffic,
     scope: &mut Scope,
     apis: &mut ApisState,
 ) -> Option<Action> {
     // Bodies are read for this, so not after every single request.
     let is_old = map.made_from.is_none_or(|(made_from, at)| {
-        made_from != version && at.elapsed() > Duration::from_secs(1)
+        made_from != traffic.version && at.elapsed() > Duration::from_secs(1)
     });
     if is_old {
-        map.targets = Arc::new(Targets::new(entries));
-        map.made_from = Some((version, Instant::now()));
+        map.targets = Arc::new(Targets::with_sockets(
+            traffic.entries,
+            traffic.connections,
+            traffic.frames,
+        ));
+        map.made_from = Some((traffic.version, Instant::now()));
     }
     let targets = map.targets.clone();
     if map.part == Part::Apis {
@@ -429,7 +444,16 @@ fn endpoint_row(
         )
     };
     right(ui, 1, &thousands(endpoint.requests), 13.0, text);
-    for (i, method) in METHODS.iter().enumerate() {
+    // Nothing was sent that has a method.
+    let is_socket = endpoint.entries.is_empty();
+    if is_socket {
+        let start = table.cell(rect, 2);
+        let place = start.with_max_x(table.cell(rect, 6).right());
+        let answers = plural(endpoint.message_answers, "answer");
+        let text = format!("WebSocket, {answers}");
+        cell(ui, place, Align::Min, &text, font(W::Regular, 12.5), p.t2);
+    }
+    for (i, method) in METHODS.iter().enumerate().filter(|_| !is_socket) {
         let space = table.cell(rect, i + 2).expand2(vec2(5.0, 0.0));
         action = method_cell(ui, space, host, endpoint, method).or(action.take());
     }
@@ -555,7 +579,11 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
             format!("{}{path}", host.name)
         }
     };
-    let text = format!("{place}, median {}", short_duration(endpoint.median_ms));
+    let is_socket = endpoint.entries.is_empty();
+    let text = match is_socket {
+        true => place,
+        false => format!("{place}, median {}", short_duration(endpoint.median_ms)),
+    };
     cell(
         ui,
         line(rect.top() + 34.0, 16.0),
@@ -566,21 +594,35 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
     );
     let gap = if rect.width() < 315.0 { 5.0 } else { 9.0 };
     flow(ui, line(rect.top() + 62.0, 25.0), gap, |ui| {
-        let text = plural(endpoint.requests, "request");
         let is_narrow = rect.width() < 315.0;
-        let show = if is_narrow {
-            btn(text)
-        } else {
-            btn(text).icon(icon::LIST_BULLETS)
+        let show = |text: String| match is_narrow {
+            true => btn(text).small(),
+            false => btn(text).icon(icon::LIST_BULLETS).small(),
         };
-        if ui.add(show.small()).clicked() {
-            let name = format!("{}{}", host.name, endpoint.path);
-            action = Some(Action::Requests(name, endpoint.entries.clone()));
+        if !is_socket {
+            let text = plural(endpoint.requests - endpoint.messages, "request");
+            if ui.add(show(text)).clicked() {
+                let name = format!("{}{}", host.name, endpoint.path);
+                action = Some(Action::Requests(name, endpoint.entries.clone()));
+            }
+        }
+        if let Some(newest) = endpoint.newest_message {
+            let button = ui.add(show(plural(endpoint.messages, "message")));
+            if button.on_hover_text("Shows the last one of them").clicked() {
+                action = Some(Action::ShowMessage(newest));
+            }
+            let button = btn("Repeater").icon(icon::REPEAT).small();
+            if is_socket && ui.add(button).clicked() {
+                action = Some(Action::OpenMessage(newest));
+            }
         }
         for (text, glyph_name, tool) in [
             ("Repeater", icon::REPEAT, Tool::Repeater),
             ("Intruder", icon::CROSSHAIR, Tool::Intruder),
         ] {
+            if is_socket {
+                break;
+            }
             let clicked = ui.add(btn(text).icon(glyph_name).small()).clicked();
             if let (true, Some(id)) = (clicked, endpoint.newest()) {
                 action = Some(Action::SendTo(id, tool));
@@ -676,6 +718,14 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
             let bar =
                 Rect::from_min_size(pos2(left + 99.0, line.center().y - 4.0), vec2(width, 8.0));
             block(ui, bar, p.chart[status_class(code)]);
+            y += 29.0;
+        }
+        if endpoint.messages > 0 {
+            let line = Rect::from_min_max(pos2(left, y), pos2(space.right() - 18.0, y + 29.0));
+            let name = "Over a WebSocket";
+            cell(ui, line, Align::Min, name, font(W::Regular, 13.0), p.t1);
+            let count = thousands(endpoint.message_answers);
+            cell(ui, line, Align::Max, &count, font(W::Regular, 13.0), p.t0);
             y += 29.0;
         }
         if endpoint.failed > 0 {

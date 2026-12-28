@@ -1,16 +1,13 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Ui};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::*;
 use crate::proxy::websocket::protocol::WsRawFrame;
-use crate::proxy::websocket::repeater_client::{Event, Socket};
+use crate::proxy::websocket::repeater_client::{Event, Opening, Socket};
 use crate::ui::hex::hex_edit;
 use crate::ui::syntax::Language;
-
-/// What the history shows as the client of these connections.
-pub const CLIENT: &str = "Repeater";
 
 const ROW: f32 = 46.0;
 const LANES: f32 = 170.0;
@@ -82,10 +79,11 @@ fn connected(tab: &mut WsRepeaterTab) {
         url: tab.target_url.clone(),
         host: part(|url| url.host_str().unwrap_or_default().to_string()),
         path: part(|url| url[url::Position::BeforePath..url::Position::AfterQuery].to_string()),
-        client_addr: CLIENT.into(),
+        client_addr: WS_REPEATER.into(),
         connected_at: now(),
         status: "Active".into(),
         message_count: 0,
+        request: format!("GET / HTTP/1.1\n{}", tab.headers).into(),
     });
     for line in &tab.log {
         if let WsLogLine::Message(frame) = line {
@@ -102,7 +100,14 @@ fn connect(tab: &mut WsRepeaterTab) {
     let id = tab.id;
     tab.state = WsState::Connecting;
     tab.connection_id = captured::next_ws_conn_id();
-    let socket = Socket::open(tab.target_url.clone(), move |event| {
+    let greeting = tab.opening.trim();
+    let greeting = json::compact(greeting).unwrap_or_else(|| greeting.to_string());
+    let opening = Opening {
+        url: tab.target_url.clone(),
+        headers: tab.headers.clone(),
+        is_greeted: socket::read(&greeting).is_some_and(|own| own.kind == socket::INIT),
+    };
+    let socket = Socket::open(opening, move |event| {
         if let Ok(mut queue) = EVENTS.lock() {
             queue.push((id, serial, event));
         }
@@ -110,6 +115,9 @@ fn connect(tab: &mut WsRepeaterTab) {
     });
     if let Ok(mut sockets) = SOCKETS.lock() {
         sockets.insert(id, (serial, socket));
+    }
+    if !greeting.is_empty() {
+        transmit(tab, WsOpcode::Text, greeting.into_bytes());
     }
 }
 
@@ -127,6 +135,11 @@ fn send(tab: &mut WsRepeaterTab, opcode: WsOpcode, payload: Vec<u8>) {
     if tab.state == WsState::Closed {
         connect(tab);
     }
+    transmit(tab, opcode, payload);
+}
+
+/// Hands a message to the connection, which sends it as soon as it can.
+fn transmit(tab: &mut WsRepeaterTab, opcode: WsOpcode, payload: Vec<u8>) {
     let frame = WsRawFrame {
         fin: true,
         reserved: 0,
@@ -143,12 +156,26 @@ fn send(tab: &mut WsRepeaterTab, opcode: WsOpcode, payload: Vec<u8>) {
         return close(tab, "The connection is no longer open.");
     }
     let entry = WsFrameEntry::new(tab.connection_id, WsDirection::ClientToServer, &frame);
+    if let Some(asked) = entry.graphql().and_then(|own| own.operation.as_ref()) {
+        if let Some((target, path)) = place_of(&tab.target_url) {
+            let asked = std::slice::from_ref(&**asked);
+            crate::targets::note_test(&target, &path, asked);
+        }
+    }
     if tab.state == WsState::Open {
         captured::push_ws_frame(entry.clone());
     }
     tab.log.push(WsLogLine::Message(entry));
 }
 
+fn place_of(url: &str) -> Option<(Target, String)> {
+    let url = url::Url::parse(url.trim()).ok()?;
+    let target = Target::from_url(url.as_str())?;
+    let path = &url[url::Position::BeforePath..url::Position::AfterPath];
+    Some((target, path.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     ui: &mut Ui,
     rect: Rect,
@@ -156,6 +183,7 @@ pub fn render(
     tabs: &mut Vec<WsRepeaterTab>,
     active: &mut usize,
     connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
     scope: &Scope,
 ) {
     if tabs.is_empty() {
@@ -169,7 +197,7 @@ pub fn render(
         let space = Rect::from_min_max(pos2(end + 2.0, top.top()), top.max - vec2(10.0, 0.0));
         tab_strip(ui, space, tabs, active);
         hline(ui, target.x_range(), target.top());
-        target_bar(ui, target, &mut tabs[*active], connections, scope);
+        target_bar(ui, target, &mut tabs[*active], connections, frames, scope);
     });
     let tab = &mut tabs[*active];
     let [left, right] = draggable(ui, "ws_repeater", parts[1], false, 400.0, 300.0);
@@ -213,6 +241,7 @@ fn target_bar(
     rect: Rect,
     tab: &mut WsRepeaterTab,
     connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
     scope: &Scope,
 ) {
     let p = pal();
@@ -232,25 +261,39 @@ fn target_bar(
             address.on_hover_text("Disconnect to change the address");
         }
         menu(ui, "ws_captured", btn("Captured").caret(), |ui| {
-            let mut urls: Vec<String> = vec![];
+            let mut found: Vec<(String, &WsConnection)> = vec![];
             for connection in connections.iter().rev() {
                 let url = websocket_url(&connection.url);
-                if urls.len() < 20 && !urls.contains(&url) {
-                    urls.push(url);
+                if found.len() < 20 && found.iter().all(|(known, _)| *known != url) {
+                    found.push((url, connection));
                 }
             }
-            if urls.is_empty() {
+            if found.is_empty() {
                 muted(ui, "No connection was captured yet.");
             }
-            for url in urls {
+            for (url, connection) in found {
                 if item(ui, &url, url == tab.target_url) && url != tab.target_url {
                     if tab.state != WsState::Closed {
                         close(tab, "Disconnected.");
                     }
-                    tab.target_url = url;
+                    connect_like(tab, connection, frames);
                 }
             }
         });
+        let title = match tab
+            .headers
+            .lines()
+            .filter(|line| line.contains(':'))
+            .count()
+        {
+            0 => "Handshake".to_string(),
+            count => format!("Handshake, {}", plural(count, "header")),
+        };
+        let hint = "The headers of the connection, and a message that always goes first";
+        menu(ui, "ws_handshake", btn(title).caret(), |ui| {
+            handshake(ui, tab)
+        })
+        .on_hover_text(hint);
     });
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
@@ -289,6 +332,32 @@ fn target_bar(
     });
 }
 
+/// What is said before the messages of a tab.
+fn handshake(ui: &mut Ui, tab: &mut WsRepeaterTab) {
+    let mut part = |title: &str, note: &str, height: f32, text: &mut String| {
+        ui.add_space(4.0);
+        label(ui, title, W::Semi, 13.0, pal().t0);
+        muted(ui, note);
+        ui.add_space(5.0);
+        let size = vec2(460.0, height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let line = egui::Stroke::new(1.0_f32, pal().line2);
+        ui.painter()
+            .rect_stroke(rect, egui::Rounding::same(3.0), line);
+        let inside = rect.shrink(1.0).with_min_x(rect.left() - 12.0);
+        let id = format!("ws_{title}_{}", tab.id);
+        code_edit(ui, inside, &id, text, Language::Body, &Notes::default());
+        ui.add_space(6.0);
+    };
+    let note = "One in each line, in place of the usual ones or besides them";
+    part("Headers", note, 108.0, &mut tab.headers);
+    let note = "Goes out by itself after connecting. In GraphQL, the others wait for the answer";
+    part("First message", note, 128.0, &mut tab.opening);
+    if tab.state != WsState::Closed {
+        muted(ui, "Changes count from the next connection on.");
+    }
+}
+
 fn editor(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
     let mut opcode = tab.send_opcode.clone();
     let mut rest = header(ui, rect, "Message", Tone::Request, |ui| {
@@ -318,15 +387,43 @@ fn editor(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
         return;
     }
     let is_long = tab.payload_input.trim().contains('\n');
-    if tab.send_opcode == WsOpcode::Text && is_long && json::compact(&tab.payload_input).is_some() {
+    let is_text = tab.send_opcode == WsOpcode::Text;
+    let is_query = is_text && is_graphql(ui, tab.view, &tab.payload_input, Source::Message);
+    let is_split = is_query && tab.view == MessageView::GraphQl;
+    let has_choice = is_long && json::compact(&tab.payload_input).is_some();
+    if is_text && (has_choice || is_query) {
         let (text, foot) = rest.split_top_bottom_at_y(rest.bottom() - 40.0);
         rest = text;
-        flow(ui, foot.with_min_x(foot.left() + 18.0), 0.0, |ui| {
-            check(ui, &mut tab.one_line, "Send this JSON on one line")
-                .on_hover_text("The line breaks are only there to edit it")
-        });
+        if is_split {
+            hline(ui, foot.x_range(), foot.top());
+        }
+        let mut foot = foot.with_min_x(foot.left() + 18.0);
+        if is_query {
+            foot.max.x -= 10.0;
+            flow_right(ui, foot, 0.0, |ui| {
+                let views = [
+                    (MessageView::Text, "JSON"),
+                    (MessageView::GraphQl, "GraphQL"),
+                ];
+                seg(ui, &mut tab.view, &views, true);
+                foot.max.x = ui.min_rect().left() - 8.0;
+            });
+        }
+        if has_choice && !is_split {
+            let name = match foot.width() {
+                200.0.. => "Send this JSON on one line",
+                _ => "Send on one line",
+            };
+            flow(ui, foot, 0.0, |ui| {
+                check(ui, &mut tab.one_line, name)
+                    .on_hover_text("The line breaks are only there to edit it")
+            });
+        }
     }
     let text = &mut tab.payload_input;
+    if is_split && edit_query(ui, rest, &id, text, Source::Message) {
+        return;
+    }
     code_edit(ui, rest, &id, text, Language::Body, &Notes::default());
 }
 
@@ -407,6 +504,15 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
         p.t2,
     );
 
+    let mut links = socket::Links::default();
+    let links: Vec<Option<Link>> = tab
+        .log
+        .iter()
+        .map(|line| match line {
+            WsLogLine::Message(frame) => links.next(frame),
+            WsLogLine::Note(_) => None,
+        })
+        .collect();
     // Answers count from the last message that was sent.
     let mut last_sent = None;
     let delays: Vec<Option<i64>> = tab
@@ -477,12 +583,16 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
                 place.max.x = ui.min_rect().left() - 12.0;
             });
         }
-        let start: String = frame.payload.chars().take(300).collect();
-        let (start, font, color) = match frame.payload.is_empty() {
-            true => (opcode_name(&frame.opcode).to_string(), small(), p.t2),
-            false => (start, font(W::Mono, 12.5), message_color(frame, p.t0)),
-        };
-        cell(ui, place, Align::Min, &start, font, color);
+        if frame.payload.is_empty() {
+            let name = opcode_name(&frame.opcode);
+            cell(ui, place, Align::Min, name, small(), p.t2);
+        } else {
+            let color = match links[i] {
+                Some(_) => p.t1,
+                None => message_color(frame, p.t0),
+            };
+            message_cell(ui, place, frame, links[i].as_ref(), color);
+        }
         let kind = format!(
             "{}, {}",
             opcode_name(&frame.opcode),

@@ -4,6 +4,7 @@
 pub mod answer;
 pub mod document;
 pub mod schema;
+pub mod socket;
 
 use percent_encoding::percent_decode_str;
 use serde_json::value::RawValue;

@@ -1,4 +1,5 @@
 use egui::{pos2, vec2, Align, Rect, Ui};
+use std::sync::Arc;
 
 use super::*;
 use crate::proxy::holding::{self, FrameDecision, HeldFrame};
@@ -54,6 +55,7 @@ pub fn render(
     page: &mut WsSubTab,
     state: &mut WsInterceptState,
     connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
 ) -> Option<WsRepeaterTab> {
     let pending: Vec<HeldFrame> = holding::FRAMES.list();
     if !pending
@@ -71,13 +73,15 @@ pub fn render(
         toolbar(ui, parts[0], page, state, connections, pending.len())
     });
     let [left, right] = draggable(ui, "ws_queue", parts[1], false, 420.0, 280.0);
-    pane(ui, left, "ws_queue", |ui| queue(ui, left, &pending, state));
+    pane(ui, left, "ws_queue", |ui| {
+        queue(ui, left, &pending, state, frames)
+    });
     pane(ui, right, "ws_held", |ui| {
         let selected = pending
             .iter()
             .find(|p| Some(p.id) == state.selected_frame_id);
         match selected {
-            Some(item) => message(ui, right, item, state, connections),
+            Some(item) => message(ui, right, item, state, connections, frames),
             None => {
                 let (title, hint) = match state.enabled {
                     true => (
@@ -132,7 +136,44 @@ fn toolbar(
     });
 }
 
-fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldFrame], state: &mut WsInterceptState) {
+/// What a held message says in GraphQL.
+fn link_of(item: &HeldFrame, frames: &[Arc<WsFrameEntry>]) -> Option<Link> {
+    /// Larger ones would be read again for every picture.
+    const LARGEST: usize = 64 << 10;
+
+    if item.frame.payload.len() > LARGEST || item.frame.to_opcode() != WsOpcode::Text {
+        return None;
+    }
+    let message = socket::read(std::str::from_utf8(&item.frame.payload).ok()?)?;
+    let own = || {
+        let own = frames.iter().rev();
+        let own = own.filter(|f| f.connection_id == item.connection_id);
+        own.filter_map(|frame| Some((frame.id, frame.graphql()?)))
+    };
+    let mut question = None;
+    if message.follows() {
+        let mut asked = own().filter(|(_, own)| own.asks());
+        question = Some(asked.find(|(_, own)| own.id == message.id)?);
+    } else if !message.asks() && !message.kind.starts_with("connection_") {
+        own().find(|(_, own)| own.asks() || own.kind == socket::INIT)?;
+    }
+    Some(Link {
+        operation: match question {
+            Some((_, question)) => question.operation.clone(),
+            None => message.operation.clone(),
+        },
+        question: question.map(|(id, _)| id),
+        message: Arc::new(message),
+    })
+}
+
+fn queue(
+    ui: &mut Ui,
+    rect: Rect,
+    pending: &[HeldFrame],
+    state: &mut WsInterceptState,
+    frames: &[Arc<WsFrameEntry>],
+) {
     let rest = header(ui, rect, "Queue", Tone::Plain, |_| {});
     if pending.is_empty() {
         let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
@@ -158,6 +199,19 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldFrame], state: &mut WsIntercept
             let opcode = item.frame.to_opcode();
             let start = &item.frame.payload[..item.frame.payload.len().min(200)];
             let preview = opcode.payload_text(start);
+            let link = link_of(item, frames);
+            let label = link.as_ref().and_then(|link| link.operation.as_ref());
+            let label = label.map(|operation| operation.label());
+            let first = match (&link, &label) {
+                (Some(link), Some(label)) => {
+                    vec![(label.as_str(), W::Semi), (&link.message.detail, W::Mono)]
+                }
+                _ => vec![(preview.as_str(), W::Mono)],
+            };
+            let kind = match &link {
+                Some(link) => link.message.kind,
+                None => opcode_name(&opcode),
+            };
             let to = if is_up {
                 "to the server"
             } else {
@@ -169,8 +223,8 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldFrame], state: &mut WsIntercept
                 at,
                 state.selected_frame_id == Some(item.id),
                 is_up,
-                &[(&preview, W::Mono)],
-                &format!("{} {to}", opcode_name(&opcode)),
+                &first,
+                &format!("{kind} {to}"),
                 &format!("{} s", time_since(item.since).as_secs()),
             );
             if response.clicked() {
@@ -186,6 +240,7 @@ fn message(
     item: &HeldFrame,
     state: &mut WsInterceptState,
     connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
 ) -> Option<WsRepeaterTab> {
     let p = pal();
     let original = WsDraft::of(&item.frame);
@@ -212,7 +267,7 @@ fn message(
         if let Some(connection) = connection {
             if ui.add(btn("Repeater").icon(icon::REPEAT)).clicked() {
                 let text = draft.opcode.payload_text(&draft.bytes);
-                to_repeater = Some(tab_for(connection, draft.opcode.clone(), text));
+                to_repeater = Some(tab_for(connection, draft.opcode.clone(), text, frames));
             }
         }
         if is_edited {
@@ -248,21 +303,27 @@ fn message(
     );
 
     let is_text = std::str::from_utf8(&draft.bytes).is_ok();
-    let mut as_hex = state.as_hex || !is_text;
+    let mut view = if is_text {
+        state.view
+    } else {
+        MessageView::Hex
+    };
     let changes = match is_text {
         true => changes_between(ui, &original.text, &draft.text, Compared::Body),
         false => Default::default(),
     };
     let tone = tone(&item.direction);
     let rest = header(ui, rest, "Message", tone, |ui| {
-        if seg(ui, &mut as_hex, &[(false, "Text"), (true, "Hex")], true) {
-            if !as_hex && !is_text {
+        let before = view;
+        view_switch(ui, &mut view, &draft.text, Source::Message);
+        if view != before {
+            if !is_text {
                 toast_error(
                     ui.ctx(),
                     "These bytes are not text, they can only be edited as hex",
                 );
             }
-            state.as_hex = as_hex;
+            state.view = view;
         }
         let name = opcode_name(&draft.opcode);
         pick(ui, "ws_opcode", name, None, true, |ui| {
@@ -285,21 +346,18 @@ fn message(
         }
     });
     let id = format!("ws_held_{}", item.id);
-    if state.as_hex || !is_text {
+    if view == MessageView::Hex || !is_text {
         let mut bytes = draft.bytes.clone();
         if hex_edit(ui, rest, &id, &mut bytes, true) {
             draft.set_bytes(bytes);
         }
     } else {
         let mut text = draft.text.clone();
-        code_edit(
-            ui,
-            rest,
-            &id,
-            &mut text,
-            Language::Body,
-            &Notes::of(&changes, tone),
-        );
+        let is_query = view == MessageView::GraphQl;
+        if !(is_query && edit_query(ui, rest, &id, &mut text, Source::Message)) {
+            let notes = Notes::of(&changes, tone);
+            code_edit(ui, rest, &id, &mut text, Language::Body, &notes);
+        }
         if text != draft.text {
             draft.set_text(text);
         }

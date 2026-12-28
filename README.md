@@ -178,7 +178,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Records the messages of `ws://` and `wss://` connections as text, JSON or hex
 - Holds and changes messages in both directions
-- Opens own connections and sends messages of any type
+- Opens own connections and sends messages of any type. A connection made from a captured one says the same as the page did: its headers, such as `Origin` and `Cookie`, and its first message with the login. Both can be changed under **Handshake**
 
 ### GraphQL
 
@@ -197,7 +197,16 @@ Many sites do everything at one address, such as `/graphql`. AJProxy tells the r
 - **Intruder** marks only the values, not the query itself.
 - **Scanner** tells you if a server shows its schema, helps to guess it, or takes mutations that other sites could trigger.
 
-Queries that go over a WebSocket (`graphql-ws`) are shown as plain messages.
+News that a page listens to come over a **WebSocket**. The messages have the name of what was asked for, and every answer leads to its question, also when many are open at once. Both ways to do this are known, `graphql-transport-ws` and the older `graphql-ws`, and AppSync. Hold and change the query and its variables in two fields, or open them in the WebSocket Repeater, which waits until the server has accepted the login. Subscriptions are in the target map and in **API files**, too.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/graphql-socket-dark.png">
+    <img src="docs/graphql-socket-light.png" alt="GraphQL subscriptions over a WebSocket, with an answer and its question" width="100%">
+  </picture>
+</p>
+
+Other ways to send GraphQL over a WebSocket, such as Action Cable, are shown as plain messages.
 
 ### More tools
 

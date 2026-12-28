@@ -2,12 +2,17 @@ pub mod history;
 pub mod intercept;
 pub mod repeater;
 
-use egui::{pos2, vec2, Color32, Painter, Rect, Shape, Stroke, Ui};
+use egui::{pos2, vec2, Align, Color32, Painter, Rect, Shape, Stroke, Ui};
 
+use super::graphql::{edit as edit_query, is_graphql, view_switch, Source};
 use super::kit::*;
 use crate::codec::json;
+use crate::graphql::socket::{self, Link};
+use crate::graphql::Kind;
 use crate::models::*;
+use crate::proxy::websocket::repeater_client::own_headers;
 use crate::proxy::{history as captured, holding};
+use std::sync::Arc;
 
 const BAR: f32 = 46.0;
 
@@ -26,7 +31,10 @@ pub fn render(
 ) {
     let to_repeater = match page {
         WsSubTab::History => history::render(ui, rect, page, history_state, connections, frames),
-        WsSubTab::Intercept => intercept::render(ui, rect, page, intercept_state, connections),
+        WsSubTab::Intercept => {
+            let frames = &frames.entries;
+            intercept::render(ui, rect, page, intercept_state, connections, frames)
+        }
         WsSubTab::Repeater => {
             repeater::render(
                 ui,
@@ -35,6 +43,7 @@ pub fn render(
                 repeater_tabs,
                 active_repeater_tab,
                 connections,
+                &frames.entries,
                 scope,
             );
             None
@@ -190,22 +199,163 @@ fn readable(payload: &str) -> String {
     json::indent(payload).unwrap_or_else(|| payload.to_string())
 }
 
+/// One line that says what a message is.
+fn message_cell(ui: &Ui, place: Rect, frame: &WsFrameEntry, link: Option<&Link>, color: Color32) {
+    let mono = || font(W::Mono, 12.5);
+    let Some(link) = link else {
+        // Several lines would not fit into the list.
+        let start: String = frame.payload.chars().take(300).collect();
+        cell(ui, place, Align::Min, &start, mono(), color);
+        return;
+    };
+    let kind = match link.message.failed {
+        true => status_text(500),
+        false => pal().t2,
+    };
+    let mut place = place;
+    let mut add = |text: &str, font, color| {
+        if place.width() > 30.0 && !text.is_empty() {
+            place.min.x = cell(ui, place, Align::Min, text, font, color).right() + 10.0;
+        }
+    };
+    add(link.message.kind, mono(), kind);
+    if let Some(operation) = &link.operation {
+        // Most are subscriptions, so that is not said in each line.
+        let is_usual = operation.kind == Some(Kind::Subscription);
+        let word = operation.kind.filter(|_| !is_usual).map_or("", Kind::word);
+        match operation.name.as_str() {
+            "" => add(&operation.label(), font(W::Medium, 12.5), pal().t0),
+            name => {
+                add(name, font(W::Medium, 12.5), pal().t0);
+                add(word, font(W::Regular, 12.5), pal().t2);
+            }
+        }
+    }
+    add(&link.message.detail, mono(), color);
+}
+
 /// The path of an address without its query, to name it.
 fn short_url(url: &str) -> &str {
     let url = url.split_once("://").map_or(url, |(_, rest)| rest);
     url.split('?').next().unwrap_or(url)
 }
 
-fn tab_for(connection: &WsConnection, opcode: WsOpcode, payload: String) -> WsRepeaterTab {
+/// A tab that connects like a captured connection, to send a message.
+fn tab_for(
+    connection: &WsConnection,
+    opcode: WsOpcode,
+    payload: String,
+    frames: &[Arc<WsFrameEntry>],
+) -> WsRepeaterTab {
+    let asked = socket::read(&payload).filter(|_| opcode == WsOpcode::Text);
     let mut tab = WsRepeaterTab::new(connection.url.clone(), opcode, payload);
     let path = short_url(&connection.url);
-    if let Some(name) = path
-        .split('/')
-        .skip(1)
-        .filter(|part| !part.is_empty())
-        .last()
-    {
+    let parts = path.split('/').skip(1);
+    if let Some(name) = parts.filter(|part| !part.is_empty()).last() {
         tab.name = name.to_string();
     }
+    connect_like(&mut tab, connection, frames);
+    if asked.as_ref().is_some_and(|own| own.kind == socket::INIT) {
+        // It is what the tab sends itself, and servers take it only once.
+        tab.opening.clear();
+    }
+    if let Some(operation) = asked.and_then(|own| own.operation) {
+        tab.view = MessageView::GraphQl;
+        if !operation.name.is_empty() {
+            tab.name.clone_from(&operation.name);
+        }
+    }
     tab
+}
+
+/// Takes over what the client of a captured connection said to be let in.
+fn connect_like(tab: &mut WsRepeaterTab, connection: &WsConnection, frames: &[Arc<WsFrameEntry>]) {
+    tab.target_url = websocket_url(&connection.url);
+    tab.headers = own_headers(&connection.request);
+    tab.opening.clear();
+    let own = || {
+        let own = frames.iter().filter(|f| f.connection_id == connection.id);
+        own.filter_map(|frame| Some((frame, frame.graphql()?)))
+    };
+    let greeting = own().find(|(_, message)| message.kind == socket::INIT);
+    if let Some((greeting, _)) = greeting {
+        tab.opening = readable(&greeting.payload);
+    }
+    // Traffic of older versions has no headers.
+    if connection.request.is_empty() && greeting.is_some() {
+        let name = if is_old(connection, frames) {
+            socket::OLD
+        } else {
+            socket::NEW
+        };
+        tab.headers = format!("{PROTOCOL}: {name}");
+    }
+}
+
+const PROTOCOL: &str = "Sec-WebSocket-Protocol";
+
+/// Whether a connection has the older names of messages.
+fn is_old(connection: &WsConnection, frames: &[Arc<WsFrameEntry>]) -> bool {
+    let own = frames.iter().filter(|f| f.connection_id == connection.id);
+    let mut kinds = own.filter_map(|frame| frame.graphql().map(|message| message.kind));
+    let known = kinds.find(|kind| ["start", "ka", "subscribe", "next"].contains(kind));
+    match known {
+        Some(kind) => matches!(kind, "start" | "ka"),
+        None => {
+            let offer =
+                crate::net::message::header(&connection.request, PROTOCOL).unwrap_or_default();
+            offer.contains(socket::OLD) && !offer.contains(socket::NEW)
+        }
+    }
+}
+
+/// A tab that asks for what the body of a request asks for. If somebody has
+/// done that with this server before, it connects in the same way.
+pub fn tab_asking(
+    url: &str,
+    body: &str,
+    connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
+) -> WsRepeaterTab {
+    let target = Target::from_url(url);
+    let speaks = |connection: &&WsConnection| {
+        socket::is_offered(&connection.request)
+            || frames
+                .iter()
+                .filter(|frame| frame.connection_id == connection.id)
+                .filter_map(|frame| frame.graphql())
+                .any(|message| message.kind == socket::INIT)
+    };
+    let of_host = connections.iter().rev().filter(|connection| {
+        connection.client_addr != WS_REPEATER
+            && Target::from_url(&connection.url) == target
+            && target.is_some()
+    });
+    let mut known: Vec<&WsConnection> = of_host.filter(speaks).collect();
+    known.sort_by_key(|connection| short_url(&connection.url) != short_url(url));
+    if let Some(connection) = known.first() {
+        let message = socket::ask(body, is_old(connection, frames));
+        return tab_for(connection, WsOpcode::Text, message, frames);
+    }
+    let mut tab = WsRepeaterTab::new(url.into(), WsOpcode::Text, socket::ask(body, false));
+    tab.headers = format!("{PROTOCOL}: {}", socket::NEW);
+    tab.opening = format!(r#"{{"type":"{}"}}"#, socket::INIT);
+    tab.view = MessageView::GraphQl;
+    let asked = socket::read(&tab.payload_input).and_then(|own| own.operation);
+    if let Some(asked) = asked.filter(|own| !own.name.is_empty()) {
+        tab.name.clone_from(&asked.name);
+    }
+    tab
+}
+
+/// A tab with a captured message.
+pub fn tab_of(
+    frame_id: u64,
+    connections: &[WsConnection],
+    frames: &[Arc<WsFrameEntry>],
+) -> Option<WsRepeaterTab> {
+    let frame = frames.iter().find(|f| f.id == frame_id)?;
+    let connection = connections.iter().find(|c| c.id == frame.connection_id)?;
+    let (opcode, payload) = (frame.opcode.clone(), frame.payload.clone());
+    Some(tab_for(connection, opcode, payload, frames))
 }

@@ -146,13 +146,7 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
             Ok(Next::KeepOpen) => {}
             Ok(Next::Upgraded(upgrade)) => {
                 let _ = match upgrade.websocket {
-                    Some(entry) => websocket::relay(
-                        client,
-                        upgrade.server,
-                        &entry.url,
-                        &entry.host,
-                        &entry.path,
-                    ),
+                    Some(entry) => websocket::relay(client, upgrade.server, &entry),
                     None => websocket::relay_raw(client, upgrade.server),
                 };
                 return;

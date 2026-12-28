@@ -589,6 +589,62 @@ pub fn graphql() -> Vec<HttpEntry> {
     entries.collect()
 }
 
+/// A page that listens to news in GraphQL. Returns its connection and one of
+/// the answers.
+pub fn news() -> (u32, u64) {
+    let status = "subscription OrderStatus($id: ID!) { orderChanged(id: $id) { id status customer { name } } }";
+    let stock = "subscription Stock($sku: String!) { stock(sku: $sku) { left } }";
+    let ask = |id: &str, query: &str, variables: serde_json::Value| {
+        serde_json::json!({ "id": id, "type": "subscribe", "payload": { "query": query, "variables": variables } })
+            .to_string()
+    };
+    let next = |id: &str, data: &str| {
+        format!(r#"{{"id":"{id}","type":"next","payload":{{"data":{data}}}}}"#)
+    };
+    let changed = |status: &str| {
+        format!(
+            r#"{{"orderChanged":{{"id":"1042","status":"{status}","customer":{{"name":"Ada Moss"}}}}}}"#
+        )
+    };
+    let id = history::next_ws_conn_id();
+    history::push_ws_connection(WsConnection {
+        id,
+        url: "https://graph.acme.test/graphql".into(),
+        host: "graph.acme.test".into(),
+        path: "/graphql".into(),
+        client_addr: "127.0.0.1:50340".into(),
+        connected_at: "2026-12-27 14:30:00.000".into(),
+        status: "Active".into(),
+        request: "GET /graphql HTTP/1.1\r\nHost: graph.acme.test\r\nOrigin: https://shop.acme.test\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\nCookie: theme=dark".into(),
+        ..Default::default()
+    });
+    let mut time = 0;
+    let mut answer = 0;
+    let lines = [
+        (true, r#"{"type":"connection_init","payload":{"authorization":"Bearer 4f1c9a"}}"#.to_string(), 0),
+        (false, r#"{"type":"connection_ack"}"#.into(), 21),
+        (true, ask("1", status, serde_json::json!({ "id": "1042" })), 4),
+        (true, ask("2", stock, serde_json::json!({ "sku": "AC-118" })), 2),
+        (false, next("1", &changed("paid")), 38),
+        (false, next("2", r#"{"stock":{"left":4}}"#), 410),
+        (false, r#"{"type":"ping"}"#.into(), 1200),
+        (true, r#"{"type":"pong"}"#.into(), 1),
+        (false, next("1", &changed("packed")), 2300),
+        (true, ask("3", status, serde_json::json!({ "id": "1043" })), 5200),
+        (false, r#"{"id":"3","type":"error","payload":[{"message":"Not your order","path":["orderChanged"],"extensions":{"code":"FORBIDDEN"}}]}"#.into(), 9),
+        (true, r#"{"id":"2","type":"complete"}"#.into(), 3100),
+        (false, next("1", &changed("sent")), 2700),
+    ];
+    for (i, (is_up, text, gap)) in lines.iter().enumerate() {
+        let entry = frame(id, (*is_up, text, *gap), &mut time);
+        if i == 8 {
+            answer = entry.id;
+        }
+        history::push_ws_frame(entry);
+    }
+    (id, answer)
+}
+
 pub const SCHEMA: &str = r#"
 type Query {
   "Who is logged in"
@@ -917,6 +973,7 @@ pub fn sockets() -> (u32, u64) {
             connected_at: "2026-12-27 14:30:00.000".into(),
             status: if is_open { "Active" } else { "Closed: 1000" }.into(),
             message_count: count,
+            ..Default::default()
         });
     }
     let mut time = 0;

@@ -198,7 +198,7 @@ fn a_server_tells_everything_that_it_can_do() {
     let asked = site.received_at(PATH).pop().unwrap();
     assert!(asked.head.contains(&cookie), "as the same user");
     window.click("Open as API");
-    window.wait_for("4 requests, 1 seen");
+    window.wait_for("5 requests, 1 seen");
     window.must_see(&[
         "GraphQL of 127.0.0.1",
         "mutation",
@@ -298,4 +298,253 @@ fn refusals_with_200_are_refusals() {
     );
     let target = Target::from_url(&site.url("")).unwrap();
     assert!(crate::access::Case::new(9, target, draft, None).may_change());
+}
+
+const NEWS: &str = "subscription Status($id: ID!) { orderChanged(id: $id) { id total } }";
+
+fn question(kind: &str, id: &str, query: &str, order: &str) -> String {
+    json!({ "id": id, "type": kind, "payload": one(query, order) }).to_string()
+}
+
+/// A page that listens to news, as a certain user.
+fn listen(window: &Window, site: &Site, name: &str, user: &str) -> Socket {
+    let more = format!(
+        "Sec-WebSocket-Protocol: {name}\r\nOrigin: https://shop.test\r\nCookie: theme=dark\r\n"
+    );
+    let mut socket = Socket::open_with(window, site, "/live/graphql?v=2", &more);
+    let init = json!({ "type": "connection_init", "payload": { "token": user } });
+    socket.say(&init.to_string());
+    socket.hears(r#"{"type":"connection_ack"}"#);
+    let (_, sign) = socket.receive().unwrap();
+    assert!(matches!(
+        &sign[..],
+        br#"{"type":"ping"}"# | br#"{"type":"ka"}"#
+    ));
+    socket
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn news_over_websockets_go_by_their_names() {
+    let site = Site::https();
+    let mut window = Window::open();
+    let mut socket = listen(&window, &site, "graphql-transport-ws", "ada");
+    socket.say(&question("subscribe", "n1", NEWS, "1042"));
+    socket.receive().unwrap();
+    socket.receive().unwrap();
+    socket.say(&question("subscribe", "n2", REFUND, "1042"));
+    socket.receive().unwrap();
+    socket.receive().unwrap();
+    // An answer that comes after another question still finds its own.
+    socket.say(&question("subscribe", "n3", ORDER, "7"));
+    socket.receive().unwrap();
+    socket.receive().unwrap();
+    window.go("WebSockets");
+    window.wait("all messages", |w| w.app.ws_frames.entries.len() == 12);
+    let count = |text: &str| window.find_all(text).len();
+    assert_eq!(count("Status"), 3);
+    assert_eq!((count("Refund"), count("mutation")), (3, 3));
+    window.must_see(&["connection_init", "{\"token\":\"ada\"}", "complete"]);
+
+    // The question reads as people write it, or as it was sent.
+    window.click_nth("Status", 0);
+    window.must_see(&["  orderChanged(id: $id) {", "# Variables", "GraphQL"]);
+    window.click("JSON");
+    window.must_see(&["\"type\": \"subscribe\""]);
+    window.click("GraphQL");
+    window.click_nth("Status", 1);
+    window.must_see(&[
+        "after message 4",
+        "\"total\": 129.95",
+        "  orderChanged(id: $id) {",
+    ]);
+
+    // To send it once more, the answer leads to its question.
+    window.click_nth("Repeater", 1);
+    window.must_see(&["Status", "\"id\": \"1042\"", "Handshake, 3 headers"]);
+
+    window.go("Target map");
+    window.wait_for("Status");
+    window.must_see(&["subscription", "WebSocket, 1 answer"]);
+    window.click("Status");
+    window.must_see(&[
+        "subscription Status",
+        "variable",
+        "1042",
+        "1 message",
+        "Over a WebSocket",
+    ]);
+    window.click("1 message");
+    window.must_see(&["Message 4", "Client", "Server"]);
+    window.go("Target map");
+    let tested = |window: &Window| crate::targets::tests().len() + window.app.repeater_tabs.len();
+    let before = tested(&window);
+    window.click("Repeater");
+    window.must_see(&["Status", "Not connected", "\"id\": \"1042\"", "Variables"]);
+
+    // It connects as the page did, and waits until it may ask.
+    window.edit("\"id\": \"1042\"", "\"id\": \"1043\"");
+    window.click("Send");
+    window.wait_for("complete");
+    window.must_see(&["{\"data\":{\"order\":{\"address\":\"Main Street 5\",\"id\":\"1043\""]);
+    assert_eq!(tested(&window), before + 1, "the target map counts it");
+    let opened = site.wait_for("/live/graphql?v=2");
+    let opened = site
+        .received_at("/live/graphql?v=2")
+        .pop()
+        .unwrap_or(opened);
+    for line in [
+        "Sec-WebSocket-Protocol: graphql-transport-ws",
+        "Origin: https://shop.test",
+        "Cookie: theme=dark",
+    ] {
+        assert_eq!(
+            opened.head.matches(line).count(),
+            1,
+            "{line}\n{}",
+            opened.head
+        );
+    }
+    // The ping of the server got its answer, so it does not hang up.
+    window.click("Send");
+    window.wait("the count of answers", |w| {
+        let log = &w.app.ws_repeater_tabs.last().unwrap().log;
+        log.iter().any(|line| match line {
+            crate::models::WsLogLine::Message(own) => own.payload.contains("\"pongs\":1"),
+            _ => false,
+        })
+    });
+
+    // As somebody else, who may not do everything.
+    window.click("Disconnect");
+    window.click("Handshake, 3 headers");
+    window.must_see(&["First message", "\"token\": \"ada\""]);
+    window.edit("\"token\": \"ada\"", "\"token\": \"eve\"");
+    window.key(egui::Key::Escape);
+    window.click("Send");
+    window.wait_for("4403");
+    window.wait_for("Not connected");
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn the_old_way_of_news_works_too() {
+    let site = Site::https();
+    let mut window = Window::open();
+    let mut socket = listen(&window, &site, "graphql-ws", "bob");
+    window.go("WebSockets");
+    window.wait_for("connection_ack");
+    window.click("Intercept");
+    window.click("Hold frames from");
+    socket.say(&question("start", "1", REFUND, "1042"));
+    window.wait_for("1 held");
+    window.must_see(&["mutation Refund", "start to the server"]);
+    window.click("GraphQL");
+    window.edit("\"id\": \"1042\"", "\"id\": \"1041\"");
+    window.edit("mutation Refund(", "query Other(");
+    window.edit("refund(id: $id, amount: $amount)", "order(id: $id)");
+    window.click("Forward");
+    window.wait_for("data to the client");
+    window.must_see(&["query Other"]);
+    window.click("Hold frames from");
+    let (_, answer) = socket.receive().unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["payload"]["data"]["order"]["id"], "1041", "{answer}");
+    assert_eq!(answer["id"], "1");
+    socket.receive().unwrap();
+
+    // A refusal comes as an answer, and is seen as one.
+    socket.say(&question("start", "2", REFUND, "1042"));
+    socket.receive().unwrap();
+    window.go("Target map");
+    window.wait_for("Refund");
+    window.click("Refund");
+    window.must_see(&["1 answer tells of errors, whatever its status"]);
+
+    // The schema has things that no page has asked for yet. They go the way
+    // that this server understands.
+    let from = site.url("/live/graphql");
+    let body = crate::testing::orders_graphql::answer(
+        None,
+        &crate::net::message::Request {
+            head: "POST /graphql HTTP/1.1".into(),
+            body: json!({ "query": "{ __schema }" }).to_string().into(),
+        },
+    );
+    let api = crate::openapi::read(body.as_bytes(), Some(&from)).unwrap();
+    window.app.apis.add(api);
+    window.click("API files");
+    window.must_see(&["orderChanged", "subscr.", "WebSocket"]);
+    window.click("orderChanged");
+    window.must_see(&["subscription orderChanged($id: ID!) {"]);
+    window.must_not_see(&["Access test"]);
+    window.click("Repeater");
+    window.must_see(&["Not connected", "orderChanged", "Variables"]);
+    let tab = window.app.ws_repeater_tabs.last().unwrap();
+    assert!(
+        tab.payload_input.contains("\"start\""),
+        "{}",
+        tab.payload_input
+    );
+    assert!(
+        tab.headers.contains("Sec-WebSocket-Protocol: graphql-ws"),
+        "{}",
+        tab.headers
+    );
+    assert!(tab.opening.contains("bob"), "{}", tab.opening);
+    window.click("Send");
+    window.wait_for("complete");
+    window.must_see(&["data", "orderChanged"]);
+
+    // The login is still known after a restart, but it is in no export.
+    let folder = crate::storage::dir();
+    pretended::answer_next(Some(vec![folder.clone()]));
+    window.click_nth("History", 0);
+    window.click("Export");
+    window.click("JSON with connections");
+    let text = std::fs::read_to_string(folder.join("ajproxy_ws_history.json")).unwrap();
+    assert!(!text.contains("theme=dark"));
+    drop(socket);
+    window.app.close();
+    let mut window = Window::open();
+    window.go("WebSockets");
+    window.wait_for("Refund");
+    let connection = &window.app.ws_connections[0];
+    assert!(
+        connection.request.contains("theme=dark"),
+        "{}",
+        connection.request
+    );
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn news_without_a_page_that_shows_how() {
+    let site = Site::http();
+    let mut window = Window::open();
+    let text = "type Query { a: ID }\ntype Subscription { news: [String] }";
+    let api = crate::openapi::read(text.as_bytes(), Some(&site.url("/live/graphql"))).unwrap();
+    window.app.apis.add(api);
+    window.go("Target map");
+    window.click("API files");
+    window.click("news");
+    window.click("Repeater");
+    window.click("Handshake, 1 header");
+    window.must_see(&["Sec-WebSocket-Protocol: graphql-transport-ws"]);
+    window.edit(
+        "\"connection_init\"",
+        "\"connection_init\", \"payload\": {\"token\": \"bob\"}",
+    );
+    window.key(egui::Key::Escape);
+    window.click("Connect");
+    window.wait_for("connection_ack");
+    window.click("Send");
+    window.wait_for("for everybody");
+    // A header that is none is explained.
+    window.click("Disconnect");
+    window.click("Handshake, 1 header");
+    window.edit("Sec-WebSocket-Protocol: ", "Sec-WebSocket-Protocol ");
+    window.key(egui::Key::Escape);
+    window.click("Connect");
+    window.wait_for("has no colon");
 }

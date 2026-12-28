@@ -477,6 +477,21 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         });
         tab.shown = Some(1);
         camera.shoot("16-graphql-repeater", None);
+        let (connection, answer) = sample::news();
+        camera.app.ws_history_state = WsHistoryState {
+            selected_connection_id: Some(connection),
+            selected_frame_id: Some(answer),
+            ..Default::default()
+        };
+        camera.app.active_tab = Tab::WebSockets;
+        camera.app.ws_sub_tab = WsSubTab::History;
+        camera.shoot("16-graphql-socket", None);
+        camera.click_nth("Stock", 0);
+        camera.shoot("16-graphql-socket-question", None);
+        camera.click_nth("Repeater", 1);
+        camera.shoot("16-graphql-socket-repeater", None);
+        camera.click("Handshake, 3 headers");
+        camera.shoot("16-graphql-socket-handshake", None);
     }
     camera.differences
 }

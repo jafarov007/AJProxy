@@ -1,4 +1,4 @@
-//! Requests in GraphQL with the query and its variables as people write them.
+//! Requests and messages in GraphQL with the query and its variables as people write them.
 
 use egui::{pos2, util::hash, vec2, Align, Rect, Ui};
 use std::sync::Arc;
@@ -6,9 +6,37 @@ use std::sync::Arc;
 use super::kit::*;
 use super::syntax::Language;
 use crate::codec::json;
-use crate::graphql::{self, document, Change, Part};
+use crate::graphql::{self, document, socket, Change, Part};
 use crate::models::MessageView;
-use crate::net::Draft;
+
+/// What kind of text the query is in.
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum Source {
+    Request,
+    /// Of a WebSocket.
+    Message,
+}
+
+impl Source {
+    fn read(self, text: &str) -> Vec<Part> {
+        match self {
+            Self::Request => graphql::read_draft(text),
+            Self::Message => socket::read_draft(text),
+        }
+    }
+
+    fn change(self, text: &str, at: usize, change: &Change) -> Option<String> {
+        match self {
+            Self::Request => graphql::change(text, at, change),
+            Self::Message => {
+                let new = socket::change(text, change)?;
+                // What was spread over several lines to edit it stays so.
+                let is_spread = json::indent(text).is_some_and(|spread| spread == text);
+                Some(json::indent(&new).filter(|_| is_spread).unwrap_or(new))
+            }
+        }
+    }
+}
 
 /// What is written in the two fields. The request always has the same, unless
 /// the variables are no JSON at the moment.
@@ -24,8 +52,8 @@ struct Fields {
 }
 
 impl Fields {
-    fn new(text: &str, at: usize) -> Self {
-        let parts = Arc::new(graphql::read_draft(text));
+    fn new(text: &str, source: Source, at: usize) -> Self {
+        let parts = Arc::new(source.read(text));
         let at = at.min(parts.len().saturating_sub(1));
         let part = parts.get(at);
         let variables = part.and_then(|part| part.variables.as_deref());
@@ -41,7 +69,7 @@ impl Fields {
     }
 
     /// Puts what was written into the request.
-    fn apply(&mut self, draft: &mut Draft, query: bool, variables: bool) {
+    fn apply(&mut self, text: &mut String, source: Source, query: bool, variables: bool) {
         let written = match self.variables.trim() {
             "" => Some("{}".to_string()),
             text => json::compact(text),
@@ -51,37 +79,40 @@ impl Fields {
             query: query.then_some(self.query.as_str()),
             variables: written.as_deref().filter(|_| variables),
         };
-        if let Some(text) = graphql::change(&draft.text, self.at, &change) {
-            draft.text = text;
-            self.parts = Arc::new(graphql::read_draft(&draft.text));
-            self.made_from = hash(&draft.text);
+        if let Some(new) = source.change(text, self.at, &change) {
+            *text = new;
+            self.parts = Arc::new(source.read(text));
+            self.made_from = hash(&*text);
         }
     }
 }
 
 /// Whether a message asks in GraphQL. A query that is being written counts,
 /// too, so that the fields do not go away.
-fn is_graphql(ui: &Ui, view: MessageView, text: &str) -> bool {
+pub fn is_graphql(ui: &Ui, view: MessageView, text: &str, source: Source) -> bool {
     let key = ui.id().with("is_graphql");
     let made_from = hash((view == MessageView::GraphQl, text));
     let known: Option<(u64, bool)> = ui.data(|d| d.get_temp(key));
     if let Some((_, known)) = known.filter(|known| known.0 == made_from) {
         return known;
     }
-    let (head, body) = crate::net::message::split_text(text);
-    let is_one = match view {
-        MessageView::GraphQl => !graphql::read_draft(text).is_empty(),
-        _ => !graphql::read(head, body.as_bytes()).is_empty(),
+    let is_one = match (view, source) {
+        (MessageView::GraphQl, _) => !source.read(text).is_empty(),
+        (_, Source::Message) => socket::read(text).is_some_and(|message| message.asks()),
+        (_, Source::Request) => {
+            let (head, body) = crate::net::message::split_text(text);
+            !graphql::read(head, body.as_bytes()).is_empty()
+        }
     };
     ui.data_mut(|d| d.insert_temp(key, (made_from, is_one)));
     is_one
 }
 
 /// How to show a message that can be edited.
-pub fn view_switch(ui: &mut Ui, view: &mut MessageView, draft: &Draft) {
+pub fn view_switch(ui: &mut Ui, view: &mut MessageView, text: &str, source: Source) {
     let mut options = vec![(MessageView::Text, "Text"), (MessageView::Hex, "Hex")];
     let mut shown = *view;
-    if is_graphql(ui, *view, &draft.text) {
+    if is_graphql(ui, *view, text, source) {
         options.insert(1, (MessageView::GraphQl, "GraphQL"));
     } else if shown == MessageView::GraphQl {
         // The choice stays for the next message.
@@ -94,13 +125,13 @@ pub fn view_switch(ui: &mut Ui, view: &mut MessageView, draft: &Draft) {
 
 /// Edits the query and the variables. Returns `false` without doing anything
 /// if this is no such request.
-pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft) -> bool {
+pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source) -> bool {
     let key = ui.id().with((id, "graphql"));
     let fields: Option<Fields> = ui.data_mut(|d| d.remove_temp(key));
     let mut fields = match fields {
-        Some(fields) if fields.made_from == hash(&draft.text) => fields,
-        Some(old) => Fields::new(&draft.text, old.at),
-        None => Fields::new(&draft.text, 0),
+        Some(fields) if fields.made_from == hash(&*text) => fields,
+        Some(old) => Fields::new(text, source, old.at),
+        None => Fields::new(text, source, 0),
     };
     let Some(part) = fields.parts.get(fields.at).cloned() else {
         return false;
@@ -205,10 +236,10 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft) -> bool {
         has_new_query = true;
     }
     if has_new_query || has_new_variables {
-        fields.apply(draft, has_new_query, has_new_variables);
+        fields.apply(text, source, has_new_query, has_new_variables);
     }
     if let Some(at) = chosen {
-        fields = Fields::new(&draft.text, at);
+        fields = Fields::new(text, source, at);
     }
     ui.data_mut(|d| d.insert_temp(key, fields));
     true
