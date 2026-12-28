@@ -4,6 +4,7 @@ use egui::{pos2, vec2, Align, Sense, Ui};
 
 use super::kit::*;
 use crate::models::{short_time, AppSettings};
+use crate::net::hosts;
 use crate::problems::{self, Problem};
 
 const WIDTH: f32 = 460.0;
@@ -74,11 +75,9 @@ fn show(ui: &mut Ui, index: usize, problem: &Problem, settings: &mut AppSettings
                     .clicked()
                 {
                     let host = host.unwrap_or_default();
-                    let hosts = settings.passthrough_hosts.trim().trim_end_matches(',');
-                    settings.passthrough_hosts = match hosts {
-                        "" => host.to_string(),
-                        hosts => format!("{hosts}, {host}"),
-                    };
+                    let mut hosts = hosts::split(&settings.passthrough_hosts);
+                    hosts.push(host.to_string());
+                    settings.passthrough_hosts = hosts.join(", ");
                     toast(ui.ctx(), format!("{host} is no longer decrypted"));
                 }
             });
@@ -93,6 +92,6 @@ fn times(count: usize) -> String {
 }
 
 fn passes(settings: &AppSettings, host: &str) -> bool {
-    let mut hosts = settings.passthrough_hosts.split(',');
-    hosts.any(|pattern| crate::net::hosts::matches(pattern, host))
+    let own = hosts::split(&settings.passthrough_hosts);
+    own.iter().any(|pattern| hosts::matches(pattern, host))
 }

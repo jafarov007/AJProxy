@@ -5,6 +5,7 @@ use egui::Key;
 
 use crate::testing::members::Members;
 use crate::testing::*;
+use crate::ui::kit::icon;
 
 const FORM: &str = "Content-Type: application/x-www-form-urlencoded\r\n";
 
@@ -328,7 +329,11 @@ fn a_session_can_be_written_by_hand() {
     window.click("Log in");
     window.wait_for("Login failed");
     window.fill("https://example.com", &site.url(""));
-    window.fill("example.com", "127.0.0.1");
+    window.click("choose hosts");
+    // The one of the login is offered.
+    window.must_see(&["Used to log in"]);
+    window.click_near(icon::PLUS, "Used to log in");
+    window.key(egui::Key::Escape);
     window.edit("GET /login", "GET /members/login");
     window.click("Log in");
     window.wait_for("Logged in");

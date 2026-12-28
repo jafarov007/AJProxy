@@ -22,6 +22,12 @@ pub fn render(
     pane(ui, left, "traffic", |ui| {
         scroll(ui, "settings_left", left, |ui, space| {
             let mut y = listeners(ui, space, space.top(), settings);
+            y = undecrypted(
+                ui,
+                space,
+                line(ui, space, y),
+                &mut settings.passthrough_hosts,
+            );
             y = match_rules(ui, space, line(ui, space, y), &mut settings.match_rules);
             y = headers(
                 ui,
@@ -229,6 +235,31 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
         listener::sync_listeners(&settings.listeners);
     }
     y + 13.0
+}
+
+/// Hosts whose TLS traffic is not read.
+fn undecrypted(ui: &mut Ui, space: Rect, y: f32, hosts: &mut String) -> f32 {
+    let hint = "Their traffic passes through unread. For apps that refuse the certificate, and for what is private.";
+    let (y, _) = section(ui, space, y, "Never decrypt", hint, "");
+    let mut refused: Vec<String> = crate::problems::list()
+        .into_iter()
+        .filter_map(|problem| problem.host)
+        .collect();
+    refused.dedup();
+    let offer = Offer {
+        title: "Refused the certificate",
+        hosts: refused,
+    };
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, _| {
+            hosts_menu(ui, "undecrypted", "No hosts", hosts, Some(offer));
+        },
+    );
+    y + ROW + 13.0
 }
 
 /// Returns whether something was changed.
@@ -544,13 +575,10 @@ fn upstream_proxy(ui: &mut Ui, space: Rect, y: f32, proxy: &mut UpstreamProxy) -
         space,
         y,
         |_| {},
-        |ui, width| {
-            let text = muted(ui, "Not for").rect.width();
-            field((width - text - 9.0).min(400.0))
-                .mono()
-                .hint("No exceptions")
-                .show(ui, &mut proxy.direct_hosts)
-                .on_hover_text("These hosts are reached directly. example.com also stands for everything below it.");
+        |ui, _| {
+            muted(ui, "Not for");
+            hosts_menu(ui, "direct", "no exceptions", &mut proxy.direct_hosts, None)
+                .on_hover_text("These hosts are reached directly");
         },
     );
     y + ROW + 13.0

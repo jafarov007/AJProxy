@@ -397,3 +397,54 @@ fn every_certificate_stays_with_its_host() {
     assert_eq!(hosts.map(shown), [Some(2), None, None, None]);
     assert!(identity::version() > version);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn hosts_are_kept_in_a_list() {
+    let site = Site::https();
+    let mut window = Window::open();
+    // A program that refuses the certificate is offered.
+    let proxy = format!("http://127.0.0.1:{}", window.port());
+    let strict = || {
+        let own = site.certificate();
+        let args = ["-x", &proxy, "--cacert", own.to_str().unwrap()];
+        curl(&[&args, &OLD_TLS[..], &[&site.url("/pinned")]].concat()).status
+    };
+    assert_eq!(strict(), 0);
+    window.wait_for("1 problem");
+    window.go("Settings");
+    window.click("5 hosts");
+    window.must_see(&["google.com", "ytimg.com", "Refused the certificate"]);
+
+    // Several at once, as people paste them. What is wrong stays there.
+    let pasted = "https://Shop.test/cart; bank.test pay@bank.test, www.google.com";
+    window.fill("example.com", pasted);
+    window.key(egui::Key::Enter);
+    window.must_see(&["shop.test", "google.com already stands for www.google.com"]);
+    window.fill("pay@bank.test, www.google.com", "");
+    window.must_not_see(&["already stands for"]);
+    let names = |w: &Window| w.app.settings.passthrough_hosts.clone();
+    assert!(names(&window).ends_with("*.ytimg.com, shop.test, bank.test"));
+
+    window.click_near(icon::PLUS, "Refused the certificate");
+    window.must_not_see(&["Refused the certificate"]);
+    window.wait("the new list", |_| strict() == 200);
+    // Only the sign at the end of a line removes it.
+    window.click("bank.test");
+    window.must_see(&["bank.test"]);
+    window.click_near(icon::X, "bank.test");
+    window.must_not_see(&["bank.test"]);
+    window.key(egui::Key::Escape);
+    window.must_see(&["7 hosts"]);
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Settings");
+    window.click("7 hosts");
+    window.click_near(icon::X, "ytimg.com");
+    let left = names(&window);
+    assert!(
+        left.contains("127.0.0.1") && !left.contains("ytimg"),
+        "{left}"
+    );
+}

@@ -215,15 +215,26 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
     flow(ui, left, 9.0, |ui| {
         toggle(ui, &mut session.is_on, false).on_hover_text("Use this session");
         muted(ui, "for");
-        let width = (left.width() - 420.0).clamp(130.0, 330.0);
-        field(width)
-            .mono()
-            .hint("example.com")
-            .wrong(session.hosts.trim().is_empty())
-            .show(ui, &mut session.hosts)
-            .on_hover_text(
-                "Only these hosts get the values. example.com also stands for everything below it.",
-            );
+        // Those that it already talks to are the likely ones.
+        let mut used: Vec<String> = session
+            .steps
+            .iter()
+            .map(|step| step.target.host.clone())
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        let offer = Offer {
+            title: "Used to log in",
+            hosts: used,
+        };
+        hosts_menu(
+            ui,
+            "session",
+            "choose hosts",
+            &mut session.hosts,
+            Some(offer),
+        )
+        .on_hover_text("Only these hosts get the values");
         ui.add_space(3.0);
         muted(ui, "in");
         check(ui, &mut session.in_repeater, "Repeater");

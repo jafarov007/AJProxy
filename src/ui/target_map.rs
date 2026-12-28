@@ -8,6 +8,7 @@ use super::apis::ApisState;
 use super::crawl::CrawlState;
 use super::kit::*;
 use crate::models::*;
+use crate::net::hosts;
 use crate::session::Session;
 use crate::targets::{self, Endpoint, Host, Targets};
 
@@ -212,12 +213,13 @@ fn scope_menu(ui: &mut Ui, scope: &mut Scope) {
                     muted(ui, text);
                 });
             };
-            note(ui, "Tick them in the list, or write them here:");
-            field(290.0)
-                .mono()
-                .hint("shop.com, *.example.com")
-                .show(ui, &mut scope.allowed_hosts);
-            note(ui, "A host also stands for all below it");
+            note(ui, "Tick them in the map, or add them here:");
+            let mut own = hosts::split(&scope.allowed_hosts);
+            let before = own.clone();
+            hosts_list(ui, &mut own, None);
+            if own != before {
+                scope.allowed_hosts = own.join(", ");
+            }
         }
     })
     .on_hover_text(hint);

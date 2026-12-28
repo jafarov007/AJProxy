@@ -298,7 +298,7 @@ Its **Scope** menu says which hosts may be tested: all but those that you untick
 
 - Several listeners at once, each with its own HTTP version
 - [Transparent listeners](#capture-programs-that-ignore-the-proxy) for programs and devices that do not know a proxy (Linux)
-- Passes chosen hosts through without decrypting them
+- Passes the hosts under **Never decrypt** in Settings through unread, and offers those whose programs refused the certificate
 - Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
 - Keeps the traffic, tabs and marks of each job in a project of its own
@@ -369,7 +369,7 @@ Until you remove it, those programs or devices reach the web only while the list
 
 - The program or device has to trust the CA certificate. If it refuses, AJProxy says so. It does not try to get around pinned certificates.
 - The name of the host comes from the TLS handshake or the `Host` header. A program that sends no name in TLS is shown with the IP address.
-- **Never decrypt these hosts** applies here as well, and other protocols pass through unchanged.
+- **Never decrypt** applies here as well, and other protocols pass through unchanged.
 - For other devices, the listener needs the address `0.0.0.0`, they have to use this computer as their gateway, and a firewall must let them reach the port of the listener.
 - If a rule of your own also catches AJProxy, the connection is closed and the reason shown, instead of going in circles.
 

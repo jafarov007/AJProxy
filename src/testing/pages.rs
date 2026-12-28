@@ -412,6 +412,13 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.click_at(pos2(1150.0, 397.0));
         camera.shoot("13-settings-menu", Some(pos2(1150.0, 397.0)));
         camera.click_at(pos2(700.0, 800.0));
+        camera.app.settings.passthrough_hosts =
+            "*.google.com, *.gstatic.com, *.ytimg.com, bank.example, pay-*.shop.example".into();
+        camera.settle();
+        camera.click("5 hosts");
+        camera.shoot("13-settings-hosts", None);
+        camera.app.settings.passthrough_hosts = "*.bank.example".into();
+        camera.click_at(pos2(700.0, 800.0));
         camera.app.settings.listeners[0].transparent = true;
         camera.shoot("13-settings-transparent", None);
         camera.app.settings.listeners[0].capture_http3 = true;

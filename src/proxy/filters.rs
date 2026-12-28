@@ -32,11 +32,7 @@ impl Default for NoiseFilterFlags {
 }
 
 pub fn update_passthrough_hosts(hosts_csv: &str) {
-    let hosts: Vec<String> = hosts_csv
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let hosts = hosts::split(hosts_csv);
     if let Ok(mut lock) = PASSTHROUGH_HOSTS.lock() {
         *lock = hosts;
     }
