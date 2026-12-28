@@ -3,6 +3,7 @@ use std::sync::Arc;
 use egui::Ui;
 
 use crate::models::HttpEntry;
+use crate::ui::dialog;
 use crate::ui::kit::*;
 
 pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
@@ -21,11 +22,8 @@ pub fn menu(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
 
 /// Asks where to save and reports the outcome as a toast.
 pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOnce() -> String) {
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name(format!("{name}.{extension}"))
-        .add_filter(extension.to_uppercase(), &[extension])
-        .save_file()
-    else {
+    let kind = extension.to_uppercase();
+    let Some(path) = dialog::save(&format!("{name}.{extension}"), (&kind, &[extension])) else {
         return;
     };
     match std::fs::write(&path, content()) {
@@ -36,10 +34,7 @@ pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOn
 
 /// Adds traffic that was exported as JSON to the history.
 pub fn open(ctx: &egui::Context) {
-    let dialog = rfd::FileDialog::new()
-        .set_title("Open exported traffic")
-        .add_filter("JSON", &["json"]);
-    let Some(path) = dialog.pick_file() else {
+    let Some(path) = dialog::open("Open exported traffic", ("JSON", &["json"])) else {
         return;
     };
     let entries = std::fs::read(&path)

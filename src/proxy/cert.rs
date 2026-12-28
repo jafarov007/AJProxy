@@ -23,9 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// Name under which trust stores list the certificate.
 pub const CA_NAME: &str = "AJProxy Root CA";
 
-lazy_static::lazy_static! {
-    static ref ACTIVE: Mutex<Option<Arc<Authority>>> = Mutex::new(None);
-}
+static ACTIVE: Mutex<Option<Arc<Authority>>> = Mutex::new(None);
 
 pub fn get_cert_dir() -> PathBuf {
     home::home_dir()
@@ -273,7 +271,7 @@ fn start_certificate(
 
     let mut serial = BigNum::new()?;
     serial.rand(127, MsbOption::ONE, false)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut cert = X509::builder()?;
     cert.set_version(2)?;
     cert.set_serial_number(serial.to_asn1_integer()?.as_ref())?;
@@ -368,7 +366,7 @@ pub mod tests {
         assert!(accepts(&loaded, &authority, "example.com"));
 
         let error = |paths: &[PathBuf]| Authority::from_files(paths).err().unwrap().to_string();
-        assert!(error(&[cert.clone()]).contains("no private key"));
+        assert!(error(std::slice::from_ref(&cert)).contains("no private key"));
         assert!(error(&[key]).contains("no certificate"));
         let other = dir.join("other.pem");
         fs::write(

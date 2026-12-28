@@ -97,7 +97,7 @@ impl ClientSide for Http2 {
         let is_empty = framing == Framing::Length(0);
         let head = convert::to_response(head)?;
         let stream = self.response.send_response(head, is_empty).map_err(to_io)?;
-        self.stream = Some(stream).filter(|_| !is_empty);
+        self.stream = (!is_empty).then_some(stream);
         Ok(())
     }
 

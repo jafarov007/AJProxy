@@ -120,7 +120,11 @@ fn pair(old: &[String], new: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
     const MAX_CELLS: usize = 2500;
     const MIN_SCORE: f32 = 0.3;
 
-    if old.is_empty() || new.is_empty() || old.len() * new.len() > MAX_CELLS || (old.len(), new.len()) == (1, 1) {
+    if old.is_empty()
+        || new.is_empty()
+        || old.len() * new.len() > MAX_CELLS
+        || (old.len(), new.len()) == (1, 1)
+    {
         let count = old.len().max(new.len());
         return (0..count)
             .map(|i| ((i < old.len()).then_some(i), (i < new.len()).then_some(i)))
@@ -221,8 +225,14 @@ fn word_marks(old: &str, new: &str, state: &ComparerState) -> [Vec<Range<usize>>
             continue;
         }
         for (side, range) in [op.old_range(), op.new_range()].into_iter().enumerate() {
-            let start = tokens[side][..range.start].iter().map(|t| t.len()).sum::<usize>();
-            let length = tokens[side][range.clone()].iter().map(|t| t.len()).sum::<usize>();
+            let start = tokens[side][..range.start]
+                .iter()
+                .map(|t| t.len())
+                .sum::<usize>();
+            let length = tokens[side][range.clone()]
+                .iter()
+                .map(|t| t.len())
+                .sum::<usize>();
             let is_space = texts[side][start..start + length].trim().is_empty();
             if length > 0 && !(state.ignore_whitespace && is_space) {
                 add_mark(&mut marks[side], start..start + length, texts[side]);
@@ -328,7 +338,9 @@ mod tests {
     fn marked(row: &Row) -> [Vec<&str>; 2] {
         [0, 1].map(|i| {
             let side = row.sides[i].as_ref();
-            side.map_or(vec![], |s| s.marks.iter().map(|m| &s.text[m.clone()]).collect())
+            side.map_or(vec![], |s| {
+                s.marks.iter().map(|m| &s.text[m.clone()]).collect()
+            })
         })
     }
 

@@ -117,7 +117,7 @@ a.button { display: inline-block; margin: 16px 0; padding: 10px 18px; border-rad
 <h2>Firefox</h2>
 <p>Settings, Privacy and Security, View Certificates, Authorities, Import.</p>
 <h2>Windows, macOS and Linux</h2>
-<p>On the computer that runs AJProxy, use Trust on this computer in its settings.</p>
+<p>On the computer that runs AJProxy, use Trust in its settings.</p>
 </main>
 </body>
 </html>

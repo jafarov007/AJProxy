@@ -1,0 +1,70 @@
+# Testing
+
+```sh
+tools/test.py            # everything, before every commit
+tools/test.py --quick    # without the finished program in its boxes
+tools/test.py --long     # also half a million random clicks
+```
+
+It ends with an error if something failed **or could not be tested**, and says
+what. `cargo test` alone runs the unit tests and all scenarios.
+
+## What is tested
+
+| | How |
+|---|---|
+| Unit tests | Next to the code that they test. |
+| Scenarios, `src/testing/scenarios` | The real program in a window that only exists in memory. Tests click on what is written there, and look at what is written afterwards. Real `curl` processes and sockets go through the real proxy to servers in the test. Each one runs in a process with an empty home folder. |
+| Looks, `src/testing/looks` | Every page in both looks, compared with small pictures that somebody has approved. One changed letter is noticed. |
+| Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
+| Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
+| Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
+| Other systems | The types of the code for Windows and macOS fit together (`tools/other_systems.py`). Nothing of it is run. |
+
+The boxes have no network and do not see your files. The internet is
+`tools/live/site.py`.
+
+## What is pretended
+
+- **Password for the system store.** `pkexec` is replaced by a script, which
+  runs the real command on copies of the folders, or refuses.
+- **Firefox as a Snap.** The boxes start the program of the Snap with its own
+  libraries, but not through the Snap service.
+- **Window manager.** There is none in the boxes.
+- **Graphics card.** The boxes draw with the processor.
+
+## What is not tested
+
+- **Windows and macOS.** The workflow runs `cargo test` there, but nobody has
+  used the finished program: certificate stores, browsers and dialogs of these
+  systems are untested.
+- Wayland without X11, screens with other scales in the finished program, and
+  screen readers.
+- HTTP/3 and gRPC with programs that others wrote. The tests use servers of
+  the same libraries.
+- Phones as clients.
+
+## When you change something
+
+- **A new function** gets a scenario that uses it the way people do.
+- **A bug** gets a scenario that fails first.
+- **A page that looks different on purpose:** look at the new pictures in
+  `target/scenarios`, then approve them with
+  `NEW_LOOKS=1 SCENARIOS=looks:: cargo test every_scenario`.
+
+`SCENARIOS=repeater cargo test every_scenario` runs only some of them,
+`tools/live/run.py chrome` only one box. A scenario that fails leaves a picture
+of its window in `target/scenarios`, a box in `target/live`.
+
+On Ubuntu, the boxes need
+
+```sh
+sudo apt install bubblewrap weston xwayland xdotool imagemagick tesseract-ocr \
+    libnss3-tools dbus curl python3-pil python3-tk
+```
+
+## Do the tests notice mistakes?
+
+`tools/mistakes.py` puts random mistakes into copies of the program and lists
+those that no test notices. Run it for code that is about to be rewritten, for
+example `tools/mistakes.py src/proxy --minutes 3`, and close the gaps first.

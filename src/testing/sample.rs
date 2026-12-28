@@ -2,13 +2,13 @@
 
 use crate::extensions::{self, Finding, Usage};
 use crate::insight::Counts;
+use crate::intruder::{Attack, AttackType, Plan};
 use crate::models::*;
 use crate::net::Draft;
 use crate::proxy::store::{self, PendingIntercept};
-use crate::intruder::{Attack, AttackType, Plan};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The generator of the design, so that the same bars come out.
 pub struct Random(u32);
@@ -41,7 +41,10 @@ pub const HOSTS: [HostRow; 6] = [
 
 fn waves(x: f64) -> f64 {
     let bump = |at: f64, width: f64| (-((x - at) / width).powi(2)).exp();
-    0.12 + bump(0.16, 0.05) + 0.8 * bump(0.42, 0.07) + 0.55 * bump(0.7, 0.04) + 1.1 * bump(0.97, 0.03)
+    0.12 + bump(0.16, 0.05)
+        + 0.8 * bump(0.42, 0.07)
+        + 0.55 * bump(0.7, 0.04)
+        + 1.1 * bump(0.97, 0.03)
 }
 
 const REFUND: &str = r#"{"amount":129.95,"currency":"EUR","reason":"damaged","notify":true}"#;
@@ -53,24 +56,149 @@ fn pretty(json: &str) -> String {
 
 fn time(ms: i64) -> String {
     let day = 24 * 60 * 60 * 1000;
-    format!("2026-12-27 {}.{:03}", clock(ms % day, true), ms.rem_euclid(1000))
+    format!(
+        "2026-12-27 {}.{:03}",
+        clock(ms % day, true),
+        ms.rem_euclid(1000)
+    )
 }
 
 /// The page load at the top of the history: number, method, host, path,
 /// status, type, size, duration and start.
+#[allow(clippy::type_complexity)]
 const LATEST: [(u32, &str, &str, &str, u16, &str, usize, u64, i64); 12] = [
-    (1284, "POST", "api.acme.test", "/api/orders/1042/refund", 200, "application/json", 112, 42, 1010),
-    (1283, "GET", "auth.acme.test", "/oauth/authorize?client_id=shop", 302, "text/plain", 0, 24, 720),
-    (1282, "GET", "api.acme.test", "/api/invoices/77?expand=lines", 404, "application/json", 61, 19, 500),
-    (1281, "GET", "admin.acme.test", "/reports/daily", 500, "text/html", 512, 918, 490),
-    (1280, "GET", "api.acme.test", "/api/products?page=2", 200, "application/json", 22_528, 271, 431),
-    (1279, "GET", "api.acme.test", "/api/orders/1042", 200, "application/json", 1843, 38, 430),
-    (1278, "GET", "api.acme.test", "/api/profile", 200, "application/json", 304, 51, 428),
-    (1277, "GET", "live.acme.test", "/socket?v=4", 101, "", 0, 12, 425),
-    (1276, "POST", "auth.acme.test", "/oauth/token", 200, "application/json", 1126, 87, 330),
-    (1275, "GET", "cdn.acme.test", "/app/main.css", 200, "text/css", 38_912, 51, 142),
-    (1274, "GET", "cdn.acme.test", "/app/bundle.8f2c.js", 200, "text/javascript", 421_888, 164, 140),
-    (1273, "GET", "shop.acme.test", "/checkout", 200, "text/html", 49_152, 126, 0),
+    (
+        1284,
+        "POST",
+        "api.acme.test",
+        "/api/orders/1042/refund",
+        200,
+        "application/json",
+        112,
+        42,
+        1010,
+    ),
+    (
+        1283,
+        "GET",
+        "auth.acme.test",
+        "/oauth/authorize?client_id=shop",
+        302,
+        "text/plain",
+        0,
+        24,
+        720,
+    ),
+    (
+        1282,
+        "GET",
+        "api.acme.test",
+        "/api/invoices/77?expand=lines",
+        404,
+        "application/json",
+        61,
+        19,
+        500,
+    ),
+    (
+        1281,
+        "GET",
+        "admin.acme.test",
+        "/reports/daily",
+        500,
+        "text/html",
+        512,
+        918,
+        490,
+    ),
+    (
+        1280,
+        "GET",
+        "api.acme.test",
+        "/api/products?page=2",
+        200,
+        "application/json",
+        22_528,
+        271,
+        431,
+    ),
+    (
+        1279,
+        "GET",
+        "api.acme.test",
+        "/api/orders/1042",
+        200,
+        "application/json",
+        1843,
+        38,
+        430,
+    ),
+    (
+        1278,
+        "GET",
+        "api.acme.test",
+        "/api/profile",
+        200,
+        "application/json",
+        304,
+        51,
+        428,
+    ),
+    (
+        1277,
+        "GET",
+        "live.acme.test",
+        "/socket?v=4",
+        101,
+        "",
+        0,
+        12,
+        425,
+    ),
+    (
+        1276,
+        "POST",
+        "auth.acme.test",
+        "/oauth/token",
+        200,
+        "application/json",
+        1126,
+        87,
+        330,
+    ),
+    (
+        1275,
+        "GET",
+        "cdn.acme.test",
+        "/app/main.css",
+        200,
+        "text/css",
+        38_912,
+        51,
+        142,
+    ),
+    (
+        1274,
+        "GET",
+        "cdn.acme.test",
+        "/app/bundle.8f2c.js",
+        200,
+        "text/javascript",
+        421_888,
+        164,
+        140,
+    ),
+    (
+        1273,
+        "GET",
+        "shop.acme.test",
+        "/checkout",
+        200,
+        "text/html",
+        49_152,
+        126,
+        0,
+    ),
 ];
 
 pub fn traffic() -> Vec<HttpEntry> {
@@ -85,7 +213,10 @@ pub fn traffic() -> Vec<HttpEntry> {
         let endpoints = endpoints(host);
         let mut index = 0;
         for (class, count) in counts.into_iter().enumerate() {
-            let choices: Vec<_> = endpoints.iter().filter(|e| crate::theme::status_class(e.2) == class).collect();
+            let choices: Vec<_> = endpoints
+                .iter()
+                .filter(|e| crate::theme::status_class(e.2) == class)
+                .collect();
             let weight: u32 = choices.iter().map(|e| e.3).sum();
             for i in 0..count {
                 let mut at = (i * 7919) % weight.max(1);
@@ -101,7 +232,13 @@ pub fn traffic() -> Vec<HttpEntry> {
                     .unwrap_or(("GET", "/", [200, 302, 404, 500, 0][class], 1));
                 let x = loop {
                     let x = random.next();
-                    if random.next() * 1.4 < if host == "admin.acme.test" { 1.0 } else { waves(x) } {
+                    if random.next() * 1.4
+                        < if host == "admin.acme.test" {
+                            1.0
+                        } else {
+                            waves(x)
+                        }
+                    {
                         break x;
                     }
                 };
@@ -124,9 +261,18 @@ pub fn traffic() -> Vec<HttpEntry> {
                     path: path.replace("{id}", &id) + query,
                     status_code: status,
                     content_type: if status == 0 { "" } else { "application/json" }.into(),
-                    length: if status == 0 { 0 } else { bytes / total.max(1) as usize },
+                    length: if status == 0 {
+                        0
+                    } else {
+                        bytes / total.max(1) as usize
+                    },
                     duration_ms: if status == 0 { 30_000 } else { duration_ms },
-                    error: if status == 0 { "timed out after 30 s" } else { "" }.into(),
+                    error: if status == 0 {
+                        "timed out after 30 s"
+                    } else {
+                        ""
+                    }
+                    .into(),
                     ..Default::default()
                 });
             }
@@ -152,7 +298,9 @@ pub fn traffic() -> Vec<HttpEntry> {
         entry.id = i as u32 + 1;
     }
     let first = (14 * 3600 + 32 * 60) * 1000 + 6_900;
-    for (id, method, host, path, status_code, kind, length, duration_ms, at) in LATEST.into_iter().rev() {
+    for (id, method, host, path, status_code, kind, length, duration_ms, at) in
+        LATEST.into_iter().rev()
+    {
         entries.push(HttpEntry {
             id,
             timestamp: time(first + at),
@@ -172,7 +320,7 @@ pub fn traffic() -> Vec<HttpEntry> {
         fill(entry);
         if entry.id == 1276 {
             let token = token().replace("Bearer%20", "");
-            entry.response_body = format!("{{\"access_token\":\"{token}\"}}").into_bytes().into();
+            entry.response_body = format!("{{\"access_token\":\"{token}\"}}").into_bytes();
         }
     }
     entries
@@ -211,9 +359,22 @@ fn endpoints(host: &str) -> &'static [(&'static str, &'static str, u16, u32)] {
             ("GET", "/reports/daily", 500, 9),
             ("POST", "/reports/export", 500, 12),
         ],
-        "live.acme.test" => &[("GET", "/presence", 200, 37), ("GET", "/socket", 0, 2), ("GET", "/socket", 404, 2)],
-        "cdn.acme.test" => &[("GET", "/app/config.json", 200, 198), ("GET", "/app/latest", 302, 4), ("GET", "/app/old", 404, 2)],
-        _ => &[("GET", "/checkout", 200, 100), ("GET", "/cart", 200, 171), ("GET", "/login", 302, 45), ("GET", "/old", 404, 2)],
+        "live.acme.test" => &[
+            ("GET", "/presence", 200, 37),
+            ("GET", "/socket", 0, 2),
+            ("GET", "/socket", 404, 2),
+        ],
+        "cdn.acme.test" => &[
+            ("GET", "/app/config.json", 200, 198),
+            ("GET", "/app/latest", 302, 4),
+            ("GET", "/app/old", 404, 2),
+        ],
+        _ => &[
+            ("GET", "/checkout", 200, 100),
+            ("GET", "/cart", 200, 171),
+            ("GET", "/login", 302, 45),
+            ("GET", "/old", 404, 2),
+        ],
     }
 }
 
@@ -274,13 +435,55 @@ pub fn findings() {
         count,
     };
     extensions::output().findings = vec![
-        finding("high", "AWS access key", "cdn.acme.test/app/bundle.8f2c.js", 1274, 1),
-        finding("high", "Private key", "admin.acme.test/reports/daily", 1281, 9),
-        finding("medium", "Cookie without Secure", "shop.acme.test/checkout", 1273, 41),
-        finding("medium", "No content security policy", "shop.acme.test/checkout", 1273, 212),
-        finding("low", "No referrer policy", "auth.acme.test/oauth/authorize", 1283, 62),
-        finding("low", "Cookie without SameSite", "api.acme.test/api/profile", 1278, 47),
-        finding("low", "Server names its version", "admin.acme.test/login", 311, 2),
+        finding(
+            "high",
+            "AWS access key",
+            "cdn.acme.test/app/bundle.8f2c.js",
+            1274,
+            1,
+        ),
+        finding(
+            "high",
+            "Private key",
+            "admin.acme.test/reports/daily",
+            1281,
+            9,
+        ),
+        finding(
+            "medium",
+            "Cookie without Secure",
+            "shop.acme.test/checkout",
+            1273,
+            41,
+        ),
+        finding(
+            "medium",
+            "No content security policy",
+            "shop.acme.test/checkout",
+            1273,
+            212,
+        ),
+        finding(
+            "low",
+            "No referrer policy",
+            "auth.acme.test/oauth/authorize",
+            1283,
+            62,
+        ),
+        finding(
+            "low",
+            "Cookie without SameSite",
+            "api.acme.test/api/profile",
+            1278,
+            47,
+        ),
+        finding(
+            "low",
+            "Server names its version",
+            "admin.acme.test/login",
+            311,
+            2,
+        ),
     ];
     let mut output = extensions::output();
     for finding in &mut output.findings[2..] {
@@ -301,7 +504,8 @@ pub fn findings() {
 pub fn installed() -> Vec<Arc<extensions::Extension>> {
     let mut list = extensions::load();
     list.retain(|extension| extension.is_built_in);
-    let source = "// name: My extension\n// version: 0.3\n// author: jafarov\nfn on_request(request) {}";
+    let source =
+        "// name: My extension\n// version: 0.3\n// author: jafarov\nfn on_request(request) {}";
     list.push(Arc::new(extensions::Extension::new("mine", source, false)));
     list
 }
@@ -371,7 +575,7 @@ pub fn held(edits: &mut std::collections::HashMap<u32, Draft>) {
             response_status: is_response.then_some(302),
             draft,
             responder: Default::default(),
-            since: Instant::now() - Duration::from_secs(seconds),
+            since: still() - Duration::from_secs(seconds),
         });
     }
 }
@@ -407,7 +611,10 @@ pub fn sends(tab: &mut RepeaterTab) {
         (("", ""), answer("200 OK", ACCEPTED, None, 42)),
         (("129.95", "1.5"), answer("200 OK", &partly, None, 47)),
         (("129.95", "-5"), answer("422 Unprocessable", bad, None, 16)),
-        (("Cookie: session=9f1c2e7ab04d; region=eu\r\n", ""), answer("401 Unauthorized", denied, None, 9)),
+        (
+            ("Cookie: session=9f1c2e7ab04d; region=eu\r\n", ""),
+            answer("401 Unauthorized", denied, None, 9),
+        ),
         (("1042", "1043"), answer("200 OK", &other, None, 51)),
         (("EUR", "USD"), answer("500 Internal", "{}", Some(512), 611)),
     ];
@@ -467,14 +674,19 @@ pub fn attack(state: &mut BruteForceState) {
         };
         state.results.push(BruteResult {
             id: index + 1,
-            payloads: plan.payloads_of(index).into_iter().map(|p| p.map(String::from)).collect(),
+            payloads: plan
+                .payloads_of(index)
+                .into_iter()
+                .map(|p| p.map(String::from))
+                .collect(),
             status_code: status,
             length,
             duration_ms,
             request: plan.request(index),
             response: Ok(crate::net::Response {
                 head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
-                body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#.to_vec(),
+                body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#
+                    .to_vec(),
             }),
         });
     }
@@ -482,23 +694,29 @@ pub fn attack(state: &mut BruteForceState) {
     state.set_names = vec!["Users".into(), "Passwords".into()];
     state.plan = Some(Arc::new(plan));
     state.selected = Some(132);
-    state.started = Some(Instant::now() - Duration::from_millis(26_500));
+    state.started = Some(still() - Duration::from_millis(26_500));
     state.attack = Some(Attack::idle(360));
 }
 
 /// An encoded header with a token that ends in an hour.
 pub fn token() -> String {
     use crate::codec::base64::encode_url;
-    let time = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
-    let time = time.and_hms_opt(14, 32, 7).unwrap().and_local_timezone(chrono::Local);
-    let issued = time.unwrap().timestamp();
+    let time = jiff::civil::date(2026, 12, 27).at(14, 32, 7, 0);
+    let issued = time
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .unwrap()
+        .timestamp()
+        .as_second();
     let claims = format!(
         r#"{{"sub":"42","role":"support","iat":{issued},"exp":{},"scope":"orders:read refunds:write"}}"#,
         issued + 3600
     );
     let head = encode_url(br#"{"alg":"HS256","typ":"JWT"}"#);
     let signature = "Zk9xR0pWb2h4T3BqU2JtN3dOZTFhY1Eq8vLr0sXcTmA";
-    format!("Bearer%20{head}.{}.{signature}", encode_url(claims.as_bytes()))
+    format!(
+        "Bearer%20{head}.{}.{signature}",
+        encode_url(claims.as_bytes())
+    )
 }
 
 /// Two answers for the same order.
@@ -508,7 +726,10 @@ pub fn answers() -> [String; 2] {
     let right = format!("{start}  \"status\": \"accepted\",\n  \"approved_by\": \"auto\",\n  \"refund_id\": \"rf_58213\",\n  \"currency\": \"EUR\",\n  \"customer\": 42,\n  \"balance_after\": 0,\n  \"lines\": 3\n}}");
     let head = "HTTP/2 200 OK\ncontent-type: application/json\ncache-control: no-store\n";
     [
-        format!("{head}x-role: support\ncontent-length: {}\n\n{left}", left.len()),
+        format!(
+            "{head}x-role: support\ncontent-length: {}\n\n{left}",
+            left.len()
+        ),
         format!("{head}content-length: {}\n\n{right}", right.len()),
     ]
 }
@@ -540,7 +761,13 @@ fn frame(connection: u32, line: (bool, &str, i64), time: &mut i64) -> WsFrameEnt
         }
         text => (WsOpcode::Text, text.as_bytes().to_vec()),
     };
-    let raw = WsRawFrame { fin: true, reserved: 0, opcode_u8: opcode.code(), mask_key: None, payload };
+    let raw = WsRawFrame {
+        fin: true,
+        reserved: 0,
+        opcode_u8: opcode.code(),
+        mask_key: None,
+        payload,
+    };
     let direction = match is_up {
         true => WsDirection::ClientToServer,
         false => WsDirection::ServerToClient,
@@ -548,7 +775,11 @@ fn frame(connection: u32, line: (bool, &str, i64), time: &mut i64) -> WsFrameEnt
     let mut entry = WsFrameEntry::new(connection, direction, &raw);
     *time += gap;
     let (seconds, millis) = (*time / 1000, *time % 1000);
-    entry.timestamp = format!("2026-12-27 14:{:02}:{:02}.{millis:03}", 30 + seconds / 60, seconds % 60);
+    entry.timestamp = format!(
+        "2026-12-27 14:{:02}:{:02}.{millis:03}",
+        30 + seconds / 60,
+        seconds % 60
+    );
     entry
 }
 
@@ -577,17 +808,37 @@ pub fn sockets() -> (u32, u64) {
     let mut answer = 0;
     for (i, line) in [
         (true, r#"{"type":"subscribe","channel":"orders"}"#, 0),
-        (false, r#"{"type":"subscribed","channel":"orders","seq":1}"#, 18),
-        (false, r#"{"type":"order","id":1042,"status":"paid","total":129.95}"#, 640),
+        (
+            false,
+            r#"{"type":"subscribed","channel":"orders","seq":1}"#,
+            18,
+        ),
+        (
+            false,
+            r#"{"type":"order","id":1042,"status":"paid","total":129.95}"#,
+            640,
+        ),
         (true, r#"{"type":"ack","seq":2}"#, 3),
         (false, "Binary", 2100),
         (false, "Ping", 5000),
         (true, "Pong", 1),
-        (true, r#"{"type":"refund","order":1042,"amount":129.95}"#, 1300),
-        (false, r#"{"type":"refund","id":"rf_58213","status":"accepted"}"#, 44),
+        (
+            true,
+            r#"{"type":"refund","order":1042,"amount":129.95}"#,
+            1300,
+        ),
+        (
+            false,
+            r#"{"type":"refund","id":"rf_58213","status":"accepted"}"#,
+            44,
+        ),
         (false, r#"{"type":"balance","customer":42,"value":0}"#, 2),
         (true, r#"{"type":"ack","seq":5}"#, 3),
-        (false, r#"{"type":"order","id":1043,"status":"new","total":18.5}"#, 910),
+        (
+            false,
+            r#"{"type":"order","id":1043,"status":"new","total":18.5}"#,
+            910,
+        ),
         (true, r#"{"type":"subscribe","channel":"stock"}"#, 2600),
         (false, r#"{"type":"stock","sku":"AC-118","left":4}"#, 21),
         (false, r#"{"type":"stock","sku":"AC-118","left":3}"#, 780),
@@ -596,8 +847,16 @@ pub fn sockets() -> (u32, u64) {
         (false, r#"{"type":"unsubscribed","channel":"stock"}"#, 16),
         (false, "Ping", 5000),
         (true, "Pong", 1),
-        (true, r#"{"type":"refund","order":1043,"amount":18.5}"#, 2200),
-        (false, r#"{"type":"error","code":403,"message":"not your order"}"#, 9),
+        (
+            true,
+            r#"{"type":"refund","order":1043,"amount":18.5}"#,
+            2200,
+        ),
+        (
+            false,
+            r#"{"type":"error","code":403,"message":"not your order"}"#,
+            9,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -614,12 +873,23 @@ pub fn sockets() -> (u32, u64) {
 pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
     let mut queue = store::PENDING_WS_FRAMES.lock().unwrap();
     for (is_up, opcode_u8, payload, seconds) in [
-        (true, 1, &br#"{"type":"refund","order":1042,"amount":129.95}"#[..], 9),
+        (
+            true,
+            1,
+            &br#"{"type":"refund","order":1042,"amount":129.95}"#[..],
+            9,
+        ),
         (false, 1, br#"{"type":"order","id":1044,"status":"new"}"#, 8),
         (true, 1, br#"{"type":"ack","seq":9}"#, 8),
         (false, 2, b"\x08\x96\x01\x12\x07test", 2),
     ] {
-        let frame = WsRawFrame { fin: true, reserved: 0, opcode_u8, mask_key: None, payload: payload.to_vec() };
+        let frame = WsRawFrame {
+            fin: true,
+            reserved: 0,
+            opcode_u8,
+            mask_key: None,
+            payload: payload.to_vec(),
+        };
         let id = store::next_ws_frame_id();
         if seconds == 9 {
             let mut draft = WsDraft::of(&frame);
@@ -629,10 +899,14 @@ pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
         queue.push(store::PendingWsFrame {
             id,
             connection_id,
-            direction: if is_up { WsDirection::ClientToServer } else { WsDirection::ServerToClient },
+            direction: if is_up {
+                WsDirection::ClientToServer
+            } else {
+                WsDirection::ServerToClient
+            },
             frame,
             responder: Arc::default(),
-            since: Instant::now() - Duration::from_secs(seconds),
+            since: still() - Duration::from_secs(seconds),
         });
     }
 }
@@ -646,17 +920,35 @@ pub fn conversation() -> Vec<WsRepeaterTab> {
     let mut time = 0;
     for line in [
         (true, r#"{"type":"subscribe","channel":"orders"}"#, 0),
-        (false, r#"{"type":"subscribed","channel":"orders","seq":1}"#, 17),
+        (
+            false,
+            r#"{"type":"subscribed","channel":"orders","seq":1}"#,
+            17,
+        ),
         (true, r#"{"type":"refund","order":1042,"amount":1.5}"#, 900),
-        (false, r#"{"type":"refund","id":"rf_58214","status":"accepted"}"#, 46),
+        (
+            false,
+            r#"{"type":"refund","id":"rf_58214","status":"accepted"}"#,
+            46,
+        ),
         (true, r#"{"type":"refund","order":1042,"amount":-5}"#, 900),
-        (false, r#"{"type":"error","code":422,"message":"amount must be positive"}"#, 8),
+        (
+            false,
+            r#"{"type":"error","code":422,"message":"amount must be positive"}"#,
+            8,
+        ),
         (true, message, 900),
-        (false, r#"{"type":"refund","id":"rf_58215","status":"accepted"}"#, 52),
+        (
+            false,
+            r#"{"type":"refund","id":"rf_58215","status":"accepted"}"#,
+            52,
+        ),
     ] {
         tab.log.push(WsLogLine::Message(frame(0, line, &mut time)));
     }
-    let mut other = WsRepeaterTab::default();
-    other.name = "Presence".into();
+    let other = WsRepeaterTab {
+        name: "Presence".into(),
+        ..Default::default()
+    };
     vec![tab, other]
 }

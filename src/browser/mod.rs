@@ -152,6 +152,8 @@ fn chrome_args(proxy: &Proxy, profile: &Path, url: &str) -> Result<Vec<String>, 
         "--no-default-browser-check".into(),
         // QUIC would go around the proxy.
         "--disable-quic".into(),
+        // Otherwise a locked keyring asks for a password before any page loads.
+        "--password-store=basic".into(),
         url.into(),
     ])
 }

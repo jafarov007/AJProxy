@@ -7,14 +7,19 @@ use egui::{
 use std::sync::Arc;
 
 pub use super::icons::icon;
+pub use super::icons::icon_fill;
 pub use super::toast::{copy, toast, toast_error};
 pub use crate::theme::{font, mix, pal, status_class, status_text, W};
-pub use super::icons::icon_fill;
 
 // ── Places ────────────────────────────────────────────────────────
 
 /// A `Ui` for exactly this space.
-pub fn place<R>(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn place<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl std::hash::Hash,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let mut child = ui.child_ui_with_id_source(rect, Layout::top_down(Align::Min), id);
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = Vec2::ZERO;
@@ -74,7 +79,14 @@ pub fn ranges(space: Rangef, sizes: &[f32], gap: f32) -> Vec<Rangef> {
 
 /// Two parts with a border that can be dragged. `first` is the size of the
 /// first part as long as nobody dragged it, below one a share of the space.
-pub fn draggable(ui: &mut Ui, id: &str, rect: Rect, vertical: bool, first: f32, min: f32) -> [Rect; 2] {
+pub fn draggable(
+    ui: &mut Ui,
+    id: &str,
+    rect: Rect,
+    vertical: bool,
+    first: f32,
+    min: f32,
+) -> [Rect; 2] {
     let id = Id::new(("divider", id));
     let gap = if vertical { pal().gap } else { gap_x() };
     let (start, length) = if vertical {
@@ -88,7 +100,12 @@ pub fn draggable(ui: &mut Ui, id: &str, rect: Rect, vertical: bool, first: f32, 
         share if share < 1.0 => ((length - gap) * share).round(),
         size => size,
     };
-    let limit = |size: f32| size.clamp(min.min(length / 2.0), (length - gap - min).max(length / 2.0));
+    let limit = |size: f32| {
+        size.clamp(
+            min.min(length / 2.0),
+            (length - gap - min).max(length / 2.0),
+        )
+    };
     let size = limit(moved.map_or(first, |share| share * length));
     let line = |size: f32| {
         let (a, b) = (start + size - 1.0, start + size + gap + 1.0);
@@ -141,7 +158,12 @@ pub fn draggable(ui: &mut Ui, id: &str, rect: Rect, vertical: bool, first: f32, 
 // ── Panes ─────────────────────────────────────────────────────────
 
 /// A white card, or in the dark look a part of the window behind a line.
-pub fn pane<R>(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn pane<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl std::hash::Hash,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let p = pal();
     card(ui, rect);
     if p.gap == 0.0 {
@@ -244,12 +266,21 @@ impl Tone {
 
 /// The title of a pane with controls on the right. Requests and responses
 /// are told apart by the line around their title. Returns what is below.
-pub fn header(ui: &mut Ui, rect: Rect, title: &str, tone: Tone, right: impl FnOnce(&mut Ui)) -> Rect {
+pub fn header(
+    ui: &mut Ui,
+    rect: Rect,
+    title: &str,
+    tone: Tone,
+    right: impl FnOnce(&mut Ui),
+) -> Rect {
     let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + 40.0);
     let galley = layout(ui, title, font(W::Wide, 13.5), pal().t0);
     let shift = if tone == Tone::Plain { 0.0 } else { 2.0 };
     let width = galley.size().x;
-    let at = pos2(bar.left() + 18.0, bar.center().y + shift - galley.size().y / 2.0);
+    let at = pos2(
+        bar.left() + 18.0,
+        bar.center().y + shift - galley.size().y / 2.0,
+    );
     ui.painter().galley(at, galley, pal().t0);
     if tone != Tone::Plain {
         let turn = bar.left() + 18.0 + width + 24.0 - 12.0;
@@ -276,14 +307,20 @@ pub fn header(ui: &mut Ui, rect: Rect, title: &str, tone: Tone, right: impl FnOn
 
 pub fn hline(ui: &Ui, x: Rangef, y: f32) {
     let y = ui.painter().round_to_pixel(y);
-    ui.painter()
-        .rect_filled(Rect::from_x_y_ranges(x, y..=y + line_width(ui)), Rounding::ZERO, pal().line);
+    ui.painter().rect_filled(
+        Rect::from_x_y_ranges(x, y..=y + line_width(ui)),
+        Rounding::ZERO,
+        pal().line,
+    );
 }
 
 pub fn vline(ui: &Ui, x: f32, y: Rangef) {
     let x = ui.painter().round_to_pixel(x);
-    ui.painter()
-        .rect_filled(Rect::from_x_y_ranges(x..=x + line_width(ui), y), Rounding::ZERO, pal().line);
+    ui.painter().rect_filled(
+        Rect::from_x_y_ranges(x..=x + line_width(ui), y),
+        Rounding::ZERO,
+        pal().line,
+    );
 }
 
 /// One point in whole pixels, as lines between two pixels look blurred.
@@ -301,7 +338,10 @@ pub fn layout(ui: &Ui, text: impl Into<String>, font: FontId, color: Color32) ->
 /// One line that ends with … when there is no room for all of it.
 pub fn layout_cut(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
     // Laying out a whole body for one line would be slow.
-    let end = text.char_indices().nth(600).map_or(text.len(), |(at, _)| at);
+    let end = text
+        .char_indices()
+        .nth(600)
+        .map_or(text.len(), |(at, _)| at);
     let line = text[..end].replace(['\r', '\n', '\t'], " ");
     let mut job = egui::text::LayoutJob::simple_singleline(line, font, color);
     job.wrap.max_width = width.max(8.0);
@@ -311,7 +351,13 @@ pub fn layout_cut(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32)
 }
 
 /// Text as a control in a row.
-pub fn label(ui: &mut Ui, text: impl Into<String>, weight: W, size: f32, color: Color32) -> Response {
+pub fn label(
+    ui: &mut Ui,
+    text: impl Into<String>,
+    weight: W,
+    size: f32,
+    color: Color32,
+) -> Response {
     let galley = layout(ui, text, font(weight, size), color);
     galley_label(ui, galley)
 }
@@ -331,7 +377,11 @@ pub fn muted(ui: &mut Ui, text: impl Into<String>) -> Response {
 pub fn text_link(ui: &mut Ui, text: &str) -> Response {
     let galley = layout(ui, text, font(W::Regular, 12.0), pal().t2);
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
-    let color = if response.hovered() { pal().t0 } else { pal().t2 };
+    let color = if response.hovered() {
+        pal().t0
+    } else {
+        pal().t2
+    };
     ui.painter()
         .galley_with_override_text_color(rect.min, galley, color);
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -352,7 +402,13 @@ pub fn filter_chip(ui: &mut Ui, text: &str) -> bool {
         .rect_filled(rect, Rounding::same(p.radius), fill);
     let at = pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, p.t0);
-    glyph(ui, pos2(rect.right() - 13.0, rect.center().y), icon::X, 12.0, p.t1);
+    glyph(
+        ui,
+        pos2(rect.right() - 13.0, rect.center().y),
+        icon::X,
+        12.0,
+        p.t1,
+    );
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Remove this filter")
@@ -368,7 +424,9 @@ pub fn paragraph(ui: &mut Ui, at: Pos2, width: f32, text: &str, size: f32, color
     // A browser does not count the space at the end of a line.
     let room = width + 4.0;
     let mut job = egui::text::LayoutJob::simple(text.into(), font(W::Regular, size), color, room);
-    job.sections.iter_mut().for_each(|s| s.format.line_height = Some(size * 1.35));
+    job.sections
+        .iter_mut()
+        .for_each(|s| s.format.line_height = Some(size * 1.35));
     let galley = ui.fonts(|f| f.layout_job(job));
     let height = galley.size().y;
     ui.painter().galley(at, galley, color);
@@ -388,14 +446,24 @@ pub fn cell(ui: &Ui, rect: Rect, align: Align, text: &str, font: FontId, color: 
 
 pub fn glyph(ui: &Ui, center: Pos2, glyph: &str, size: f32, color: Color32) {
     let center = center - vec2(0.0, size * 0.045);
-    ui.painter()
-        .text(center, Align2::CENTER_CENTER, glyph, font(W::Icon, size), color);
+    ui.painter().text(
+        center,
+        Align2::CENTER_CENTER,
+        glyph,
+        font(W::Icon, size),
+        color,
+    );
 }
 
 pub fn glyph_fill(ui: &Ui, center: Pos2, glyph: &str, size: f32, color: Color32) {
     let center = center - vec2(0.0, size * 0.045);
-    ui.painter()
-        .text(center, Align2::CENTER_CENTER, glyph, font(W::IconFill, size), color);
+    ui.painter().text(
+        center,
+        Align2::CENTER_CENTER,
+        glyph,
+        font(W::IconFill, size),
+        color,
+    );
 }
 
 /// An icon as a control in a row.
@@ -431,7 +499,14 @@ pub fn status_label(code: u16) -> String {
 
 pub fn status(ui: &Ui, rect: Rect, code: u16) {
     let font = font(W::MonoBold, 12.5);
-    cell(ui, rect, Align::Min, &status_label(code), font, status_text(code));
+    cell(
+        ui,
+        rect,
+        Align::Min,
+        &status_label(code),
+        font,
+        status_text(code),
+    );
 }
 
 pub fn status_in_row(ui: &mut Ui, code: u16) -> Response {
@@ -443,7 +518,7 @@ pub fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -598,7 +673,15 @@ impl Widget for Btn {
         };
         let mut text = text;
         if !self.enabled {
-            text = mix(text, if fill == Color32::TRANSPARENT { p.panel } else { fill }, 0.55);
+            text = mix(
+                text,
+                if fill == Color32::TRANSPARENT {
+                    p.panel
+                } else {
+                    fill
+                },
+                0.55,
+            );
         }
         let galley = layout(ui, self.text.clone(), font(weight, size), text);
         let only_icon = self.text.is_empty() && !self.has_caret;
@@ -659,14 +742,25 @@ impl Widget for Btn {
             x += width + 6.0;
         }
         if self.has_caret {
-            glyph(ui, pos2(x + 7.5, rect.center().y), icon::CARET_DOWN, 15.0, text);
+            glyph(
+                ui,
+                pos2(x + 7.5, rect.center().y),
+                icon::CARET_DOWN,
+                15.0,
+                text,
+            );
         }
         response.on_hover_cursor(CursorIcon::PointingHand)
     }
 }
 
 /// Exclusive choices side by side. Returns whether another one was picked.
-pub fn seg<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], small: bool) -> bool {
+pub fn seg<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+    small: bool,
+) -> bool {
     let p = pal();
     let (height, pad, size) = if small {
         (25.0, 8.0, 12.0)
@@ -680,7 +774,11 @@ pub fn seg<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str
             layout(ui, *text, font(W::Button, size), color)
         })
         .collect();
-    let width = texts.iter().map(|t| t.size().x + 2.0 * pad + 1.0).sum::<f32>() + 5.0;
+    let width = texts
+        .iter()
+        .map(|t| t.size().x + 2.0 * pad + 1.0)
+        .sum::<f32>()
+        + 5.0;
     let (rect, whole) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter()
         .rect_filled(rect, Rounding::same(p.radius), p.raise);
@@ -706,8 +804,11 @@ pub fn seg<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str
             let line = Stroke::new(1.5_f32, if is_on { p.res } else { p.t0 });
             ui.painter().rect_stroke(part, rounding, line);
         }
-        ui.painter()
-            .galley_with_override_text_color(part.center() - galley.size() / 2.0, galley, color);
+        ui.painter().galley_with_override_text_color(
+            part.center() - galley.size() / 2.0,
+            galley,
+            color,
+        );
         if response.clicked() && !is_on {
             *value = options[i].0.clone();
             changed = true;
@@ -738,7 +839,11 @@ pub fn toggle_with(ui: &mut Ui, on: &mut bool, warm: bool, text: &str, gap: f32)
     let painter = ui.painter();
     painter.rect_filled(track, Rounding::same(9.0), mix(p.line2, full, t));
     if response.has_focus() {
-        painter.rect_stroke(track.expand(2.0), Rounding::same(11.0), Stroke::new(1.5_f32, p.t0));
+        painter.rect_stroke(
+            track.expand(2.0),
+            Rounding::same(11.0),
+            Stroke::new(1.5_f32, p.t0),
+        );
     }
     let x = egui::lerp(track.left() + 9.0..=track.left() + 23.0, t);
     painter.circle_filled(pos2(x, track.center().y), 6.0, p.panel);
@@ -790,7 +895,10 @@ fn check_with(ui: &mut Ui, on: &mut bool, text: &str, round: bool) -> Response {
     if response.has_focus() {
         painter.rect_stroke(square.expand(2.5), rounding, Stroke::new(1.5_f32, p.t0));
     }
-    let at = pos2(square.right() + gap, rect.center().y - galley.size().y / 2.0);
+    let at = pos2(
+        square.right() + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
     painter.galley(at, galley, color);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -858,7 +966,13 @@ impl<'a> Field<'a> {
         box_around(ui, rect, has_focus, around.hovered(), self.is_wrong);
         let mut inner = rect.shrink2(vec2(pad, 0.0));
         if let Some(icon) = self.icon {
-            glyph(ui, pos2(inner.left() + 7.0, rect.center().y), icon, 14.0, pal().t2);
+            glyph(
+                ui,
+                pos2(inner.left() + 7.0, rect.center().y),
+                icon,
+                14.0,
+                pal().t2,
+            );
             inner.min.x += 21.0;
         }
         let can_clear = self.is_search && !value.is_empty();
@@ -928,13 +1042,20 @@ pub fn number(ui: &mut Ui, width: f32, value: egui::DragValue) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
     let hovered = ui.rect_contains_pointer(rect);
     let slot = ui.painter().add(Shape::Noop);
-    let mut inner = ui.child_ui(rect.shrink2(vec2(6.0, 3.0)), Layout::left_to_right(Align::Center).with_main_align(Align::Min));
+    let mut inner = ui.child_ui(
+        rect.shrink2(vec2(6.0, 3.0)),
+        Layout::left_to_right(Align::Center).with_main_align(Align::Min),
+    );
     let style = inner.style_mut();
     style.override_font_id = Some(font(W::Regular, 13.0));
     style.spacing.button_padding = vec2(3.0, 2.0);
     style.spacing.interact_size = vec2(width - 12.0, 20.0);
     let widgets = &mut style.visuals.widgets;
-    for visuals in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+    for visuals in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
         visuals.weak_bg_fill = Color32::TRANSPARENT;
         visuals.bg_fill = Color32::TRANSPARENT;
         visuals.bg_stroke = Stroke::NONE;
@@ -965,16 +1086,33 @@ pub fn pick(
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let id = ui.id().with(id);
     let is_open = ui.memory(|m| m.is_popup_open(id));
-    box_around(ui, rect, is_open || response.has_focus(), response.hovered(), false);
+    box_around(
+        ui,
+        rect,
+        is_open || response.has_focus(),
+        response.hovered(),
+        false,
+    );
     let at = pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, color);
-    glyph(ui, pos2(rect.right() - pad - 7.0, rect.center().y), icon::CARET_DOWN, 14.0, p.t2);
+    glyph(
+        ui,
+        pos2(rect.right() - pad - 7.0, rect.center().y),
+        icon::CARET_DOWN,
+        14.0,
+        p.t2,
+    );
     popup(ui, id, &response, rect.width(), list);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A button that opens a list.
-pub fn menu(ui: &mut Ui, id: impl std::hash::Hash, button: Btn, list: impl FnOnce(&mut Ui)) -> Response {
+pub fn menu(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    button: Btn,
+    list: impl FnOnce(&mut Ui),
+) -> Response {
     let id = ui.id().with(id);
     let response = ui.add(button);
     popup(ui, id, &response, 0.0, list);
@@ -986,16 +1124,28 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
     if opener.clicked() {
         ctx.memory_mut(|m| m.toggle_popup(id));
     }
+    let width_id = id.with("width");
     if !ctx.memory(|m| m.is_popup_open(id)) {
+        ctx.data_mut(|d| d.remove::<f32>(width_id));
         return;
     }
+    let min_width = (min_width - 12.0).max(120.0);
+    // Entries are as wide as the widest one, which the last frame has found.
+    let width = ctx.data(|d| d.get_temp(width_id)).unwrap_or(min_width);
+    ctx.data_mut(|d| d.insert_temp(item_width_id(), width));
     let screen = ctx.screen_rect();
     let below = screen.bottom() - opener.rect.bottom() > 220.0;
     let (pivot, at) = match (below, opener.rect.left() < screen.right() - 300.0) {
         (true, true) => (Align2::LEFT_TOP, opener.rect.left_bottom() + vec2(0.0, 4.0)),
-        (true, false) => (Align2::RIGHT_TOP, opener.rect.right_bottom() + vec2(0.0, 4.0)),
+        (true, false) => (
+            Align2::RIGHT_TOP,
+            opener.rect.right_bottom() + vec2(0.0, 4.0),
+        ),
         (false, true) => (Align2::LEFT_BOTTOM, opener.rect.left_top() - vec2(0.0, 4.0)),
-        (false, false) => (Align2::RIGHT_BOTTOM, opener.rect.right_top() - vec2(0.0, 4.0)),
+        (false, false) => (
+            Align2::RIGHT_BOTTOM,
+            opener.rect.right_top() - vec2(0.0, 4.0),
+        ),
     };
     let area = egui::Area::new(id)
         .order(egui::Order::Foreground)
@@ -1004,11 +1154,19 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
         .pivot(pivot)
         .show(ctx, |ui| {
             popup_frame().show(ui, |ui| {
-                ui.set_min_width((min_width - 12.0).max(120.0));
+                ui.set_min_width(min_width);
                 ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
-                ScrollArea::vertical().max_height(360.0).show(ui, list);
+                let size = ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, list)
+                    .content_size;
+                if size.x > width {
+                    ctx.data_mut(|d| d.insert_temp(width_id, size.x));
+                    ctx.request_repaint();
+                }
             });
         });
+    ctx.data_mut(|d| d.remove::<f32>(item_width_id()));
     let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
         && ctx
             .input(|i| i.pointer.interact_pos())
@@ -1016,6 +1174,10 @@ fn popup(ui: &Ui, id: Id, opener: &Response, min_width: f32, list: impl FnOnce(&
     if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         ctx.memory_mut(|m| m.close_popup());
     }
+}
+
+fn item_width_id() -> Id {
+    Id::new("item_width")
 }
 
 pub fn popup_frame() -> egui::Frame {
@@ -1058,18 +1220,30 @@ pub fn item_icon(ui: &mut Ui, glyph: &'static str, text: &str, keys: &str) -> bo
 
 fn item_with(ui: &mut Ui, icon_left: Option<&str>, text: &str, on: bool, keys: &str) -> Response {
     let p = pal();
-    let galley = layout(ui, text, font(if on { W::Semi } else { W::Regular }, 13.0), p.t0);
+    let galley = layout(
+        ui,
+        text,
+        font(if on { W::Semi } else { W::Regular }, 13.0),
+        p.t0,
+    );
     let keys = layout(ui, keys, font(W::Regular, 12.0), p.t2);
     let left = if icon_left.is_some() { 30.0 } else { 9.0 };
     let wanted = left + galley.size().x + 30.0 + keys.size().x;
-    let width = wanted.max(ui.available_width().min(600.0));
+    let room = ui.data(|d| d.get_temp(item_width_id())).unwrap_or(600.0);
+    let width = wanted.max(ui.available_width().min(room));
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
     if response.hovered() || response.has_focus() {
         ui.painter()
             .rect_filled(rect, Rounding::same(p.radius - 2.0), p.raise);
     }
     if let Some(icon) = icon_left {
-        glyph(ui, pos2(rect.left() + 15.0, rect.center().y), icon, 15.0, p.t1);
+        glyph(
+            ui,
+            pos2(rect.left() + 15.0, rect.center().y),
+            icon,
+            15.0,
+            p.t1,
+        );
     }
     let y = rect.center().y;
     let at = pos2(rect.left() + left, y - galley.size().y / 2.0);
@@ -1087,7 +1261,8 @@ pub fn rename(ui: &mut Ui, name: &mut String) {
     ui.horizontal(|ui| {
         muted(ui, "Name");
         let response = field(170.0).show(ui, name);
-        let is_done = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+        let is_done =
+            ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
         if response.lost_focus() && is_done {
             ui.close_menu();
         }
@@ -1102,17 +1277,29 @@ pub struct TabStrip {
 }
 
 /// Tabs that can be closed. `list` fills the context menu of each one.
-pub fn tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: usize, mut list: impl FnMut(&mut Ui, usize)) -> TabStrip {
+pub fn tabs(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    names: &[String],
+    active: usize,
+    mut list: impl FnMut(&mut Ui, usize),
+) -> TabStrip {
     let p = pal();
     let mut out = TabStrip::default();
     place(ui, rect, id, |ui| {
         ScrollArea::horizontal().id_source(id).show(ui, |ui| {
-            let line = Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), rect.height()));
+            let line =
+                Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), rect.height()));
             let mut row = ui.child_ui(line, Layout::left_to_right(Align::Center));
             row.spacing_mut().item_spacing = vec2(2.0, 0.0);
             for (i, name) in names.iter().enumerate() {
                 let is_on = i == active;
-                let (weight, color) = if is_on { (W::Semi, p.t0) } else { (W::Medium, p.t2) };
+                let (weight, color) = if is_on {
+                    (W::Semi, p.t0)
+                } else {
+                    (W::Medium, p.t2)
+                };
                 let name = if name.is_empty() { "Unnamed" } else { name };
                 let text = layout_cut(&row, name, font(weight, 13.0), color, 200.0);
                 let cross = if is_on { 20.0 } else { 0.0 };
@@ -1159,7 +1346,14 @@ pub fn tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: usize, 
 }
 
 /// Tabs that only switch. Returns the one that was clicked.
-pub fn plain_tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: usize, mut list: impl FnMut(&mut Ui, usize)) -> Option<usize> {
+pub fn plain_tabs(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    names: &[String],
+    active: usize,
+    mut list: impl FnMut(&mut Ui, usize),
+) -> Option<usize> {
     let p = pal();
     let mut clicked = None;
     place(ui, rect, id, |ui| {
@@ -1169,7 +1363,11 @@ pub fn plain_tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: u
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (i, name) in names.iter().enumerate() {
                     let is_on = i == active;
-                    let (weight, color) = if is_on { (W::Semi, p.t0) } else { (W::Medium, p.t2) };
+                    let (weight, color) = if is_on {
+                        (W::Semi, p.t0)
+                    } else {
+                        (W::Medium, p.t2)
+                    };
                     let name = if name.is_empty() { "Unnamed" } else { name };
                     let text = layout_cut(ui, name, font(weight, 13.0), color, 160.0);
                     let size = vec2(text.size().x + 22.0, 26.0);
@@ -1180,7 +1378,8 @@ pub fn plain_tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: u
                             .rect_filled(place, Rounding::same(p.radius), p.raise);
                     }
                     let at = place.center() - text.size() / 2.0;
-                    ui.painter().galley_with_override_text_color(at, text, color);
+                    ui.painter()
+                        .galley_with_override_text_color(at, text, color);
                     let tab = tab.on_hover_cursor(CursorIcon::PointingHand);
                     if tab.clicked() {
                         clicked = Some(i);
@@ -1194,7 +1393,17 @@ pub fn plain_tabs(ui: &mut Ui, rect: Rect, id: &str, names: &[String], active: u
 }
 
 /// An entry of a list with two lines and an arrow, for messages on hold.
-pub fn held_row(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, on: bool, up: bool, first: &[(&str, W)], second: &str, right: &str) -> Response {
+#[allow(clippy::too_many_arguments)]
+pub fn held_row(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    on: bool,
+    up: bool,
+    first: &[(&str, W)],
+    second: &str,
+    right: &str,
+) -> Response {
     let p = pal();
     let response = row(ui, id, rect, on);
     if rect.top() > ui.clip_rect().top() + 1.0 {
@@ -1204,7 +1413,13 @@ pub fn held_row(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, on: bool, up:
         true => (icon::ARROW_RIGHT, p.req),
         false => (icon::ARROW_LEFT, p.res),
     };
-    glyph(ui, pos2(rect.left() + 27.5, rect.center().y), arrow, 19.0, color);
+    glyph(
+        ui,
+        pos2(rect.left() + 27.5, rect.center().y),
+        arrow,
+        19.0,
+        color,
+    );
     let time = layout(ui, right, font(W::Regular, 12.0), p.t2);
     let edge = rect.right() - 14.0;
     let at = pos2(edge - time.size().x, rect.center().y - time.size().y / 2.0);
@@ -1215,7 +1430,10 @@ pub fn held_row(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, on: bool, up:
         let line = Rect::from_min_max(pos2(x, rect.top() + 9.0), pos2(end, rect.top() + 27.0));
         x = cell(ui, line, Align::Min, text, font(*weight, 12.5), p.t0).right() + 3.6;
     }
-    let line = Rect::from_min_max(pos2(rect.left() + 48.0, rect.top() + 27.0), pos2(end, rect.top() + 45.0));
+    let line = Rect::from_min_max(
+        pos2(rect.left() + 48.0, rect.top() + 27.0),
+        pos2(end, rect.top() + 45.0),
+    );
     cell(ui, line, Align::Min, second, font(W::Regular, 12.0), p.t2);
     response
 }
@@ -1293,8 +1511,11 @@ impl Table {
             }
         }
         let places = ranges(head.x_range(), &widths, 0.0);
-        let flexible = widths.iter().position(|w| *w == 0.0).unwrap_or(widths.len());
-        for border in 1..widths.len() {
+        let flexible = widths
+            .iter()
+            .position(|w| *w == 0.0)
+            .unwrap_or(widths.len());
+        for (border, place) in places.iter().enumerate().skip(1) {
             // The border moves the column on the side away from the one that
             // takes the rest of the space.
             let (column, sign) = if border <= flexible {
@@ -1302,7 +1523,7 @@ impl Table {
             } else {
                 (border, -1.0)
             };
-            let x = places[border].min;
+            let x = place.min;
             let grip = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, head.y_range());
             let grip = ui
                 .interact(grip, id.with(border), Sense::click_and_drag())
@@ -1347,7 +1568,13 @@ impl Table {
 
 /// The title of a column that sorts the table. `direction` is set for the
 /// sorted column, true when ascending. Returns whether it was clicked.
-pub fn sort_title(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, title: &str, direction: Option<bool>) -> bool {
+pub fn sort_title(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    title: &str,
+    direction: Option<bool>,
+) -> bool {
     if title.is_empty() {
         return false;
     }
@@ -1357,7 +1584,11 @@ pub fn sort_title(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, title: &str
         None => (Align::Min, title),
     };
     let response = ui
-        .interact(rect.shrink2(vec2(0.0, 3.0)), ui.id().with(id), Sense::click())
+        .interact(
+            rect.shrink2(vec2(0.0, 3.0)),
+            ui.id().with(id),
+            Sense::click(),
+        )
         .on_hover_cursor(CursorIcon::PointingHand);
     let color = if response.hovered() { p.t0 } else { p.t2 };
     let mut place = rect;
@@ -1372,15 +1603,30 @@ pub fn sort_title(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, title: &str
         } else {
             icon::CARET_DOWN
         };
-        glyph(ui, pos2(text.right() + 9.5, rect.center().y), glyph_name, 12.0, color);
+        glyph(
+            ui,
+            pos2(text.right() + 9.5, rect.center().y),
+            glyph_name,
+            12.0,
+            color,
+        );
     }
     response.clicked()
 }
 
 /// A list of rows with the same height, of which only the visible ones are
 /// drawn.
-pub fn rows(ui: &mut Ui, id: &str, rect: Rect, height: f32, count: usize, mut add: impl FnMut(&mut Ui, usize, Rect)) {
-    rows_to(ui, id, rect, height, count, None, |ui, i, rect| add(ui, i, rect));
+pub fn rows(
+    ui: &mut Ui,
+    id: &str,
+    rect: Rect,
+    height: f32,
+    count: usize,
+    mut add: impl FnMut(&mut Ui, usize, Rect),
+) {
+    rows_to(ui, id, rect, height, count, None, |ui, i, rect| {
+        add(ui, i, rect)
+    });
 }
 
 /// Like [`rows`], and brings a row into view.
@@ -1527,7 +1773,14 @@ pub fn count_changes(changes: &[Change]) -> String {
     format!("{} changed", plural(changes.len(), "value"))
 }
 
-pub fn code_view(ui: &mut Ui, rect: Rect, id: &str, text: &str, language: Language, notes: &Notes) -> Response {
+pub fn code_view(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    text: &str,
+    language: Language,
+    notes: &Notes,
+) -> Response {
     const LIMIT: usize = 256 * 1024;
 
     // Laying out megabytes would stall the window.
@@ -1606,7 +1859,12 @@ fn code(
 }
 
 /// Paints the line numbers and notes, and returns what belongs behind.
-fn lines(ui: &Ui, rect: Rect, output: &egui::text_edit::TextEditOutput, notes: &Notes) -> Vec<Shape> {
+fn lines(
+    ui: &Ui,
+    rect: Rect,
+    output: &egui::text_edit::TextEditOutput,
+    notes: &Notes,
+) -> Vec<Shape> {
     let p = pal();
     let clip = ui.clip_rect().expand(LINE_HEIGHT);
     let mut behind = vec![];
@@ -1617,14 +1875,21 @@ fn lines(ui: &Ui, rect: Rect, output: &egui::text_edit::TextEditOutput, notes: &
         let y = Rangef::new(row.rect.top(), row.rect.bottom());
         // Without any text the row is lower than a line.
         let height = y.span().max(LINE_HEIGHT);
-        let y = Rangef::new(y.min + output.galley_pos.y, y.min + output.galley_pos.y + height);
+        let y = Rangef::new(
+            y.min + output.galley_pos.y,
+            y.min + output.galley_pos.y + height,
+        );
         let is_visible = y.max > clip.top() && y.min < clip.bottom();
         let note = notes.0.get(&line);
         if let (true, Some((tone, was))) = (is_visible, note) {
             let band = Rect::from_x_y_ranges(rect.x_range(), y);
             behind.push(Shape::rect_filled(band, Rounding::ZERO, tone.fill()));
             if let (true, Some(was)) = (row.ends_with_newline || index == last, was) {
-                was_note(ui, pos2(output.galley_pos.x + row.rect.right() + 18.0, y.center()), was);
+                was_note(
+                    ui,
+                    pos2(output.galley_pos.x + row.rect.right() + 18.0, y.center()),
+                    was,
+                );
             }
         }
         if starts && is_visible {
@@ -1707,7 +1972,10 @@ pub fn shares(ui: &Ui, rect: Rect, counts: &Counts) -> Vec<(usize, Rect)> {
     let mut parts = vec![];
     for (class, count) in counts.iter().enumerate().filter(|(_, count)| **count > 0) {
         let width = (*count as f32 / total as f32 * rect.width()).max(3.0);
-        let part = Rect::from_min_size(pos2(x, rect.top()), vec2((width - 1.0).max(2.0), rect.height()));
+        let part = Rect::from_min_size(
+            pos2(x, rect.top()),
+            vec2((width - 1.0).max(2.0), rect.height()),
+        );
         block(ui, part, pal().chart[class]);
         parts.push((class, part));
         x += width;
@@ -1724,7 +1992,11 @@ pub fn tip(ui: &Ui, at: Pos2, pivot: Align2, lines: &[&str]) {
         // Text between stars is strong.
         for (part, text) in line.split('*').enumerate() {
             let weight = if part % 2 == 1 { W::Bold } else { W::Regular };
-            let color = if i == last && i > 0 { mix(p.on, p.t0, 0.3) } else { p.on };
+            let color = if i == last && i > 0 {
+                mix(p.on, p.t0, 0.3)
+            } else {
+                p.on
+            };
             let mut format = egui::TextFormat::simple(font(weight, 12.5), color);
             format.line_height = Some(17.5);
             job.append(text, 0.0, format.clone());
@@ -1750,7 +2022,9 @@ pub fn tip(ui: &Ui, at: Pos2, pivot: Align2, lines: &[&str]) {
         spread: 0.0,
         color: Color32::from_black_alpha(80),
     };
-    painter.add(Shape::mesh(shadow.tessellate(rect, Rounding::same(p.radius))));
+    painter.add(Shape::mesh(
+        shadow.tessellate(rect, Rounding::same(p.radius)),
+    ));
     painter.rect_filled(rect, Rounding::same(p.radius), p.t0);
     painter.galley(rect.min + vec2(11.0, 7.0), galley, p.on);
 }
@@ -1759,8 +2033,7 @@ pub fn tip(ui: &Ui, at: Pos2, pivot: Align2, lines: &[&str]) {
 pub fn empty(ui: &mut Ui, rect: Rect, glyph_name: &str, title: &str, hint: &str) {
     let p = pal();
     let width = (rect.width() - 40.0).clamp(80.0, 380.0);
-    let mut job =
-        egui::text::LayoutJob::simple(hint.into(), font(W::Regular, 13.0), p.t2, width);
+    let mut job = egui::text::LayoutJob::simple(hint.into(), font(W::Regular, 13.0), p.t2, width);
     job.halign = Align::Center;
     job.sections
         .iter_mut()
@@ -1777,7 +2050,14 @@ pub fn empty(ui: &mut Ui, rect: Rect, glyph_name: &str, title: &str, hint: &str)
 }
 
 /// A message across the width of a pane. Returns its height.
-pub fn notice(ui: &mut Ui, at: Pos2, width: f32, glyph_name: &str, text: &str, color: Color32) -> f32 {
+pub fn notice(
+    ui: &mut Ui,
+    at: Pos2,
+    width: f32,
+    glyph_name: &str,
+    text: &str,
+    color: Color32,
+) -> f32 {
     let p = pal();
     let mut job =
         egui::text::LayoutJob::simple(text.into(), font(W::Regular, 13.0), p.t0, width - 50.0);
@@ -1788,7 +2068,13 @@ pub fn notice(ui: &mut Ui, at: Pos2, width: f32, glyph_name: &str, text: &str, c
     let rect = Rect::from_min_size(at, vec2(width, galley.size().y + 16.0));
     ui.painter()
         .rect_filled(rect, Rounding::same(p.radius), mix(p.panel, color, 0.12));
-    glyph(ui, pos2(rect.left() + 19.0, rect.top() + 17.0), glyph_name, 16.0, color);
+    glyph(
+        ui,
+        pos2(rect.left() + 19.0, rect.top() + 17.0),
+        glyph_name,
+        16.0,
+        color,
+    );
     ui.painter()
         .galley(rect.min + vec2(38.0, 8.0), galley, p.t0);
     rect.height()

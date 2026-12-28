@@ -45,7 +45,7 @@ pub fn indent(text: &str) -> Option<String> {
     let mut chars = trimmed.chars().filter(|c| *c != '\r').peekable();
     let new_line = |out: &mut String, depth: usize| {
         out.push('\n');
-        out.extend(std::iter::repeat("  ").take(depth));
+        out.extend(std::iter::repeat_n("  ", depth));
     };
     while let Some(c) = chars.next() {
         if in_string {
@@ -105,7 +105,12 @@ mod tests {
         let text = "{\n  \"b\": \"a \\\" b\",\n  \"a\": [1, 2.50]\n}";
         let short = compact(text).unwrap();
         assert_eq!(short, "{\"b\":\"a \\\" b\",\"a\":[1,2.50]}");
-        assert_eq!(indent(&short).unwrap().replace("[\n    1,\n    2.50\n  ]", "[1, 2.50]"), text);
+        assert_eq!(
+            indent(&short)
+                .unwrap()
+                .replace("[\n    1,\n    2.50\n  ]", "[1, 2.50]"),
+            text
+        );
         assert_eq!(compact("{"), None);
     }
 
@@ -115,6 +120,11 @@ mod tests {
         let expected = "{\n  \"z\": 1.10,\n  \"a\": [\n    {},\n    [],\n    \"x, {\\\"y\\\"}: z\"\n  ],\n  \"n\": 12345678901234567890\n}";
         assert_eq!(indent(text).as_deref(), Some(expected));
         assert_eq!(indent(expected).as_deref(), Some(expected));
+        // The end of an empty string is not taken for its content.
+        assert_eq!(
+            indent(r#"{"":[""],"b":1}"#).unwrap(),
+            "{\n  \"\": [\n    \"\"\n  ],\n  \"b\": 1\n}"
+        );
         assert_eq!(indent("{\"a\":"), None);
         assert_eq!(indent("plain"), None);
         assert_eq!(indent("12"), None);

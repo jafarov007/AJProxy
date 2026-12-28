@@ -45,7 +45,9 @@ impl WsDraft {
 
     /// The message goes out the way it came, so JSON is on one line again.
     pub fn set_text(&mut self, text: String) {
-        self.bytes = json::compact(&text).unwrap_or_else(|| text.clone()).into_bytes();
+        self.bytes = json::compact(&text)
+            .unwrap_or_else(|| text.clone())
+            .into_bytes();
         self.text = text;
     }
 
@@ -143,7 +145,10 @@ fn toolbar(
         if ui.add(btn("Drop all").danger()).clicked() {
             resolve(|_| true, |_| WsDecision::Drop);
         }
-        if ui.add(btn("Forward all").icon(icon::FAST_FORWARD)).clicked() {
+        if ui
+            .add(btn("Forward all").icon(icon::FAST_FORWARD))
+            .clicked()
+        {
             forward_all(state);
         }
         ui.add_space(4.0);
@@ -155,30 +160,48 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingWsFrame], state: &mut WsInte
     let rest = header(ui, rect, "Queue", Tone::Plain, |_| {});
     if pending.is_empty() {
         let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
-        cell(ui, line, Align::Min, "Nothing is held", font(W::Regular, 13.0), pal().t2);
+        cell(
+            ui,
+            line,
+            Align::Min,
+            "Nothing is held",
+            font(W::Regular, 13.0),
+            pal().t2,
+        );
         return;
     }
-    rows(ui, "ws_queue_rows", rest, 54.0, pending.len(), |ui, i, at| {
-        let item = &pending[i];
-        let is_up = item.direction == WsDirection::ClientToServer;
-        let opcode = item.frame.to_opcode();
-        let start = &item.frame.payload[..item.frame.payload.len().min(200)];
-        let preview = opcode.payload_text(start);
-        let to = if is_up { "to the server" } else { "to the client" };
-        let response = held_row(
-            ui,
-            ("held", item.id),
-            at,
-            state.selected_frame_id == Some(item.id),
-            is_up,
-            &[(&preview, W::Mono)],
-            &format!("{} {to}", opcode_name(&opcode)),
-            &format!("{} s", item.since.elapsed().as_secs()),
-        );
-        if response.clicked() {
-            state.selected_frame_id = Some(item.id);
-        }
-    });
+    rows(
+        ui,
+        "ws_queue_rows",
+        rest,
+        54.0,
+        pending.len(),
+        |ui, i, at| {
+            let item = &pending[i];
+            let is_up = item.direction == WsDirection::ClientToServer;
+            let opcode = item.frame.to_opcode();
+            let start = &item.frame.payload[..item.frame.payload.len().min(200)];
+            let preview = opcode.payload_text(start);
+            let to = if is_up {
+                "to the server"
+            } else {
+                "to the client"
+            };
+            let response = held_row(
+                ui,
+                ("held", item.id),
+                at,
+                state.selected_frame_id == Some(item.id),
+                is_up,
+                &[(&preview, W::Mono)],
+                &format!("{} {to}", opcode_name(&opcode)),
+                &format!("{} s", time_since(item.since).as_secs()),
+            );
+            if response.clicked() {
+                state.selected_frame_id = Some(item.id);
+            }
+        },
+    );
 }
 
 fn message(
@@ -222,7 +245,12 @@ fn message(
         }
         end = ui.min_rect().left();
     });
-    let line = |y: f32| Rect::from_min_max(pos2(top.left() + 18.0, top.top() + y), pos2(end - 12.0, top.top() + y + 19.0));
+    let line = |y: f32| {
+        Rect::from_min_max(
+            pos2(top.left() + 18.0, top.top() + y),
+            pos2(end - 12.0, top.top() + y + 19.0),
+        )
+    };
     let way = match item.direction {
         WsDirection::ClientToServer => "to",
         WsDirection::ServerToClient => "from",
@@ -232,9 +260,16 @@ fn message(
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
     let text = format!(
         "Held for {} s. Later messages wait too, so the order stays the same.",
-        item.since.elapsed().as_secs()
+        time_since(item.since).as_secs()
     );
-    cell(ui, line(27.5), Align::Min, &text, font(W::Regular, 12.0), p.t2);
+    cell(
+        ui,
+        line(27.5),
+        Align::Min,
+        &text,
+        font(W::Regular, 12.0),
+        p.t2,
+    );
 
     let is_text = std::str::from_utf8(&draft.bytes).is_ok();
     let mut as_hex = state.as_hex || !is_text;
@@ -246,7 +281,10 @@ fn message(
     let rest = header(ui, rest, "Message", tone, |ui| {
         if seg(ui, &mut as_hex, &[(false, "Text"), (true, "Hex")], true) {
             if !as_hex && !is_text {
-                toast_error(ui.ctx(), "These bytes are not text, they can only be edited as hex");
+                toast_error(
+                    ui.ctx(),
+                    "These bytes are not text, they can only be edited as hex",
+                );
             }
             state.as_hex = as_hex;
         }
@@ -278,7 +316,14 @@ fn message(
         }
     } else {
         let mut text = draft.text.clone();
-        code_edit(ui, rest, &id, &mut text, Language::Body, &Notes::of(&changes, tone));
+        code_edit(
+            ui,
+            rest,
+            &id,
+            &mut text,
+            Language::Body,
+            &Notes::of(&changes, tone),
+        );
         if text != draft.text {
             draft.set_text(text);
         }
@@ -339,8 +384,13 @@ mod tests {
     #[test]
     fn bytes_that_are_no_text_stay_as_they_are() {
         let mut draft = WsDraft::of(&frame(2, &[0, 255]));
-        assert_eq!((draft.opcode.clone(), &draft.bytes[..]), (WsOpcode::Binary, &[0, 255][..]));
+        assert_eq!(
+            (draft.opcode.clone(), &draft.bytes[..]),
+            (WsOpcode::Binary, &[0, 255][..])
+        );
         draft.set_bytes(vec![0, 254]);
-        assert!(matches!(draft.decision(), WsDecision::Forward(Some((2, bytes))) if bytes == [0, 254]));
+        assert!(
+            matches!(draft.decision(), WsDecision::Forward(Some((2, bytes))) if bytes == [0, 254])
+        );
     }
 }

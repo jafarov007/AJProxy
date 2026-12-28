@@ -40,7 +40,12 @@ impl ComputerMut<Key<'_>, LayoutJob> for Highlighter {
     }
 }
 
-pub fn layouter(ui: &egui::Ui, text: &str, language: Language, wrap_width: f32) -> Arc<egui::Galley> {
+pub fn layouter(
+    ui: &egui::Ui,
+    text: &str,
+    language: Language,
+    wrap_width: f32,
+) -> Arc<egui::Galley> {
     let key = (text, language, pal().is_light);
     let mut job = ui.memory_mut(|m| {
         m.caches
@@ -87,7 +92,11 @@ impl Writer {
                 }
                 // Room for the ends of the mark behind the text.
                 let starts = is_sign && !self.in_marker;
-                let space = if starts || std::mem::take(&mut self.ended) { 2.0 } else { 0.0 };
+                let space = if starts || std::mem::take(&mut self.ended) {
+                    2.0
+                } else {
+                    0.0
+                };
                 self.job.append(text, space, format);
                 self.ended = is_sign && self.in_marker;
                 self.in_marker ^= is_sign;
@@ -104,7 +113,14 @@ fn highlight(text: &str, language: Language) -> LayoutJob {
         ended: false,
     };
     if text.len() > MAX_HIGHLIGHT_BYTES || language == Language::Plain {
-        out.put(text, if language == Language::Plain { p.t0 } else { p.t1 });
+        out.put(
+            text,
+            if language == Language::Plain {
+                p.t0
+            } else {
+                p.t1
+            },
+        );
         return out.job;
     }
 
@@ -207,9 +223,7 @@ fn json_line(out: &mut Writer, line: &str) {
             let len = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
             (len, p.number)
         } else {
-            let len = rest
-                .find(|c| c == '"' || is_word(c))
-                .unwrap_or(rest.len());
+            let len = rest.find(|c| c == '"' || is_word(c)).unwrap_or(rest.len());
             (len, p.t1)
         };
         out.put(&rest[..len], color);
@@ -286,7 +300,12 @@ mod tests {
             "yalnızca metin\n\n\nson",
             "fn f() { // not \"text\"\n  let x = \"a // b\"; §x§ + 1.5 }",
         ] {
-            for language in [Language::Http, Language::Body, Language::Script, Language::Plain] {
+            for language in [
+                Language::Http,
+                Language::Body,
+                Language::Script,
+                Language::Plain,
+            ] {
                 assert_eq!(highlight(text, language).text, text);
             }
         }
@@ -306,7 +325,10 @@ mod tests {
 
     #[test]
     fn json_keys_and_values_differ() {
-        let job = highlight("HTTP/1.1 200 OK\n\n{\"id\": \"x\", \"n\": 12}", Language::Http);
+        let job = highlight(
+            "HTTP/1.1 200 OK\n\n{\"id\": \"x\", \"n\": 12}",
+            Language::Http,
+        );
         let color_of = |needle: &str| {
             job.sections
                 .iter()
@@ -316,5 +338,12 @@ mod tests {
         assert_eq!(color_of("\"id\""), Some(pal().key));
         assert_eq!(color_of("\"x\""), Some(pal().string));
         assert_eq!(color_of("12"), Some(pal().number));
+        // Lines in the middle of a value count as JSON, too.
+        for line in ["[\"x\"]", "}, \"x\"", "  1, \"x\": 2"] {
+            let job = highlight(&format!("HTTP/1.1 200 OK\n\n{line}"), Language::Http);
+            let is_colored =
+                |s: &egui::text::LayoutSection| &job.text[s.byte_range.clone()] == "\"x\"";
+            assert!(job.sections.iter().any(is_colored), "{line}");
+        }
     }
 }

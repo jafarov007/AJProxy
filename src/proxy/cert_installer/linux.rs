@@ -16,27 +16,31 @@ const SYSTEM_STORES: [(&str, &str); 3] = [
 pub fn trust(cert: &Path, only: Option<Kind>) -> Outcome {
     let cert = cert.to_string_lossy();
     let system = || change_system(r#"install -m 644 "$2" "$1" && "$3""#, &cert);
-    let browsers = |kind: Option<Kind>| change_browsers(kind, |store| {
-        // Adding a different certificate under the same name would fail.
-        let _ = run("certutil", &["-D", "-d", store, "-n", CA_NAME]);
-        run(
-            "certutil",
-            &["-A", "-d", store, "-n", CA_NAME, "-t", "C,,", "-i", &cert],
-        )
-        .map(drop)
-    });
+    let browsers = |kind: Option<Kind>| {
+        change_browsers(kind, |store| {
+            // Adding a different certificate under the same name would fail.
+            let _ = run("certutil", &["-D", "-d", store, "-n", CA_NAME]);
+            run(
+                "certutil",
+                &["-A", "-d", store, "-n", CA_NAME, "-t", "C,,", "-i", &cert],
+            )
+            .map(drop)
+        })
+    };
     apply(only, system, browsers, "Trusted by")
 }
 
 pub fn distrust(only: Option<Kind>) -> Outcome {
     let system = || change_system(r#"rm -f "$1" && "$3""#, "");
-    let browsers = |kind: Option<Kind>| change_browsers(kind, |store| {
-        match run("certutil", &["-L", "-d", store, "-n", CA_NAME]) {
-            Ok(_) => run("certutil", &["-D", "-d", store, "-n", CA_NAME]).map(drop),
-            // Not there in the first place.
-            Err(_) => Ok(()),
-        }
-    });
+    let browsers = |kind: Option<Kind>| {
+        change_browsers(kind, |store| {
+            match run("certutil", &["-L", "-d", store, "-n", CA_NAME]) {
+                Ok(_) => run("certutil", &["-D", "-d", store, "-n", CA_NAME]).map(drop),
+                // Not there in the first place.
+                Err(_) => Ok(()),
+            }
+        })
+    };
     apply(only, system, browsers, "No longer trusted by")
 }
 
@@ -85,13 +89,16 @@ pub fn stores(cert: &Path) -> Vec<Store> {
 }
 
 fn system_store() -> Option<&'static (&'static str, &'static str)> {
-    SYSTEM_STORES.iter().find(|(dir, _)| Path::new(dir).is_dir())
+    SYSTEM_STORES
+        .iter()
+        .find(|(dir, _)| Path::new(dir).is_dir())
 }
 
 /// Runs a script as root with the target file, the certificate and the
 /// update command as arguments, so that paths are never read as code.
 fn change_system(script: &str, cert: &str) -> Result<(), String> {
-    let (dir, update) = system_store().ok_or("the certificate directory of this system is unknown")?;
+    let (dir, update) =
+        system_store().ok_or("the certificate directory of this system is unknown")?;
     let file = format!("{dir}/ajproxy_ca.crt");
     run("pkexec", &["sh", "-c", script, "sh", &file, cert, update]).map(drop)
 }
@@ -102,7 +109,7 @@ fn change_browsers(
     change: impl Fn(&str) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut stores = browser_stores(&home::home_dir().unwrap_or_default());
-    stores.retain(|(kind, _)| only.map_or(true, |only| only == *kind));
+    stores.retain(|(kind, _)| only.is_none_or(|only| only == *kind));
     for (_, store) in &stores {
         change(&format!("sql:{}", store.display()))?;
     }

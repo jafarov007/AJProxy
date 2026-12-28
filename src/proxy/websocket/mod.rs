@@ -6,7 +6,7 @@ pub mod repeater_client;
 use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
 use self::protocol::{parse_close_code, read_ws_frame, WsRawFrame};
@@ -16,10 +16,8 @@ use crate::net::connection::Stream;
 use crate::net::duplex::{split, Reader, Writer};
 use crate::net::message::{header, header_has_token};
 
-lazy_static::lazy_static! {
-    /// Every open connection, to close it or to send something from the UI.
-    static ref OPEN: Mutex<HashMap<u32, Sides>> = Mutex::new(HashMap::new());
-}
+/// Every open connection, to close it or to send something from the UI.
+static OPEN: LazyLock<Mutex<HashMap<u32, Sides>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone)]
 struct Sides {
@@ -150,9 +148,8 @@ pub fn send_as_client(id: u32, opcode: &WsOpcode, payload: Vec<u8>) -> bool {
         for _ in 0..500 {
             if let Ok(in_parts) = sides.upload.lock() {
                 if !*in_parts {
-                    if sides.server.write_all(&frame.to_bytes()).is_ok() {
-                        record(id, WsDirection::ClientToServer, &frame);
-                    }
+                    record(id, WsDirection::ClientToServer, &frame);
+                    let _ = sides.server.write_all(&frame.to_bytes());
                     return;
                 }
             }
@@ -202,8 +199,8 @@ fn forward_frames(
             if is_close {
                 set_closed(id, &format!("Closed: {}", parse_close_code(&frame.payload)));
             }
-            to.write_all(&frame.to_bytes())?;
             record(id, direction.clone(), &frame);
+            to.write_all(&frame.to_bytes())?;
             if is_close {
                 return Ok(());
             }
@@ -215,10 +212,10 @@ fn forward_frames(
         if fragments.is_empty() {
             holding = is_ws_intercept_enabled() && is_ws_conn_in_scope(id);
         }
-        if !holding {
+        let is_last = frame.fin;
+        if !holding && !is_last {
             send(&[&frame])?;
         }
-        let is_last = frame.fin;
         fragments.push(frame);
         if !is_last {
             continue;
@@ -226,20 +223,28 @@ fn forward_frames(
 
         let parts = std::mem::take(&mut fragments);
         let mut message = join(&parts);
+        let mut edit = None;
         if holding {
             match hold(id, direction.clone(), message.clone()) {
                 WsDecision::Drop => continue,
-                WsDecision::Forward(None) => {
-                    send(&parts.iter().collect::<Vec<_>>())?;
-                }
-                WsDecision::Forward(Some((opcode, payload))) => {
-                    message.opcode_u8 = opcode;
-                    message.payload = payload;
-                    send(&[&message])?;
-                }
+                WsDecision::Forward(edited) => edit = edited,
             }
         }
+        let is_edited = edit.is_some();
+        if let Some((opcode, payload)) = edit {
+            message.opcode_u8 = opcode;
+            message.payload = payload;
+        }
+        // The answer can be faster than this thread, so the message has to be
+        // in the history before its end is on the way.
         record(id, direction.clone(), &message);
+        if is_edited {
+            send(&[&message])?;
+        } else if holding {
+            send(&parts.iter().collect::<Vec<_>>())?;
+        } else {
+            send(&[&parts[parts.len() - 1]])?;
+        }
     }
 }
 
@@ -375,6 +380,22 @@ mod tests {
             .collect();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].payload, "hello");
+    }
+
+    #[test]
+    fn messages_are_in_the_history_before_they_arrive() {
+        let (mut client, near_client) = pair();
+        let (mut server, near_server) = pair();
+        thread::spawn(move || relay(near_client, near_server, "ws://t/four", "t", "/four"));
+        let mut history = Default::default();
+        for number in 0..300 {
+            let text = format!("four {number}");
+            let sent = frame(true, 1, Some([1, 2, 3, 4]), text.as_bytes()).to_bytes();
+            client.write_all(&sent).unwrap();
+            server.read_exact(&mut vec![0; sent.len()]).unwrap();
+            update_ws_frames(&mut history);
+            assert!(history.entries.iter().any(|f| f.payload == text), "{text}");
+        }
     }
 
     #[test]

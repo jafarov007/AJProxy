@@ -121,7 +121,11 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut 
             copy(ui, tabs[i].draft.text.clone(), "Request");
         }
         if item_icon(ui, icon::TERMINAL_WINDOW, "Copy as cURL", "") {
-            copy(ui, as_curl(&tabs[i].target(), &tabs[i].draft), "cURL command");
+            copy(
+                ui,
+                as_curl(&tabs[i].target(), &tabs[i].draft),
+                "cURL command",
+            );
         }
         if i > 0 && item_icon(ui, icon::ARROW_LEFT, "Move left", "") {
             swap = Some((i, i - 1));
@@ -165,7 +169,12 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let mut to_intruder = false;
     let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max);
     flow(ui, left, 7.0, |ui| {
-        if seg(ui, &mut tab.is_tls, &[(true, "HTTPS"), (false, "HTTP")], false) {
+        if seg(
+            ui,
+            &mut tab.is_tls,
+            &[(true, "HTTPS"), (false, "HTTP")],
+            false,
+        ) {
             tab.target_port = if tab.is_tls { "443" } else { "80" }.into();
         }
         let width = (rect.width() - 740.0).clamp(150.0, 300.0);
@@ -204,9 +213,11 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         } else {
             let ready = !tab.target_host.trim().is_empty();
             let button = btn("Send").icon(icon::PAPER_PLANE_RIGHT).primary();
-            let response = ui
-                .add(button.enabled(ready))
-                .on_hover_text(if ready { "Ctrl+Enter" } else { "Enter a host first" });
+            let response = ui.add(button.enabled(ready)).on_hover_text(if ready {
+                "Ctrl+Enter"
+            } else {
+                "Enter a host first"
+            });
             let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if ready && (response.clicked() || shortcut) {
                 send(ui, tab);
@@ -289,57 +300,119 @@ fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
     }
     let mut show = None;
     let extra = usize::from(tab.unsent.is_some());
-    rows(ui, "sends", rest, 53.0, tab.sends.len() + extra, |ui, i, at| {
-        let is_unsent = i < extra;
-        let send = (!is_unsent).then(|| &tab.sends[tab.sends.len() - 1 - (i - extra)]);
-        let number = send.map(|s| s.number);
-        let response = row(ui, ("send", number), at, number.is_some() && tab.shown == number);
-        if i > 0 {
-            hline(ui, at.x_range(), at.top());
-        }
-        if response.clicked() {
-            show = Some(number);
-        }
-        let half = |from: f32, to: f32, y: f32| {
-            Rect::from_min_max(pos2(from, at.top() + y), pos2(to, at.top() + y + 18.0))
-        };
-        let (left, right) = (at.left() + 18.0, at.right() - 14.0);
-        let text = number.map_or("•".to_string(), |n| n.to_string());
-        let end = cell(ui, half(left, right, 9.0), Align::Min, &text, font(W::Mono, 12.5), p.t2);
-        let left = end.right().max(left + 7.0) + 11.0;
-        let Some(send) = send else {
-            cell(ui, half(left, right, 9.0), Align::Min, "not sent yet", font(W::Mono, 12.5), p.t0);
-            let note = "your last edits";
-            cell(ui, half(left, right, 27.0), Align::Min, note, font(W::Regular, 12.0), p.t2);
-            return;
-        };
-        let (answer, detail, color) = match &send.answer {
-            None => ("…".to_string(), "waiting".to_string(), p.t2),
-            Some(a) if a.is_error => ("none".into(), short_duration(a.duration_ms), status_text(0)),
-            Some(a) => (
-                status_label(a.status),
-                format!("{}, {}", short_size(a.size), short_duration(a.duration_ms)),
-                status_text(a.status),
-            ),
-        };
-        let a = cell(ui, half(left, right, 9.0), Align::Max, &answer, font(W::MonoBold, 12.5), color);
-        let b = cell(ui, half(left, right, 27.0), Align::Max, &detail, font(W::Regular, 12.0), p.t2);
-        let line = line(ui, tab, send);
-        let mut x = left;
-        if !line.old.is_empty() {
-            let room = half(x, a.left() - 11.0, 9.0);
-            let old = layout_cut(ui, &line.old, font(W::Mono, 12.5), p.t0, room.width() * 0.6);
-            let at = pos2(x, room.center().y - old.size().y / 2.0);
-            x += old.size().x;
-            let y = room.center().y;
-            ui.painter().galley(at, old, p.t0);
-            ui.painter()
-                .hline(at.x..=x, y, Stroke::new(1.0_f32, p.t0));
-            x += 7.5;
-        }
-        cell(ui, half(x, a.left() - 11.0, 9.0), Align::Min, &line.new, font(W::Mono, 12.5), p.t0);
-        cell(ui, half(left, b.left() - 11.0, 27.0), Align::Min, &line.note, font(W::Regular, 12.0), p.t2);
-    });
+    rows(
+        ui,
+        "sends",
+        rest,
+        53.0,
+        tab.sends.len() + extra,
+        |ui, i, at| {
+            let is_unsent = i < extra;
+            let send = (!is_unsent).then(|| &tab.sends[tab.sends.len() - 1 - (i - extra)]);
+            let number = send.map(|s| s.number);
+            let response = row(
+                ui,
+                ("send", number),
+                at,
+                number.is_some() && tab.shown == number,
+            );
+            if i > 0 {
+                hline(ui, at.x_range(), at.top());
+            }
+            if response.clicked() {
+                show = Some(number);
+            }
+            let half = |from: f32, to: f32, y: f32| {
+                Rect::from_min_max(pos2(from, at.top() + y), pos2(to, at.top() + y + 18.0))
+            };
+            let (left, right) = (at.left() + 18.0, at.right() - 14.0);
+            let text = number.map_or("•".to_string(), |n| n.to_string());
+            let end = cell(
+                ui,
+                half(left, right, 9.0),
+                Align::Min,
+                &text,
+                font(W::Mono, 12.5),
+                p.t2,
+            );
+            let left = end.right().max(left + 7.0) + 11.0;
+            let Some(send) = send else {
+                cell(
+                    ui,
+                    half(left, right, 9.0),
+                    Align::Min,
+                    "not sent yet",
+                    font(W::Mono, 12.5),
+                    p.t0,
+                );
+                let note = "your last edits";
+                cell(
+                    ui,
+                    half(left, right, 27.0),
+                    Align::Min,
+                    note,
+                    font(W::Regular, 12.0),
+                    p.t2,
+                );
+                return;
+            };
+            let (answer, detail, color) = match &send.answer {
+                None => ("…".to_string(), "waiting".to_string(), p.t2),
+                Some(a) if a.is_error => {
+                    ("none".into(), short_duration(a.duration_ms), status_text(0))
+                }
+                Some(a) => (
+                    status_label(a.status),
+                    format!("{}, {}", short_size(a.size), short_duration(a.duration_ms)),
+                    status_text(a.status),
+                ),
+            };
+            let a = cell(
+                ui,
+                half(left, right, 9.0),
+                Align::Max,
+                &answer,
+                font(W::MonoBold, 12.5),
+                color,
+            );
+            let b = cell(
+                ui,
+                half(left, right, 27.0),
+                Align::Max,
+                &detail,
+                font(W::Regular, 12.0),
+                p.t2,
+            );
+            let line = line(ui, tab, send);
+            let mut x = left;
+            if !line.old.is_empty() {
+                let room = half(x, a.left() - 11.0, 9.0);
+                let old = layout_cut(ui, &line.old, font(W::Mono, 12.5), p.t0, room.width() * 0.6);
+                let at = pos2(x, room.center().y - old.size().y / 2.0);
+                x += old.size().x;
+                let y = room.center().y;
+                ui.painter().galley(at, old, p.t0);
+                ui.painter().hline(at.x..=x, y, Stroke::new(1.0_f32, p.t0));
+                x += 7.5;
+            }
+            cell(
+                ui,
+                half(x, a.left() - 11.0, 9.0),
+                Align::Min,
+                &line.new,
+                font(W::Mono, 12.5),
+                p.t0,
+            );
+            cell(
+                ui,
+                half(left, b.left() - 11.0, 27.0),
+                Align::Min,
+                &line.note,
+                font(W::Regular, 12.0),
+                p.t2,
+            );
+        },
+    );
     match show {
         Some(Some(number)) if tab.shown != Some(number) => {
             // Edits that were not sent are kept.
@@ -365,7 +438,16 @@ fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
 }
 
 fn compare(ui: &Ui, old: &str, new: &str, is_request: bool) -> Arc<Vec<Change>> {
-    changes_between(ui, old, new, if is_request { Compared::Request } else { Compared::Response })
+    changes_between(
+        ui,
+        old,
+        new,
+        if is_request {
+            Compared::Request
+        } else {
+            Compared::Response
+        },
+    )
 }
 
 fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
@@ -386,7 +468,14 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
         }
     });
     let notes = Notes::of(&changes, Tone::Request);
-    draft_edit(ui, rest, "repeater_request", &mut tab.draft, tab.as_hex, &notes);
+    draft_edit(
+        ui,
+        rest,
+        "repeater_request",
+        &mut tab.draft,
+        tab.as_hex,
+        &notes,
+    );
 }
 
 fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
@@ -412,7 +501,11 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
             }
             if answer.indented.is_some() {
                 let button = ui.add(icon_btn(icon::BRACKETS_CURLY).small().ghost());
-                let hint = if is_raw { "Indent JSON" } else { "Show JSON as it was sent" };
+                let hint = if is_raw {
+                    "Indent JSON"
+                } else {
+                    "Show JSON as it was sent"
+                };
                 if button.on_hover_text(hint).clicked() {
                     is_raw = !is_raw;
                 }
@@ -436,7 +529,11 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
             });
         }
         if let Some(answer) = answer.filter(|a| !a.is_error) {
-            let text = format!("{}, {}", format_size(answer.size), short_duration(answer.duration_ms));
+            let text = format!(
+                "{}, {}",
+                format_size(answer.size),
+                short_duration(answer.duration_ms)
+            );
             // The status matters more where there is no room for both.
             if ui.available_width() > 150.0 {
                 muted(ui, text);
@@ -446,8 +543,17 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
     });
     match (shown, answer) {
         (Some(_), None) => {
-            let waited = tab.in_flight.as_ref().map_or(0, |f| f.started.elapsed().as_secs());
-            empty(ui, rest, icon::HOURGLASS, "Waiting for the response", &format!("{waited} s"));
+            let waited = tab
+                .in_flight
+                .as_ref()
+                .map_or(0, |f| f.started.elapsed().as_secs());
+            empty(
+                ui,
+                rest,
+                icon::HOURGLASS,
+                "Waiting for the response",
+                &format!("{waited} s"),
+            );
         }
         (_, Some(answer)) if answer.is_error => {
             empty(ui, rest, icon::WARNING, "The request failed", &answer.text);
@@ -473,7 +579,10 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
 
 /// For the name of a new tab, so that no two are called the same.
 fn free_number(tabs: &[RepeaterTab]) -> usize {
-    let is_free = |number: &usize| tabs.iter().all(|tab| tab.name != format!("Request {number}"));
+    let is_free = |number: &usize| {
+        tabs.iter()
+            .all(|tab| tab.name != format!("Request {number}"))
+    };
     (tabs.len() + 1..).find(is_free).unwrap_or(1)
 }
 

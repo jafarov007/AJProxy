@@ -25,25 +25,37 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut BruteForceState) -> Option<Ou
 
     let gap = pal().gap;
     let parts = split_y(rect, &[46.0, 0.0], gap);
-    pane(ui, parts[0], "attack", |ui| config_bar(ui, parts[0], state, &positions));
+    pane(ui, parts[0], "attack", |ui| {
+        config_bar(ui, parts[0], state, &positions)
+    });
     let [left, right] = draggable(ui, "intruder", parts[1], false, 396.0, 330.0);
     let [template, payloads_place] = draggable(ui, "intruder_left", left, true, 352.0, 150.0);
-    pane(ui, template, "template", |ui| template_pane(ui, template, state));
-    pane(ui, payloads_place, "payloads", |ui| payloads(ui, payloads_place, state, &positions));
+    pane(ui, template, "template", |ui| {
+        template_pane(ui, template, state)
+    });
+    pane(ui, payloads_place, "payloads", |ui| {
+        payloads(ui, payloads_place, state, &positions)
+    });
 
     let [top, bottom] = draggable(ui, "intruder_right", right, true, 252.0, 160.0);
     let groups = Groups::new(&state.results);
     let share = if pal().is_light { 0.6374 } else { 0.6265 };
     let columns = split_x(top, &[(top.width() * share).round(), 0.0], gap_x());
-    pane(ui, columns[0], "matrix", |ui| matrix(ui, columns[0], state, &groups));
-    pane(ui, columns[1], "groups", |ui| groups_pane(ui, columns[1], state, &groups));
+    pane(ui, columns[0], "matrix", |ui| {
+        matrix(ui, columns[0], state, &groups)
+    });
+    pane(ui, columns[1], "groups", |ui| {
+        groups_pane(ui, columns[1], state, &groups)
+    });
 
     let selected = state
         .selected
         .filter(|_| state.is_open)
         .and_then(|id| state.results.iter().position(|r| r.id == id));
     let Some(selected) = selected else {
-        pane(ui, bottom, "results", |ui| results(ui, bottom, state, &groups));
+        pane(ui, bottom, "results", |ui| {
+            results(ui, bottom, state, &groups)
+        });
         return None;
     };
     let [left, right] = draggable(ui, "intruder_results", bottom, false, 0.52, 330.0);
@@ -141,7 +153,12 @@ fn start(ui: &Ui, state: &mut BruteForceState, positions: &[String]) {
             state.columns = positions.to_vec();
             let used = state.position_set_indices.iter();
             state.set_names = used
-                .map(|i| state.payload_sets.get(*i).map_or(String::new(), |s| s.name.clone()))
+                .map(|i| {
+                    state
+                        .payload_sets
+                        .get(*i)
+                        .map_or(String::new(), |s| s.name.clone())
+                })
                 .collect();
             let plan = Arc::new(plan);
             state.plan = Some(plan.clone());
@@ -165,13 +182,16 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &
                 state.attack = None;
                 state.took = state.started.map(|started| started.elapsed());
             }
-            let elapsed = state.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            let elapsed = state.started.map_or(0.0, |s| time_since(s).as_secs_f32());
             if done > 0 {
                 let left = elapsed / done as f32 * (state.total - done.min(state.total)) as f32;
                 muted(ui, format!("{} left", span(left)));
             }
         } else {
-            if ui.add(btn("Start attack").icon(icon::PLAY).primary()).clicked() {
+            if ui
+                .add(btn("Start attack").icon(icon::PLAY).primary())
+                .clicked()
+            {
                 start(ui, state, positions);
             }
             if let (Some(took), true) = (state.took, state.total > 0) {
@@ -193,7 +213,10 @@ fn config_bar(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &
         }
         end = ui.min_rect().left();
     });
-    let space = Rect::from_min_max(pos2(rect.left() + 18.0, rect.top()), pos2(end - 8.0, rect.bottom()));
+    let space = Rect::from_min_max(
+        pos2(rect.left() + 18.0, rect.top()),
+        pos2(end - 8.0, rect.bottom()),
+    );
     flow(ui, space, 7.0, |ui| {
         field((space.width() - 560.0).clamp(130.0, 240.0))
             .mono()
@@ -256,7 +279,14 @@ fn template_pane(ui: &mut Ui, rect: Rect, state: &mut BruteForceState) {
             .clicked();
     });
     let request = &mut state.template.text;
-    let output = code_edit(ui, rest, "intruder_template", request, Language::Http, &Notes::default());
+    let output = code_edit(
+        ui,
+        rest,
+        "intruder_template",
+        request,
+        Language::Http,
+        &Notes::default(),
+    );
     if let Some(range) = output.state.cursor.char_range() {
         let [start, end] = range.sorted();
         selection = Some(byte_at(request, start.index)..byte_at(request, end.index));
@@ -295,7 +325,8 @@ fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[S
     *active = (*active).min(sets.len().saturating_sub(1));
     let rest = header(ui, rect, "Payloads", Tone::Plain, |ui| {
         if ui.add(btn("New set").icon(icon::PLUS).small()).clicked() {
-            let is_free = |number: &usize| sets.iter().all(|set| set.name != format!("Set {number}"));
+            let is_free =
+                |number: &usize| sets.iter().all(|set| set.name != format!("Set {number}"));
             let number = (sets.len() + 1..).find(is_free).unwrap_or(1);
             sets.push(PayloadSet {
                 name: format!("Set {number}"),
@@ -334,13 +365,20 @@ fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[S
                 glyph_label(ui, icon::ARROW_RIGHT, 13.0, p.t1);
                 let chosen = assigned[position].min(sets.len() - 1);
                 let text = |set: &PayloadSet| format!("{}, {}", set.name, count_payloads(set));
-                pick(ui, ("set", position), &text(&sets[chosen]), None, true, |ui| {
-                    for (i, set) in sets.iter().enumerate() {
-                        if item(ui, &text(set), i == chosen) {
-                            assigned[position] = i;
+                pick(
+                    ui,
+                    ("set", position),
+                    &text(&sets[chosen]),
+                    None,
+                    true,
+                    |ui| {
+                        for (i, set) in sets.iter().enumerate() {
+                            if item(ui, &text(set), i == chosen) {
+                                assigned[position] = i;
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
             y += 32.0;
         }
@@ -364,7 +402,9 @@ fn payloads(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, positions: &[S
         pos2(left, (list.top() + used + 14.0).min(bottom.top() + 6.0)),
         vec2(rest.width() - 28.0, 22.0),
     );
-    flow(ui, line, 0.0, |ui| check(ui, url_encode, "URL-encode in URLs and forms"));
+    flow(ui, line, 0.0, |ui| {
+        check(ui, url_encode, "URL-encode in URLs and forms")
+    });
 }
 
 /// Shows short lists in two columns until they are clicked, then as text to
@@ -373,7 +413,11 @@ fn payload_list(ui: &mut Ui, rect: Rect, index: usize, set: &mut PayloadSet) -> 
     const LINE: f32 = 19.5;
     let p = pal();
     let id = ui.id().with(("editing", index));
-    let lines: Vec<_> = set.payloads_text.lines().filter(|l| !l.is_empty()).collect();
+    let lines: Vec<_> = set
+        .payloads_text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .collect();
     let rows = lines.len().div_ceil(2);
     let is_editing = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     if is_editing || lines.is_empty() || rows as f32 * LINE > rect.height() {
@@ -382,7 +426,11 @@ fn payload_list(ui: &mut Ui, rect: Rect, index: usize, set: &mut PayloadSet) -> 
         let area = Rect::from_min_max(area.min, rect.max);
         let text = &mut set.payloads_text;
         let output = code_edit(ui, area, &name, text, Language::Plain, &Notes::default());
-        if is_editing && ui.data(|d| d.get_temp::<bool>(id.with("focus"))).unwrap_or(false) {
+        if is_editing
+            && ui
+                .data(|d| d.get_temp::<bool>(id.with("focus")))
+                .unwrap_or(false)
+        {
             output.response.request_focus();
             ui.data_mut(|d| d.remove::<bool>(id.with("focus")));
         } else if output.response.lost_focus() {
@@ -407,7 +455,14 @@ fn payload_list(ui: &mut Ui, rect: Rect, index: usize, set: &mut PayloadSet) -> 
         let x = rect.left() + 18.0 + (i / rows) as f32 * width;
         let y = rect.top() + (i % rows) as f32 * LINE;
         let number = Rect::from_min_size(pos2(x, y), vec2(22.0, LINE));
-        cell(ui, number, Align::Max, &(i + 1).to_string(), font(W::Mono, 11.0), p.t2);
+        cell(
+            ui,
+            number,
+            Align::Max,
+            &(i + 1).to_string(),
+            font(W::Mono, 11.0),
+            p.t2,
+        );
         let text = Rect::from_min_size(pos2(x + 36.0, y), vec2(width - 50.0, LINE));
         cell(ui, text, Align::Min, line, font(W::Mono, 12.5), p.t0);
     }
@@ -453,13 +508,17 @@ impl Groups {
 
     fn rank(&self, result: &BruteResult) -> usize {
         let key = self.key(result);
-        self.list.iter().position(|(other, _)| *other == key).unwrap_or(0)
+        self.list
+            .iter()
+            .position(|(other, _)| *other == key)
+            .unwrap_or(0)
     }
 
     /// The usual answer is grey, so that the others stand out.
     fn color(&self, key: Key) -> egui::Color32 {
         let p = pal();
-        let is_usual = self.list.len() > 1 && self.list.last().is_some_and(|(last, _)| *last == key);
+        let is_usual =
+            self.list.len() > 1 && self.list.last().is_some_and(|(last, _)| *last == key);
         match status_class(key.0) {
             _ if is_usual => p.chart[0],
             0 => p.ok,
@@ -514,7 +573,10 @@ impl Grid {
 
 fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups) {
     let p = pal();
-    let kind = state.plan.as_ref().map_or(state.attack_type, |plan| plan.kind);
+    let kind = state
+        .plan
+        .as_ref()
+        .map_or(state.attack_type, |plan| plan.kind);
     let title = match kind {
         AttackType::ClusterBomb => "Every combination",
         _ => "Every request",
@@ -559,10 +621,17 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
                 Some(name) if plan.kind == AttackType::ClusterBomb => name.as_str(),
                 _ => "Payloads",
             };
-            let note = if fit < grid.columns { ", more to the right" } else { "" };
+            let note = if fit < grid.columns {
+                ", more to the right"
+            } else {
+                ""
+            };
             format!("{name} 1 to {}{note}", thousands(grid.columns))
         }
-        _ => format!("{} in the order they are sent", plural(plan.len(), "request")),
+        _ => format!(
+            "{} in the order they are sent",
+            plural(plan.len(), "request")
+        ),
     };
     ui.painter().text(
         pos2(left, rest.top() + 9.0),
@@ -579,7 +648,10 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
     let mut hovered = None;
     let area = Rect::from_min_max(pos2(rect.left(), top - 2.0), rect.max - vec2(4.0, 6.0));
     place(ui, area, "cells", |ui| {
-        let size = vec2(left - rect.left() + grid.columns as f32 * step.x, grid.rows as f32 * step.y + 4.0);
+        let size = vec2(
+            left - rect.left() + grid.columns as f32 * step.x,
+            grid.rows as f32 * step.y + 4.0,
+        );
         egui::ScrollArea::both()
             .id_source("cells")
             .auto_shrink([false, false])
@@ -608,16 +680,26 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
                     let y = origin.y + row as f32 * step.y;
                     if step.y >= 11.0 || row % 3 == 0 {
                         let is_on = selected.is_some_and(|(_, r)| r == row);
-                        let (weight, color) = if is_on { (W::Semi, p.t0) } else { (W::Medium, p.t2) };
+                        let (weight, color) = if is_on {
+                            (W::Semi, p.t0)
+                        } else {
+                            (W::Medium, p.t2)
+                        };
                         let name = layout_cut(ui, &row_name(row), font(weight, 11.5), color, 140.0);
-                        let at = pos2(left - 8.0 - name.size().x, y + (step.y - 2.0) / 2.0 - name.size().y / 2.0);
+                        let at = pos2(
+                            left - 8.0 - name.size().x,
+                            y + (step.y - 2.0) / 2.0 - name.size().y / 2.0,
+                        );
                         ui.painter().galley(at, name, color);
                     }
                     for column in first_column..last_column {
                         let Some(index) = grid.index(&plan, column, row) else {
                             continue;
                         };
-                        let place = Rect::from_min_size(pos2(origin.x + column as f32 * step.x, y), cell_size);
+                        let place = Rect::from_min_size(
+                            pos2(origin.x + column as f32 * step.x, y),
+                            cell_size,
+                        );
                         match by_index.get(&index) {
                             Some(result) => {
                                 let key = groups.key(result);
@@ -656,11 +738,21 @@ fn matrix(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups)
         // Stars mark strong text in tips.
         let names = payloads.join(", ").replace('*', "∗");
         let answer = match by_index.get(&index) {
-            Some(r) => format!("*{}*, {}, {}", status_label(r.status_code), format_size(r.length), short_duration(r.duration_ms)),
+            Some(r) => format!(
+                "*{}*, {}, {}",
+                status_label(r.status_code),
+                format_size(r.length),
+                short_duration(r.duration_ms)
+            ),
             None => "not sent yet".to_string(),
         };
         let names: String = names.chars().take(80).collect();
-        tip(ui, pos2(place.center().x, place.top() - 6.0), Align2::CENTER_BOTTOM, &[&format!("*{names}*"), &answer]);
+        tip(
+            ui,
+            pos2(place.center().x, place.top() - 6.0),
+            Align2::CENTER_BOTTOM,
+            &[&format!("*{names}*"), &answer],
+        );
     }
     if let Some(id) = clicked.filter(|id| by_index.contains_key(&(id - 1))) {
         state.selected = Some(id);
@@ -707,7 +799,14 @@ fn groups_pane(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Gr
             }
             let mut place = inner;
             place.max.x -= 26.0;
-            let number = cell(ui, place, Align::Max, &thousands(*count), font(W::Semi, 13.0), p.t0);
+            let number = cell(
+                ui,
+                place,
+                Align::Max,
+                &thousands(*count),
+                font(W::Semi, 13.0),
+                p.t0,
+            );
             let left = inner.left() + 91.0;
             let room = (number.left().min(inner.right() - 48.0) - 11.0 - left).max(3.0);
             let width = (*count as f32 / most * room).max(3.0);
@@ -777,7 +876,13 @@ fn results(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups
     let is_narrow = rect.width() < 640.0;
     let mut widths = vec![if is_narrow { 52.0 } else { 70.0 }];
     // The last position takes the space that is left.
-    widths.extend(names.iter().skip(1).map(|_| if names.len() > 4 || is_narrow { 74.0 } else { 130.0 }));
+    widths.extend(names.iter().skip(1).map(|_| {
+        if names.len() > 4 || is_narrow {
+            74.0
+        } else {
+            130.0
+        }
+    }));
     widths.extend(match is_narrow {
         true => [0.0, 56.0, 54.0, 70.0],
         false => [0.0, 80.0, 100.0, 100.0],
@@ -812,27 +917,65 @@ fn results(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, groups: &Groups
     }
     let mut show = None;
     if std::mem::take(&mut state.scroll_to_selected) {
-        show = shown.iter().position(|i| Some(state.results[*i].id) == state.selected);
+        show = shown
+            .iter()
+            .position(|i| Some(state.results[*i].id) == state.selected);
     }
     let mut clicked = None;
-    rows_to(ui, "intruder_rows", body, 27.0, shown.len(), show, |ui, i, at| {
-        let result = &state.results[shown[i]];
-        let is_on = state.selected == Some(result.id);
-        if row(ui, ("result", result.id), at, is_on).clicked() {
-            clicked = Some(result.id);
-        }
-        let weak = if is_on { p.t0 } else { p.t2 };
-        let mono = font(W::Mono, 12.5);
-        let small = font(W::Regular, 12.5);
-        cell(ui, table.cell(at, 0), Align::Min, &result.id.to_string(), mono.clone(), weak);
-        for (i, payload) in result.payloads.iter().enumerate() {
-            let text = payload.as_deref().unwrap_or("");
-            cell(ui, table.cell(at, i + 1), Align::Min, text, mono.clone(), p.t0);
-        }
-        status(ui, table.cell(at, count + 1), result.status_code);
-        cell(ui, table.cell(at, count + 2), Align::Max, &short_size(result.length), small.clone(), weak);
-        cell(ui, table.cell(at, count + 3), Align::Max, &short_duration(result.duration_ms), small, weak);
-    });
+    rows_to(
+        ui,
+        "intruder_rows",
+        body,
+        27.0,
+        shown.len(),
+        show,
+        |ui, i, at| {
+            let result = &state.results[shown[i]];
+            let is_on = state.selected == Some(result.id);
+            if row(ui, ("result", result.id), at, is_on).clicked() {
+                clicked = Some(result.id);
+            }
+            let weak = if is_on { p.t0 } else { p.t2 };
+            let mono = font(W::Mono, 12.5);
+            let small = font(W::Regular, 12.5);
+            cell(
+                ui,
+                table.cell(at, 0),
+                Align::Min,
+                &result.id.to_string(),
+                mono.clone(),
+                weak,
+            );
+            for (i, payload) in result.payloads.iter().enumerate() {
+                let text = payload.as_deref().unwrap_or("");
+                cell(
+                    ui,
+                    table.cell(at, i + 1),
+                    Align::Min,
+                    text,
+                    mono.clone(),
+                    p.t0,
+                );
+            }
+            status(ui, table.cell(at, count + 1), result.status_code);
+            cell(
+                ui,
+                table.cell(at, count + 2),
+                Align::Max,
+                &short_size(result.length),
+                small.clone(),
+                weak,
+            );
+            cell(
+                ui,
+                table.cell(at, count + 3),
+                Align::Max,
+                &short_duration(result.duration_ms),
+                small,
+                weak,
+            );
+        },
+    );
     if clicked.is_some() {
         state.selected = clicked;
         state.is_open = true;
@@ -883,14 +1026,23 @@ fn sort(state: &BruteForceState, groups: &Groups, shown: &mut [usize]) {
     }
 }
 
-fn detail(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, index: usize) -> Option<OutgoingRequest> {
+fn detail(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut BruteForceState,
+    index: usize,
+) -> Option<OutgoingRequest> {
     let result = &state.results[index];
     let text = match (&result.response, state.show_request) {
         (_, true) => result.request.text.clone(),
         (Ok(response), false) => message_text(&response.head, &response.body),
         (Err(error), false) => error.clone(),
     };
-    let tone = if state.show_request { Tone::Request } else { Tone::Response };
+    let tone = if state.show_request {
+        Tone::Request
+    } else {
+        Tone::Response
+    };
     let mut to_repeater = false;
     let is_narrow = rect.width() < 400.0;
     let title = match is_narrow {
@@ -906,7 +1058,9 @@ fn detail(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, index: usize) ->
         if button.on_hover_text("Copy").clicked() {
             copy(ui, text.clone(), "Message");
         }
-        let button = btn(if is_narrow { "" } else { "Repeater" }).icon(icon::REPEAT).small();
+        let button = btn(if is_narrow { "" } else { "Repeater" })
+            .icon(icon::REPEAT)
+            .small();
         to_repeater = ui.add(button).on_hover_text("Open in Repeater").clicked();
         let sides = [(true, "Request"), (false, "Response")];
         seg(ui, &mut state.show_request, &sides, true);
@@ -919,7 +1073,14 @@ fn detail(ui: &mut Ui, rect: Rect, state: &mut BruteForceState, index: usize) ->
             super::traffic::message(ui, rest, "intruder_detail", &text);
         }
         _ => {
-            code_view(ui, rest, "intruder_detail", &text, Language::Http, &Notes::default());
+            code_view(
+                ui,
+                rest,
+                "intruder_detail",
+                &text,
+                Language::Http,
+                &Notes::default(),
+            );
         }
     }
     let target = state.plan.as_ref()?.target.clone();

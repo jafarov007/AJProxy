@@ -68,7 +68,10 @@ impl Targets {
             paths.entry(template(&entry.path)).or_default().push(entry);
         }
         let hosts = hosts.into_iter().map(|(origin, paths)| Host {
-            name: origin.strip_prefix("https://").unwrap_or(&origin).to_string(),
+            name: origin
+                .strip_prefix("https://")
+                .unwrap_or(&origin)
+                .to_string(),
             requests: paths.values().map(Vec::len).sum(),
             endpoints: paths.into_iter().map(endpoint).collect(),
             origin,
@@ -146,7 +149,9 @@ fn collect(entry: &HttpEntry, values: &mut Values) {
     }
     let head = &entry.request_headers;
     if let Ok(body) = std::str::from_utf8(&entry.request_body) {
-        let kind = header(head, "content-type").unwrap_or_default().to_lowercase();
+        let kind = header(head, "content-type")
+            .unwrap_or_default()
+            .to_lowercase();
         if body.len() > MAX_BODY {
             // Nothing to list.
         } else if kind.contains("x-www-form-urlencoded") {
@@ -238,7 +243,13 @@ mod tests {
         let entries = [
             entry(1, "GET", "/orders/7?expand=lines", 200, ""),
             entry(2, "GET", "/orders/8", 404, ""),
-            entry(3, "PUT", "/orders/8", 200, r#"{"a":{"b":[{"c":1},{"c":2}]}}"#),
+            entry(
+                3,
+                "PUT",
+                "/orders/8",
+                200,
+                r#"{"a":{"b":[{"c":1},{"c":2}]}}"#,
+            ),
             entry(4, "GET", "/orders", 200, ""),
         ];
         let targets = Targets::new(&entries);

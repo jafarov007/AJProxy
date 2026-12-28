@@ -11,7 +11,7 @@ use crate::proxy::filters::noise_kind;
 use crate::proxy::store::{self, NoiseFilterFlags};
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
-use crate::ui::toast::{show_toast, toast_error};
+use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
     bruteforce, comparer, dashboard, decoder, extensions, intercept, kit, repeater, settings,
     shell, sitemap, traffic, websocket,
@@ -54,7 +54,7 @@ pub struct AJProxyApp {
     /// The setting that was last put into effect.
     kept_traffic: Option<bool>,
     is_saving_traffic: bool,
-    system_is_dark: bool,
+    pub system_is_dark: bool,
 }
 
 impl AJProxyApp {
@@ -69,7 +69,10 @@ impl AJProxyApp {
         if let Some(problem) = problem {
             toast_error(ctx, format!("The settings could not be read: {problem}"));
         }
-        let settings = settings.unwrap_or_default();
+        let mut settings = settings.unwrap_or_default();
+        if settings.passthrough_hosts == crate::models::PASSED_ON_AT_FIRST {
+            settings.passthrough_hosts = crate::models::PASSED_ON.into();
+        }
         let (workspace_file, workspace, problem) =
             JsonFile::open::<Workspace>(dir.join("workspace.json"));
         if let Some(problem) = problem {
@@ -77,12 +80,7 @@ impl AJProxyApp {
         }
         let mut workspace = workspace.unwrap_or_default();
         let tests = std::mem::take(&mut workspace.tests);
-        let mut app = Self::with(
-            settings,
-            workspace,
-            settings_file,
-            workspace_file,
-        );
+        let mut app = Self::with(settings, workspace, settings_file, workspace_file);
         crate::targets::restore_tests(tests);
         store::update_match_rules(app.settings.match_rules.clone());
         store::update_header_injection_rules(app.settings.header_injection_rules.clone());
@@ -149,10 +147,22 @@ impl AJProxyApp {
             return;
         }
         self.kept_traffic = Some(self.settings.keep_traffic);
+        crate::problems::keep_file(self.settings.keep_traffic);
         if self.settings.keep_traffic {
             // Fails in a second window, which then only shows its own traffic.
             match store::start_archives(&storage::dir()) {
-                Ok(()) => self.is_saving_traffic = true,
+                Ok(unreadable) => {
+                    self.is_saving_traffic = true;
+                    for file in unreadable {
+                        let file = file.display();
+                        toast_error(
+                            ctx,
+                            format!(
+                                "Some saved traffic is damaged. The original was kept as {file}"
+                            ),
+                        );
+                    }
+                }
                 Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
             }
         } else if self.is_saving_traffic {
@@ -289,18 +299,22 @@ impl AJProxyApp {
 
 impl App for AJProxyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Err(error) = self.save() {
-            eprintln!("[AJProxy] Could not save the settings: {error}");
-        }
-        store::stop_archives(false);
+        self.close();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let system = frame.info().system_theme;
+        self.system_is_dark = system == Some(eframe::Theme::Dark);
+        self.update_window(ctx);
+    }
+}
+
+impl AJProxyApp {
+    /// Everything that happens in a frame.
+    pub fn update_window(&mut self, ctx: &egui::Context) {
         // Other threads wake the UI. This only catches what has no event, such
         // as a listener that stopped.
         ctx.request_repaint_after(Duration::from_secs(1));
-        let system = frame.info().system_theme;
-        self.system_is_dark = system == Some(eframe::Theme::Dark);
         self.follow_keep_traffic(ctx);
         if self.saved_at.elapsed() > Duration::from_secs(2) {
             if let Err(error) = self.save() {
@@ -309,9 +323,25 @@ impl App for AJProxyApp {
         }
         self.show(ctx);
     }
-}
 
-impl AJProxyApp {
+    fn finish_saving(&mut self) -> std::io::Result<()> {
+        self.settings_file.finish()?;
+        self.workspace_file.finish()
+    }
+
+    /// Saves everything before the program ends.
+    pub fn close(&mut self) {
+        // A writing that still runs may have older settings.
+        let saved = self
+            .finish_saving()
+            .and_then(|()| self.save())
+            .and_then(|()| self.finish_saving());
+        if let Err(error) = saved {
+            crate::problems::tell("The settings could not be saved", error);
+        }
+        store::stop_archives(false);
+    }
+
     /// Draws the window.
     pub fn show(&mut self, ctx: &egui::Context) {
         crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);
@@ -320,7 +350,7 @@ impl AJProxyApp {
         CentralPanel::default()
             .frame(Frame::none().fill(pal().bg))
             .show(ctx, |ui| self.window(ui));
-        show_toast(ctx);
+        show_toasts(ctx);
     }
 
     fn window(&mut self, ui: &mut egui::Ui) {
@@ -432,7 +462,9 @@ impl AJProxyApp {
             dashboard::Action::History => {}
             dashboard::Action::Time(from, to) => fresh.time = Some((from, to)),
             dashboard::Action::Host(host, class) => {
-                fresh.host_filters.extend((!host.is_empty()).then_some(host));
+                fresh
+                    .host_filters
+                    .extend((!host.is_empty()).then_some(host));
                 let class = class.map(|class| [2, 3, 4, 5, 0][class]);
                 fresh.status_classes.extend(class);
             }

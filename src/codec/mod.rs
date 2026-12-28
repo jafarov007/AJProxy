@@ -11,7 +11,8 @@ use crate::models::EncodingType::{self, *};
 
 /// Applies one step. The secret signs tokens.
 pub fn encode(kind: EncodingType, input: &[u8], secret: &str) -> Result<Vec<u8>, String> {
-    let text = || std::str::from_utf8(input).map_err(|_| "This is binary data, not text".to_string());
+    let text =
+        || std::str::from_utf8(input).map_err(|_| "This is binary data, not text".to_string());
     Ok(match kind {
         Base64 => base64::encode(input).into_bytes(),
         URL => urlencoding::encode_binary(input).into_owned().into_bytes(),
@@ -36,7 +37,9 @@ pub fn decode(kind: EncodingType, input: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(input).map_err(|_| "This is binary data, not text")?;
     Ok(match kind {
         Base64 => base64::decode(text)?,
-        HTML => html_escape::decode_html_entities(text).into_owned().into_bytes(),
+        HTML => html_escape::decode_html_entities(text)
+            .into_owned()
+            .into_bytes(),
         Hex => {
             let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect();
             hex::decode(clean).map_err(|e| format!("This is not hexadecimal: {e}"))?
@@ -46,7 +49,12 @@ pub fn decode(kind: EncodingType, input: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// The result of every step. Steps after a failed one are left out.
-pub fn run(input: &str, steps: &[EncodingType], is_encoding: bool, secret: &str) -> Vec<Result<Vec<u8>, String>> {
+pub fn run(
+    input: &str,
+    steps: &[EncodingType],
+    is_encoding: bool,
+    secret: &str,
+) -> Vec<Result<Vec<u8>, String>> {
     let mut results: Vec<Result<Vec<u8>, String>> = vec![];
     for kind in steps {
         let before = match results.last() {
@@ -88,9 +96,8 @@ fn find_step(text: &str) -> Option<EncodingType> {
         return Some(JWT);
     }
     let decoded = |kind| decode(kind, text.as_bytes()).ok();
-    let changes = |kind| {
-        decoded(kind).is_some_and(|bytes| bytes != text.as_bytes() && is_readable(&bytes))
-    };
+    let changes =
+        |kind| decoded(kind).is_some_and(|bytes| bytes != text.as_bytes() && is_readable(&bytes));
     if text.contains('%') && changes(URL) {
         return Some(URL);
     }
@@ -100,9 +107,9 @@ fn find_step(text: &str) -> Option<EncodingType> {
     if text.len() < 8 {
         return None;
     }
-    [Hex, Base64]
-        .into_iter()
-        .find(|kind| decoded(*kind).is_some_and(|bytes| is_readable(&bytes) || is_known_file(&bytes)))
+    [Hex, Base64].into_iter().find(|kind| {
+        decoded(*kind).is_some_and(|bytes| is_readable(&bytes) || is_known_file(&bytes))
+    })
 }
 
 fn is_readable(bytes: &[u8]) -> bool {
@@ -126,7 +133,10 @@ pub fn kind_of_file(bytes: &[u8]) -> Option<&'static str> {
         (b"\x1f\x8b\x08", "gzip data"),
         (b"%PDF", "PDF document"),
         (b"\xac\xed\x00\x05", "Serialized Java object"),
-        (b"\x00\x01\x00\x00\x00\xff\xff\xff\xff", "Serialized .NET object"),
+        (
+            b"\x00\x01\x00\x00\x00\xff\xff\xff\xff",
+            "Serialized .NET object",
+        ),
         (b"\x30\x82", "Certificate or key (DER)"),
         (b"SQLite format 3", "SQLite database"),
         (b"\x28\xb5\x2f\xfd", "Zstandard data"),
@@ -163,7 +173,10 @@ mod tests {
         for (kind, expected) in [
             (MD5, "85e116c92d51a1a2c5947d4eeaa7afb8"),
             (SHA1, "722be805eeeaca41cb0f42eba0f04bc7a4e927e9"),
-            (SHA256, "67343bf679639d416fa24f6dd52e202c60df1a3e179884031284bcd2f83f3d74"),
+            (
+                SHA256,
+                "67343bf679639d416fa24f6dd52e202c60df1a3e179884031284bcd2f83f3d74",
+            ),
         ] {
             assert_eq!(encoded(kind, "AJProxy"), expected);
         }
@@ -183,7 +196,14 @@ mod tests {
         assert_eq!(find_steps("a%20&lt;b&gt;"), [URL, HTML]);
         assert_eq!(find_steps("68656c6c6f20776f726c64"), [Hex]);
         assert_eq!(find_steps(&encoded(Base64, "PK\u{3}\u{4}")), [Base64]);
-        for plain in ["", "hello world", "password", "1798371127", "100% sure", "a & b; c"] {
+        for plain in [
+            "",
+            "hello world",
+            "password",
+            "1798371127",
+            "100% sure",
+            "a & b; c",
+        ] {
             assert_eq!(find_steps(plain), [], "{plain}");
         }
     }

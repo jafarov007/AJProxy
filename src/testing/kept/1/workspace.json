@@ -1,0 +1,43 @@
+{
+  "intruder": {
+    "active_set_index": 0,
+    "attack_type": "Sniper",
+    "delay_seconds": 0.0,
+    "parallel": 5,
+    "payload_sets": [],
+    "position_set_indices": [
+      0,
+      0
+    ],
+    "target_url": "",
+    "template": {
+      "binary_body": null,
+      "text": "POST /kept-attack HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json\r\n\r\n{\n  \"email\": \"§user@example.com§\",\n  \"password\": \"§password§\"\n}"
+    },
+    "url_encode": true
+  },
+  "repeater_tabs": [
+    {
+      "draft": {
+        "binary_body": null,
+        "text": "GET /kept-tab HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n"
+      },
+      "fix_content_length": true,
+      "is_tls": true,
+      "name": "Request 1",
+      "origin": null,
+      "target_host": "",
+      "target_port": "443"
+    }
+  ],
+  "sockets": [
+    {
+      "name": "Socket 1",
+      "one_line": true,
+      "payload_input": "{\n  \"event\": \"ping\",\n  \"data\": \"hello_ajproxy\"\n}",
+      "send_opcode": "Text",
+      "target_url": ""
+    }
+  ],
+  "tests": {}
+}

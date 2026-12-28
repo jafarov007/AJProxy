@@ -253,6 +253,16 @@ mod tests {
         let zstd = zstd::encode_all(&b"hello"[..], 0).unwrap();
         assert_eq!(decode_content(&head("zstd"), &zstd).unwrap(), b"hello");
         assert_eq!(decode_content(&head("gzip"), b"not gzip"), None);
+        // What arrived before the connection broke is shown.
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        gzip.write_all(&[b'x'; 50_000]).unwrap();
+        let body = gzip.finish().unwrap();
+        let part = decode_content(&head("gzip"), &body[..40_000]).unwrap();
+        assert!(
+            part.len() > 10_000 && part.iter().all(|byte| *byte == b'x'),
+            "{}",
+            part.len()
+        );
         assert_eq!(decode_content("HTTP/1.1 200 OK", b"x"), None);
     }
 }

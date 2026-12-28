@@ -1,82 +1,77 @@
-//! Draws every page with sample traffic into images, to compare them with
-//! the design. Run it on its own, since it fills the shared history:
+//! Draws every page with sample traffic.
+//!
+//! The scenarios `looks::light` and `looks::dark` compare them with the small
+//! pictures in `looks/`, which are what somebody has looked at and approved.
+//! After a change that is meant to be seen:
+//!
+//! `NEW_LOOKS=1 SCENARIOS=looks cargo test every_scenario`
+//!
+//! Large images, for example for the README, come from
 //!
 //! `SHOTS=<folder> cargo test shots -- --ignored`
 //!
 //! `PAGES` limits the pages, `DARK=1` takes the other look and `SCALE` sets
 //! the pixels per point.
 
-use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
-use std::path::PathBuf;
+use egui::{pos2, vec2, Event, Pos2};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::app::AJProxyApp;
 use crate::models::*;
 use crate::proxy::cert_installer::{self, Kind, Store};
-use crate::proxy::{listener, store};
+use crate::proxy::store;
 use crate::storage::JsonFile;
 use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
 
-mod sample;
+use super::{sample, Window, DRAWS_PAGES};
 
+/// The side of the squares that become one pixel in `looks/`.
+const SQUARE: usize = 8;
+/// Computers may round colors differently.
+const TOLERANCE: u8 = 2;
+
+/// Draws pages into a folder, or compares them.
 struct Camera {
-    ctx: egui::Context,
-    screen: raster::Screen,
-    app: AJProxyApp,
-    scale: f32,
-    size: egui::Vec2,
+    window: Window,
     folder: PathBuf,
-    time: f64,
+    /// The approved pictures.
+    looks: Option<PathBuf>,
+    differences: Vec<String>,
+}
+
+impl std::ops::Deref for Camera {
+    type Target = Window;
+    fn deref(&self) -> &Window {
+        &self.window
+    }
+}
+
+impl std::ops::DerefMut for Camera {
+    fn deref_mut(&mut self) -> &mut Window {
+        &mut self.window
+    }
 }
 
 impl Camera {
-    fn new(app: AJProxyApp) -> Self {
+    fn new(app: AJProxyApp, looks: Option<PathBuf>) -> Self {
         let number = |name: &str, usual: f32| {
-            std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(usual)
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(usual)
         };
-        let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        crate::theme::follow(&ctx, app.settings.appearance, false);
+        let mut window = Window::for_pictures(app);
+        window.scale = number("SCALE", 1.0);
+        window.size = vec2(number("WIDTH", 1440.0), number("HEIGHT", 900.0));
         Self {
-            ctx,
-            screen: raster::Screen::default(),
-            app,
-            scale: number("SCALE", 1.0),
-            size: vec2(number("WIDTH", 1440.0), number("HEIGHT", 900.0)),
-            folder: std::env::var("SHOTS").unwrap_or_else(|_| "target/shots".into()).into(),
-            time: 0.0,
-        }
-    }
-
-    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
-        self.time += 0.2;
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            time: Some(self.time),
-            focused: true,
-            events,
-            ..Default::default()
-        };
-        if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
-            viewport.native_pixels_per_point = Some(self.scale);
-        }
-        self.ctx.set_pixels_per_point(self.scale);
-        let app = &mut self.app;
-        let output = self.ctx.run(input, |ctx| app.show(ctx));
-        self.screen.update(&output.textures_delta);
-        output
-    }
-
-    fn click(&mut self, at: Pos2) {
-        self.frame(vec![Event::PointerMoved(at)]);
-        for pressed in [true, false] {
-            self.frame(vec![Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            }]);
+            window,
+            folder: std::env::var("SHOTS")
+                .unwrap_or_else(|_| "target/shots".into())
+                .into(),
+            looks,
+            differences: vec![],
         }
     }
 
@@ -86,25 +81,73 @@ impl Camera {
         for _ in 0..4 {
             self.frame(vec![]);
         }
-        let output = self.frame(vec![]);
-        let shapes = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        let size = [self.size.x, self.size.y].map(|v| (v * self.scale) as usize);
-        std::fs::create_dir_all(&self.folder).unwrap();
-        self.screen
-            .draw(&shapes, size, self.scale)
-            .save(&self.folder.join(format!("{name}.png")));
+        let file = format!("{name}.png");
+        match self.looks.clone() {
+            Some(looks) => self.compare(&looks, &file),
+            None => {
+                let path = self.folder.join(file);
+                self.save_picture(&path);
+            }
+        }
+        crate::ui::toast::clear(&self.window.ctx);
+    }
+
+    fn compare(&mut self, looks: &Path, file: &str) {
+        let picture = self.picture();
+        let small = picture.shrink(SQUARE);
+        let approved = looks.join(file);
+        if std::env::var("NEW_LOOKS").is_ok() {
+            std::fs::create_dir_all(looks).unwrap();
+            return small.save(&approved);
+        }
+        let known = raster::Image::open(&approved);
+        let problem = match known.map(|known| small.differences(&known, TOLERANCE)) {
+            None => "has no approved picture".to_string(),
+            Some(None) => "has another size".to_string(),
+            Some(Some(places)) if places.is_empty() => return,
+            Some(Some(places)) => {
+                let [x, y] = places[0].map(|at| at * SQUARE);
+                format!("differs in {} squares, the first at {x},{y}", places.len())
+            }
+        };
+        let look = looks.file_name().unwrap().to_string_lossy();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/scenarios")
+            .join(format!("{look}-{file}"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        picture.save(&path);
+        self.differences
+            .push(format!("{look}/{file} {problem}, see {}", path.display()));
     }
 }
 
 #[test]
 #[ignore = "draws images, see the top of the file"]
 fn shots() {
+    draw(std::env::var("DARK").is_ok(), None);
+}
+
+/// Fails if a page no longer looks as it was approved.
+pub fn compare(is_dark: bool) {
+    let look = if is_dark { "dark" } else { "light" };
+    let looks = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/testing/looks")
+        .join(look);
+    let differences = draw(is_dark, Some(looks));
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     let is_wanted = |name: &str| {
         std::env::var("PAGES").map_or(true, |pages| pages.split(',').any(|page| page == name))
     };
-    listener::PRETEND.store(true, Ordering::Relaxed);
+    DRAWS_PAGES.store(true, Ordering::Relaxed);
     *PRETENDED_NOW.lock().unwrap() = millis("2026-12-27 14:32:08.900");
-    let store = |kind, profiles, trusted| Store { kind, profiles, trusted };
+    let store = |kind, profiles, trusted| Store {
+        kind,
+        profiles,
+        trusted,
+    };
     cert_installer::pretend(vec![
         store(Kind::System, 1, 1),
         store(Kind::Chrome, 1, 1),
@@ -112,18 +155,23 @@ fn shots() {
     ]);
     let nowhere = std::env::temp_dir().join("ajproxy-shots-without-files.json");
     let file = || JsonFile::open::<AppSettings>(nowhere.clone()).0;
-    let is_dark = std::env::var("DARK").is_ok();
     let settings = AppSettings {
-        appearance: if is_dark { Appearance::Dark } else { Appearance::Light },
+        appearance: if is_dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        },
         ..sample::settings()
     };
     let app = AJProxyApp::with(settings, sample::workspace(), file(), file());
-    let mut camera = Camera::new(app);
+    let mut camera = Camera::new(app, looks);
 
     if is_wanted("00-start") {
         camera.shoot("00-start", None);
     }
-    sample::traffic().into_iter().for_each(store::push_captured_entry);
+    sample::traffic()
+        .into_iter()
+        .for_each(store::push_captured_entry);
     sample::findings();
     if is_wanted("01-dashboard") {
         camera.shoot("01-dashboard", Some(pos2(1359.0, 150.0)));
@@ -134,6 +182,9 @@ fn shots() {
     camera.app.filter_state.time = Some((at("14:32:06"), at("14:32:09")));
     if is_wanted("02-history") {
         camera.shoot("02-history", None);
+        camera.click("Export");
+        camera.shoot("02-history-menu", None);
+        camera.key(egui::Key::Escape);
     }
     camera.app.filter_state.time = None;
     camera.app.active_tab = Tab::Intercept;
@@ -195,7 +246,7 @@ fn shots() {
         camera.shoot("10-decoder-empty", None);
         camera.app.decoder_state.input = sample::token();
         camera.shoot("10-decoder", None);
-        camera.click(pos2(1330.0, 148.0));
+        camera.click_at(pos2(1330.0, 148.0));
         camera.shoot("10-decoder-encode", None);
     }
     camera.app.active_tab = Tab::Comparer;
@@ -213,8 +264,9 @@ fn shots() {
     if is_wanted("12-extensions") {
         camera.app.extensions = ExtensionsState::with(sample::installed());
         camera.app.extensions.select(Some("secrets".into()));
-        camera.app.settings.enabled_extensions =
-            ["no-cache", "secrets", "security-headers"].map(String::from).into();
+        camera.app.settings.enabled_extensions = ["no-cache", "secrets", "security-headers"]
+            .map(String::from)
+            .into();
         camera.shoot("12-extensions", None);
         crate::extensions::output().findings.clear();
     }
@@ -222,9 +274,9 @@ fn shots() {
     if is_wanted("13-settings") {
         sample::rules(&mut camera.app.settings);
         camera.shoot("13-settings", None);
-        camera.click(pos2(1150.0, 397.0));
+        camera.click_at(pos2(1150.0, 397.0));
         camera.shoot("13-settings-menu", Some(pos2(1150.0, 397.0)));
-        camera.click(pos2(700.0, 800.0));
+        camera.click_at(pos2(700.0, 800.0));
     }
     camera.app.active_tab = Tab::WebSockets;
     if is_wanted("04-websockets") {
@@ -233,9 +285,9 @@ fn shots() {
         camera.app.ws_history_state.selected_connection_id = Some(live);
         camera.app.ws_history_state.selected_frame_id = Some(answer);
         camera.shoot("04-websockets", None);
-        camera.click(pos2(1383.0, 73.0));
+        camera.click_at(pos2(1383.0, 73.0));
         camera.shoot("04-websockets-menu", None);
-        camera.click(pos2(700.0, 860.0));
+        camera.click_at(pos2(700.0, 860.0));
         camera.app.ws_history_state.selected_connection_id = None;
         camera.app.ws_history_state.selected_frame_id = Some(answer);
         camera.app.ws_history_state.payload_view = PayloadView::Hex;
@@ -243,12 +295,15 @@ fn shots() {
         camera.app.ws_sub_tab = WsSubTab::Intercept;
         camera.app.ws_intercept_state.enabled = true;
         camera.shoot("05-websockets-intercept-empty", None);
-        store::WS_SCOPE_HOSTS.lock().unwrap().push("live.acme.test".into());
+        store::WS_SCOPE_HOSTS
+            .lock()
+            .unwrap()
+            .push("live.acme.test".into());
         sample::held_frames(live, &mut camera.app.ws_intercept_state);
         camera.shoot("05-websockets-intercept", None);
-        camera.click(pos2(530.0, 73.0));
+        camera.click_at(pos2(530.0, 73.0));
         camera.shoot("05-websockets-intercept-menu", None);
-        camera.click(pos2(700.0, 860.0));
+        camera.click_at(pos2(700.0, 860.0));
         store::PENDING_WS_FRAMES.lock().unwrap().clear();
         store::WS_SCOPE_HOSTS.lock().unwrap().clear();
         camera.app.ws_sub_tab = WsSubTab::Repeater;
@@ -258,4 +313,5 @@ fn shots() {
         camera.app.ws_repeater_tabs[0].shown = Some(5);
         camera.shoot("06-websockets-repeater-message", None);
     }
+    camera.differences
 }

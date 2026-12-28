@@ -11,7 +11,13 @@ type Handoff = Option<(Tool, OutgoingRequest)>;
 
 const HELD_ROW: f32 = 55.0;
 
-pub fn render(ui: &mut Ui, rect: Rect, state: &mut InterceptState, settings: &mut AppSettings, noise: usize) -> Handoff {
+pub fn render(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut InterceptState,
+    settings: &mut AppSettings,
+    noise: usize,
+) -> Handoff {
     let pending = listener::get_pending_intercepts();
     if !pending
         .iter()
@@ -25,8 +31,12 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &mut InterceptState, settings: &mu
 
     let [left, right] = draggable(ui, "intercept", rect, false, 380.0, 330.0);
     let parts = split_y(left, &[0.0, 225.0], pal().gap);
-    pane(ui, parts[0], "queue", |ui| queue(ui, parts[0], &pending, state));
-    pane(ui, parts[1], "held", |ui| rules(ui, parts[1], settings, noise));
+    pane(ui, parts[0], "queue", |ui| {
+        queue(ui, parts[0], &pending, state)
+    });
+    pane(ui, parts[1], "held", |ui| {
+        rules(ui, parts[1], settings, noise)
+    });
     pane(ui, right, "message", |ui| {
         let selected = pending
             .iter()
@@ -76,7 +86,14 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingIntercept], state: &mut Inte
     });
     if pending.is_empty() {
         let line = Rect::from_min_size(rest.min + vec2(18.0, 0.0), vec2(rest.width() - 36.0, 24.0));
-        cell(ui, line, Align::Min, "Nothing is held", font(W::Regular, 13.0), pal().t2);
+        cell(
+            ui,
+            line,
+            Align::Min,
+            "Nothing is held",
+            font(W::Regular, 13.0),
+            pal().t2,
+        );
         return;
     }
     rows(ui, "queue", rest, HELD_ROW, pending.len(), |ui, i, at| {
@@ -95,7 +112,7 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingIntercept], state: &mut Inte
             status.is_none(),
             &[(first, W::MonoBold), (&item.path, W::Mono)],
             &format!("{place} {}", item.host),
-            &format!("{} s", item.since.elapsed().as_secs()),
+            &format!("{} s", time_since(item.since).as_secs()),
         );
         if response.on_hover_text(&item.url).clicked() {
             state.selected_paused_id = Some(item.id);
@@ -107,21 +124,37 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
     let rest = header(ui, rect, "What is held", Tone::Plain, |_| {});
     let left = rest.left() + 18.0;
     let width = rest.width() - 36.0;
-    let line = |y: f32, height: f32| Rect::from_min_size(pos2(left, rest.top() + y), vec2(width, height));
+    let line =
+        |y: f32, height: f32| Rect::from_min_size(pos2(left, rest.top() + y), vec2(width, height));
     flow(ui, line(0.0, 32.0), 0.0, |ui| {
         toggle_with(ui, &mut settings.intercept_requests, true, "Requests", 9.0)
     });
     flow(ui, line(32.0, 32.0), 0.0, |ui| {
-        toggle_with(ui, &mut settings.intercept_responses, true, "Responses", 9.0)
+        toggle_with(
+            ui,
+            &mut settings.intercept_responses,
+            true,
+            "Responses",
+            9.0,
+        )
     });
     let title = "Never decrypt these hosts";
-    cell(ui, line(74.0, 17.0), Align::Min, title, font(W::Regular, 12.0), pal().t2);
+    cell(
+        ui,
+        line(74.0, 17.0),
+        Align::Min,
+        title,
+        font(W::Regular, 12.0),
+        pal().t2,
+    );
     flow(ui, line(97.0, 30.0), 0.0, |ui| {
         field(width)
             .mono()
             .hint("*.example.com, bank.com")
             .show(ui, &mut settings.passthrough_hosts)
-            .on_hover_text("Their TLS traffic passes through untouched. Separate hosts with commas.")
+            .on_hover_text(
+                "Their TLS traffic passes through untouched, also of everything below them. Separate hosts with commas.",
+            )
     });
     let mut text = "Event streams and responses above 10 MB are never held.".to_string();
     if noise > 0 {
@@ -130,7 +163,12 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
     paragraph(ui, line(137.0, 0.0).min, width, &text, 12.0, pal().t2);
 }
 
-fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut InterceptState) -> Handoff {
+fn message(
+    ui: &mut Ui,
+    rect: Rect,
+    item: &PendingIntercept,
+    state: &mut InterceptState,
+) -> Handoff {
     let p = pal();
     let is_request = item.response_status.is_none();
     let is_edited = state.edits.contains_key(&item.id);
@@ -164,15 +202,27 @@ fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut Interce
         }
         end = ui.min_rect().left();
     });
-    let line = |y: f32| Rect::from_min_max(pos2(bar.left() + 18.0, bar.top() + y), pos2(end - 12.0, bar.top() + y + 19.0));
+    let line = |y: f32| {
+        Rect::from_min_max(
+            pos2(bar.left() + 18.0, bar.top() + y),
+            pos2(end - 12.0, bar.top() + y + 19.0),
+        )
+    };
     let title = match item.response_status {
         Some(status) => format!("{} from {}", status_label(status), item.host),
         None => format!("{} to {}", item.method, item.host),
     };
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
-    let waiting = item.since.elapsed().as_secs();
+    let waiting = time_since(item.since).as_secs();
     let text = format!("The browser has been waiting for {waiting} s");
-    cell(ui, line(27.5), Align::Min, &text, font(W::Regular, 12.0), p.t2);
+    cell(
+        ui,
+        line(27.5),
+        Align::Min,
+        &text,
+        font(W::Regular, 12.0),
+        p.t2,
+    );
 
     let changes = changes_between(ui, &item.draft.text, &draft.text, Compared::Request);
     let (title, tone) = match is_request {
@@ -180,14 +230,26 @@ fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut Interce
         false => ("Response", Tone::Response),
     };
     let rest = header(ui, rest, title, tone, |ui| {
-        seg(ui, &mut state.as_hex, &[(false, "Text"), (true, "Hex")], true);
+        seg(
+            ui,
+            &mut state.as_hex,
+            &[(false, "Text"), (true, "Hex")],
+            true,
+        );
         if !changes.is_empty() {
             label(ui, count_changes(&changes), W::Semi, 12.5, tone.color());
         } else if is_edited {
             label(ui, "Edited", W::Semi, 12.5, tone.color());
         }
     });
-    draft_edit(ui, rest, "intercept_message", &mut draft, state.as_hex, &Notes::of(&changes, tone));
+    draft_edit(
+        ui,
+        rest,
+        "intercept_message",
+        &mut draft,
+        state.as_hex,
+        &Notes::of(&changes, tone),
+    );
 
     if let Some(decision) = decision {
         listener::resolve_pending_intercept(item.id, decision);
@@ -198,11 +260,25 @@ fn message(ui: &mut Ui, rect: Rect, item: &PendingIntercept, state: &mut Interce
         state.edits.insert(item.id, draft.clone());
     }
     let target = Target::from_url(&item.url)?;
-    Some((tool?, OutgoingRequest { target, draft, entry: None }))
+    Some((
+        tool?,
+        OutgoingRequest {
+            target,
+            draft,
+            entry: None,
+        },
+    ))
 }
 
 /// A message to edit. The bytes of a binary body can only be changed as hex.
-pub fn draft_edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, as_hex: bool, notes: &Notes) {
+pub fn draft_edit(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    draft: &mut Draft,
+    as_hex: bool,
+    notes: &Notes,
+) {
     if as_hex {
         let request = draft.to_request();
         let mut bytes = request.head.into_bytes();
@@ -215,7 +291,10 @@ pub fn draft_edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, as_hex: 
     }
     let mut rest = rect;
     if let Some(body) = &draft.binary_body {
-        let text = format!("Binary body, {}. Switch to Hex to change it.", format_size(body.len()));
+        let text = format!(
+            "Binary body, {}. Switch to Hex to change it.",
+            format_size(body.len())
+        );
         let at = rect.min + vec2(12.0, 10.0);
         rest.min.y += notice(ui, at, rect.width() - 24.0, icon::FILE, &text, pal().res) + 12.0;
     }

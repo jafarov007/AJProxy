@@ -1,30 +1,19 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use super::hosts;
 use super::store::{
     NoiseFilterFlags, HEADER_INJECTION_RULES, MATCH_REPLACE_RULES, NOISE_FILTER_SETTINGS,
     PASSTHROUGH_HOSTS,
 };
 use crate::models::{HeaderInjectionRule, InterceptRule};
-use crate::net::message::{header, Request};
+use crate::net::message::{header, set_header, Request};
 
-pub fn is_passthrough_domain(target_host: &str) -> bool {
-    let host_lower = target_host.to_lowercase();
-    if host_lower.contains("googlevideo.com")
-        || host_lower.contains("gvt1.com")
-        || host_lower.contains("ytimg.com")
-    {
-        return true;
-    }
-    if let Ok(lock) = PASSTHROUGH_HOSTS.lock() {
-        for pattern in lock.iter() {
-            let clean_pat = pattern.trim_start_matches("*.").trim_start_matches('*');
-            if !clean_pat.is_empty() && host_lower.contains(clean_pat) {
-                return true;
-            }
-        }
-    }
-    false
+/// Whether the TLS traffic of a host passes through without being decrypted.
+pub fn is_passthrough_domain(host: &str) -> bool {
+    PASSTHROUGH_HOSTS
+        .lock()
+        .is_ok_and(|patterns| patterns.iter().any(|p| hosts::matches(p, host)))
 }
 
 /// Whether a message is hidden from the lists and never held. For requests
@@ -34,7 +23,12 @@ pub fn is_noise(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: 
 }
 
 /// Which of the three filters hides a message.
-pub fn noise_kind(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: &str) -> Option<usize> {
+pub fn noise_kind(
+    flags: &NoiseFilterFlags,
+    host: &str,
+    path: &str,
+    content_type: &str,
+) -> Option<usize> {
     const CODE: [&str; 9] = [
         "js", "mjs", "cjs", "css", "woff", "woff2", "ttf", "otf", "eot",
     ];
@@ -81,11 +75,19 @@ pub fn noise_kind(flags: &NoiseFilterFlags, host: &str, path: &str, content_type
 static USES: Mutex<BTreeMap<[String; 3], u64>> = Mutex::new(BTreeMap::new());
 
 fn key_of_rule(rule: &InterceptRule) -> [String; 3] {
-    [rule.match_type.clone(), rule.pattern.clone(), rule.action.clone()]
+    [
+        rule.match_type.clone(),
+        rule.pattern.clone(),
+        rule.action.clone(),
+    ]
 }
 
 fn key_of_header(rule: &HeaderInjectionRule) -> [String; 3] {
-    [format!("+{}", rule.scope), rule.header_name.clone(), rule.header_value.clone()]
+    [
+        format!("+{}", rule.scope),
+        rule.header_name.clone(),
+        rule.header_value.clone(),
+    ]
 }
 
 fn count_use(key: [String; 3]) {
@@ -95,7 +97,8 @@ fn count_use(key: [String; 3]) {
 }
 
 fn uses(key: &[String; 3]) -> u64 {
-    USES.lock().map_or(0, |uses| uses.get(key).copied().unwrap_or(0))
+    USES.lock()
+        .map_or(0, |uses| uses.get(key).copied().unwrap_or(0))
 }
 
 pub fn uses_of_rule(rule: &InterceptRule) -> u64 {
@@ -184,46 +187,20 @@ fn replace_bytes(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Automatically inject custom HTTP headers into outgoing requests matching specific domains or all hosts (*).
-pub fn apply_header_injection_rules(target_host: &str, mut headers: String) -> String {
-    if let Ok(rules) = HEADER_INJECTION_RULES.lock() {
-        for rule in rules.iter() {
-            if rule.enabled && !rule.header_name.trim().is_empty() {
-                let scope = rule.scope.trim();
-                let matches_scope = scope == "*"
-                    || scope.is_empty()
-                    || target_host.to_lowercase().contains(&scope.to_lowercase());
-
-                if matches_scope {
-                    count_use(key_of_header(rule));
-                    let header_line =
-                        format!("{}: {}", rule.header_name.trim(), rule.header_value.trim());
-                    let lower_name = rule.header_name.trim().to_lowercase();
-
-                    // Replace existing header or append new header line
-                    let mut lines: Vec<String> = headers.lines().map(|s| s.to_string()).collect();
-                    let mut found = false;
-                    for line in lines.iter_mut() {
-                        if line.to_lowercase().starts_with(&format!("{}:", lower_name)) {
-                            *line = header_line.clone();
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if !found {
-                        lines.push(header_line);
-                    }
-
-                    headers = lines.join("\r\n");
-                    if !headers.ends_with("\r\n\r\n") && !headers.ends_with("\n\n") {
-                        headers.push_str("\r\n");
-                    }
-                }
-            }
+/// Adds the headers that the user has chosen for this host, or replaces them.
+pub fn apply_header_injection_rules(host: &str, mut head: String) -> String {
+    let Ok(rules) = HEADER_INJECTION_RULES.lock() else {
+        return head;
+    };
+    for rule in rules.iter().filter(|rule| rule.enabled) {
+        let name = rule.header_name.trim();
+        let scope = rule.scope.trim();
+        if !name.is_empty() && (scope.is_empty() || hosts::matches(scope, host)) {
+            set_header(&mut head, name, rule.header_value.trim());
+            count_use(key_of_header(rule));
         }
     }
-    headers
+    head
 }
 
 #[cfg(test)]

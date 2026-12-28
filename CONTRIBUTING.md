@@ -40,8 +40,10 @@ sudo apt install -y build-essential pkg-config libssl-dev libgtk-3-dev
 You can build and test your changes locally using:
 ```bash
 cargo build
-cargo test
+tools/test.py
 ```
+
+[docs/TESTING.md](docs/TESTING.md) explains what is tested and how to add tests.
 
 ## Reporting Issues
 

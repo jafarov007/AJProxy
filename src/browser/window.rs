@@ -54,10 +54,9 @@ fn web_view(window: &Window, context: &mut WebContext, proxy: &Proxy) -> wry::Re
         use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
         let container = window.default_vbox().ok_or(wry::Error::InitScriptError)?;
-        let web_view = WebViewBuilder::new_gtk(container)
-            .with_web_context(context)
+        let web_view = WebViewBuilder::new_with_web_context(context)
             .with_proxy_config(ProxyConfig::Http(endpoint))
-            .build()?;
+            .build_gtk(container)?;
         // WebKit cannot trust an extra CA, only accept all certificates. This
         // window only ever talks to AJProxy.
         if let Some(context) = web_view.webview().context() {
@@ -78,15 +77,13 @@ fn web_view(window: &Window, context: &mut WebContext, proxy: &Proxy) -> wry::Re
             .filter(|arg| arg.starts_with("--") && !arg.starts_with("--user-data-dir"))
             .collect::<Vec<_>>()
             .join(" ");
-        WebViewBuilder::new(window)
-            .with_web_context(context)
+        WebViewBuilder::new_with_web_context(context)
             .with_additional_browser_args(args)
-            .build()
+            .build(window)
     }
 
     #[cfg(target_os = "macos")]
-    WebViewBuilder::new(window)
-        .with_web_context(context)
+    WebViewBuilder::new_with_web_context(context)
         .with_proxy_config(ProxyConfig::Http(endpoint))
-        .build()
+        .build(window)
 }

@@ -52,6 +52,10 @@ impl<T> Log<T> {
         self.dropped > 0
     }
 
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn entries(&self) -> Vec<Arc<T>> {
         self.entries
             .iter()

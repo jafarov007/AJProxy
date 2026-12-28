@@ -27,7 +27,14 @@ pub fn render(
         WsSubTab::History => history::render(ui, rect, page, history_state, connections, frames),
         WsSubTab::Intercept => intercept::render(ui, rect, page, intercept_state, connections),
         WsSubTab::Repeater => {
-            repeater::render(ui, rect, page, repeater_tabs, active_repeater_tab, connections);
+            repeater::render(
+                ui,
+                rect,
+                page,
+                repeater_tabs,
+                active_repeater_tab,
+                connections,
+            );
             None
         }
     };
@@ -66,7 +73,7 @@ fn scope_menu(ui: &mut Ui, connections: &[WsConnection]) {
     };
     menu(ui, "ws_scope", btn(title).caret(), |ui| {
         ui.set_width(280.0);
-        muted(ui, "Only from hosts that contain one of these texts");
+        muted(ui, "Only from these hosts and those below them");
         ui.add_space(6.0);
         let input_id = ui.id().with("ws_scope_input");
         let mut input: String = ui.data(|d| d.get_temp(input_id)).unwrap_or_default();
@@ -188,7 +195,12 @@ fn short_url(url: &str) -> &str {
 fn tab_for(connection: &WsConnection, opcode: WsOpcode, payload: String) -> WsRepeaterTab {
     let mut tab = WsRepeaterTab::new(connection.url.clone(), opcode, payload);
     let path = short_url(&connection.url);
-    if let Some(name) = path.split('/').skip(1).filter(|part| !part.is_empty()).last() {
+    if let Some(name) = path
+        .split('/')
+        .skip(1)
+        .filter(|part| !part.is_empty())
+        .last()
+    {
         tab.name = name.to_string();
     }
     tab

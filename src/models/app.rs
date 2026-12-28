@@ -309,10 +309,14 @@ pub struct DecoderState {
     pub checked: Option<(u64, Result<bool, String>)>,
     /// Where a token was seen first, with a hash of it.
     pub seen: Option<(u64, Option<String>)>,
-    pub cache: Option<(u64, std::sync::Arc<Vec<Result<Vec<u8>, String>>>)>,
+    pub cache: Option<(u64, std::sync::Arc<Vec<StepResult>>)>,
 }
 
+/// What a step of the decoder makes, or why it cannot.
+pub type StepResult = Result<Vec<u8>, String>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(clippy::upper_case_acronyms)] // the usual names
 pub enum EncodingType {
     #[default]
     Base64,
@@ -464,6 +468,12 @@ impl Default for ProxyListenerConfig {
     }
 }
 
+/// What browsers load for themselves, and videos.
+pub const PASSED_ON: &str =
+    "*.google.com, *.gstatic.com, *.googlevideo.com, *.gvt1.com, *.ytimg.com";
+/// The same in the first version, which passed the videos on without telling.
+pub const PASSED_ON_AT_FIRST: &str = "*.google.com, *.gstatic.com";
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -495,7 +505,7 @@ impl Default for AppSettings {
         Self {
             intercept_requests: true,
             intercept_responses: false,
-            passthrough_hosts: "*.google.com, *.gstatic.com".into(),
+            passthrough_hosts: PASSED_ON.into(),
             listeners: vec![ProxyListenerConfig::default()],
             cert_message: None,
             filter_scripts_styles_fonts: true,

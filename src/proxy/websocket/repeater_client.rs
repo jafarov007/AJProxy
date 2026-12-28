@@ -96,10 +96,7 @@ fn handshake(url: &str) -> io::Result<(Reader, Arc<Writer>)> {
     let head = read_head(&mut connection)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     if status_of(&head) != 101 {
         let line = head.lines().next().unwrap_or_default();
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("the server answered \"{line}\""),
-        ));
+        return Err(io::Error::other(format!("the server answered \"{line}\"")));
     }
     split(connection)
 }

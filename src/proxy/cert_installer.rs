@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 /// What to tell the user, or why it failed.
 pub type Outcome = Result<String, String>;
 
-lazy_static::lazy_static! {
-    static ref JOB: Mutex<Job> = Mutex::new(Job::Idle);
-}
+static JOB: Mutex<Job> = Mutex::new(Job::Idle);
 
 enum Job {
     Idle,
@@ -83,8 +81,10 @@ pub fn stores() -> Option<Vec<Store>> {
     let mut known = KNOWN.lock().ok()?;
     let is_old = known
         .checked_at
-        .map_or(true, |at| at.elapsed() > Duration::from_secs(20));
-    if is_old && !known.is_checking && !cfg!(test) {
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(20));
+    #[cfg(test)]
+    let is_old = is_old && !crate::testing::draws_pages();
+    if is_old && !known.is_checking {
         known.is_checking = true;
         let changes = known.changes;
         std::thread::spawn(move || {
@@ -106,6 +106,11 @@ pub fn check_again() {
         known.checked_at = None;
         known.changes += 1;
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub fn is_checking() -> bool {
+    KNOWN.lock().unwrap().is_checking
 }
 
 #[cfg(test)]

@@ -2,7 +2,9 @@ pub mod export;
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align, Align2, CursorIcon, Key, Modifiers, Rangef, Rect, Rounding, Sense, Ui};
+use egui::{
+    pos2, vec2, Align, Align2, CursorIcon, Key, Modifiers, Rangef, Rect, Rounding, Sense, Ui,
+};
 
 use super::dashboard::kind_of;
 use super::kit::*;
@@ -85,7 +87,13 @@ pub fn render(
     action
 }
 
-fn toolbar(ui: &mut Ui, rect: Rect, data: &View, filter: &mut FilterState, action: &mut TrafficAction) {
+fn toolbar(
+    ui: &mut Ui,
+    rect: Rect,
+    data: &View,
+    filter: &mut FilterState,
+    action: &mut TrafficAction,
+) {
     let mut right = rect.right();
     let has_entries = !data.entries.is_empty();
     let place = Rect::from_min_max(rect.min, pos2(rect.right() - 10.0, rect.bottom()));
@@ -110,13 +118,19 @@ fn toolbar(ui: &mut Ui, rect: Rect, data: &View, filter: &mut FilterState, actio
             }
         }
         if data.older_removed > 0 {
-            muted(ui, format!("{} older removed", thousands(data.older_removed)))
-                .on_hover_text("The oldest requests are removed to limit the memory use.");
+            muted(
+                ui,
+                format!("{} older removed", thousands(data.older_removed)),
+            )
+            .on_hover_text("The oldest requests are removed to limit the memory use.");
         }
         right = ui.min_rect().left();
     });
 
-    let place = Rect::from_min_max(pos2(rect.left() + 18.0, rect.top()), pos2(right - 8.0, rect.bottom()));
+    let place = Rect::from_min_max(
+        pos2(rect.left() + 18.0, rect.top()),
+        pos2(right - 8.0, rect.bottom()),
+    );
     flow(ui, place, 7.0, |ui| {
         let width = (place.width() - 500.0).clamp(140.0, 270.0);
         let search = field(width)
@@ -126,34 +140,52 @@ fn toolbar(ui: &mut Ui, rect: Rect, data: &View, filter: &mut FilterState, actio
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             search.request_focus();
         }
-        menu(ui, "method", title("Method", filter.method_filters.len()), |ui| {
-            for method in METHODS {
-                let mut on = filter.method_filters.iter().any(|m| m == method);
-                if check(ui, &mut on, method).changed() {
-                    switch(&mut filter.method_filters, method.to_string());
+        menu(
+            ui,
+            "method",
+            title("Method", filter.method_filters.len()),
+            |ui| {
+                for method in METHODS {
+                    let mut on = filter.method_filters.iter().any(|m| m == method);
+                    if check(ui, &mut on, method).changed() {
+                        switch(&mut filter.method_filters, method.to_string());
+                    }
                 }
-            }
-            let input = &mut filter.new_method_filter_input;
-            add_filter(ui, input, &mut filter.method_filters, "Other method", |v| v.to_uppercase());
-        });
-        menu(ui, "status", title("Status", filter.status_classes.len()), |ui| {
-            for (class, label) in [
-                (2, "2xx success"),
-                (3, "3xx redirect"),
-                (4, "4xx client error"),
-                (5, "5xx server error"),
-                (0, "No response"),
-            ] {
-                let mut on = filter.status_classes.contains(&class);
-                if check(ui, &mut on, label).changed() {
-                    switch(&mut filter.status_classes, class);
+                let input = &mut filter.new_method_filter_input;
+                add_filter(ui, input, &mut filter.method_filters, "Other method", |v| {
+                    v.to_uppercase()
+                });
+            },
+        );
+        menu(
+            ui,
+            "status",
+            title("Status", filter.status_classes.len()),
+            |ui| {
+                for (class, label) in [
+                    (2, "2xx success"),
+                    (3, "3xx redirect"),
+                    (4, "4xx client error"),
+                    (5, "5xx server error"),
+                    (0, "No response"),
+                ] {
+                    let mut on = filter.status_classes.contains(&class);
+                    if check(ui, &mut on, label).changed() {
+                        switch(&mut filter.status_classes, class);
+                    }
                 }
-            }
-        });
+            },
+        );
         menu(ui, "host", title("Host", filter.host_filters.len()), |ui| {
             muted(ui, "Show hosts that contain:");
             let input = &mut filter.new_host_filter_input;
-            add_filter(ui, input, &mut filter.host_filters, "api.example.com", str::to_string);
+            add_filter(
+                ui,
+                input,
+                &mut filter.host_filters,
+                "api.example.com",
+                str::to_string,
+            );
             ui.add_space(6.0);
             check(ui, &mut filter.only_in_scope, "Only hosts in scope")
                 .on_hover_text("The scope is set in Target map");
@@ -277,9 +309,13 @@ fn time_strip(ui: &mut Ui, rect: Rect, data: &View, filter: &mut FilterState) {
         .on_hover_cursor(CursorIcon::Text);
     let from = ui.data(|d| d.get_temp::<i64>(id.with("from")));
     if response.drag_started() {
-        let at = ui.input(|i| i.pointer.press_origin()).map_or(0.0, |at| at.x);
+        let at = ui
+            .input(|i| i.pointer.press_origin())
+            .map_or(0.0, |at| at.x);
         ui.data_mut(|d| d.insert_temp(id.with("from"), to_time(at)));
-    } else if let (true, Some(from), Some(at)) = (response.dragged(), from, response.interact_pointer_pos()) {
+    } else if let (true, Some(from), Some(at)) =
+        (response.dragged(), from, response.interact_pointer_pos())
+    {
         let to = to_time(at.x).clamp(strip.start, strip.end);
         // At least one second, so that a click by hand still selects something.
         filter.time = Some((from.min(to), from.max(to).max(from.min(to) + 1000)));
@@ -291,23 +327,53 @@ fn time_strip(ui: &mut Ui, rect: Rect, data: &View, filter: &mut FilterState) {
     let y = chart.top() + 45.5;
     let mut right = (clock(strip.end, false), W::Medium, p.t2);
     if let Some((from, to)) = filter.time {
-        let (a, b) = (to_x(from).clamp(chart.left(), chart.right()), to_x(to).clamp(chart.left(), chart.right()));
-        let frame = Rect::from_x_y_ranges(a..=b.max(a + 2.0), chart.top() - 1.0..=chart.bottom() + 1.0);
+        let (a, b) = (
+            to_x(from).clamp(chart.left(), chart.right()),
+            to_x(to).clamp(chart.left(), chart.right()),
+        );
+        let frame =
+            Rect::from_x_y_ranges(a..=b.max(a + 2.0), chart.top() - 1.0..=chart.bottom() + 1.0);
         ui.painter()
             .rect_filled(frame, Rounding::ZERO, p.t0.gamma_multiply(0.16));
         for x in [frame.left(), frame.right() - 2.0] {
-            block(ui, Rect::from_min_size(pos2(x, frame.top()), vec2(2.0, frame.height())), p.t0);
+            block(
+                ui,
+                Rect::from_min_size(pos2(x, frame.top()), vec2(2.0, frame.height())),
+                p.t0,
+            );
         }
-        right = (format!("{} to {}", clock(from, true), clock(to, true)), W::Semi, p.t0);
+        right = (
+            format!("{} to {}", clock(from, true), clock(to, true)),
+            W::Semi,
+            p.t0,
+        );
     }
     let painter = ui.painter();
-    painter.text(pos2(chart.left(), y), Align2::LEFT_CENTER, clock(strip.start, false), label.clone(), p.t2);
+    painter.text(
+        pos2(chart.left(), y),
+        Align2::LEFT_CENTER,
+        clock(strip.start, false),
+        label.clone(),
+        p.t2,
+    );
     let hint = match filter.time {
         Some(_) => "Click to show all times again",
         None => "Drag to show only a part of the time",
     };
-    painter.text(pos2(chart.left() + 332.0, y), Align2::CENTER_CENTER, hint, label, p.t2);
-    painter.text(pos2(chart.right(), y), Align2::RIGHT_CENTER, right.0, font(right.1, 11.5), right.2);
+    painter.text(
+        pos2(chart.left() + 332.0, y),
+        Align2::CENTER_CENTER,
+        hint,
+        label,
+        p.t2,
+    );
+    painter.text(
+        pos2(chart.right(), y),
+        Align2::RIGHT_CENTER,
+        right.0,
+        font(right.1, 11.5),
+        right.2,
+    );
 }
 
 #[derive(Default)]
@@ -335,20 +401,33 @@ impl Strip {
             .rev()
             .find(|i| times[*i].0 - times[i - 1].0 > PAUSE)
             .unwrap_or(0);
-        let start = times.get(first).map_or(end, |first| first.0).min(end - LEAST);
+        let start = times
+            .get(first)
+            .map_or(end, |first| first.0)
+            .min(end - LEAST);
         let mut bins = vec![[0; 5]; key.1.max(1)];
         let count = bins.len();
         for (at, class) in &times[first..] {
             let bin = (at - start) * count as i64 / (end - start);
             bins[(bin as usize).min(count - 1)][*class] += 1;
         }
-        Self { key, start, end, bins }
+        Self {
+            key,
+            start,
+            end,
+            bins,
+        }
     }
 }
 
 /// Arrow keys move the selection, Ctrl+R and Ctrl+I hand it to a tool.
 /// Returns whether the selection moved.
-fn keyboard(ui: &Ui, shown: &[Arc<HttpEntry>], selected: &mut Option<u32>, action: &mut TrafficAction) -> bool {
+fn keyboard(
+    ui: &Ui,
+    shown: &[Arc<HttpEntry>],
+    selected: &mut Option<u32>,
+    action: &mut TrafficAction,
+) -> bool {
     if let Some(id) = *selected {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
             action.send_to = Some((id, Tool::Repeater));
@@ -400,14 +479,21 @@ fn table(
         let place = table.cell(head, i);
         let sorted = column == Some(filter.sort) && label != "Captured";
         let direction = sorted.then_some(filter.sort_ascending);
-        if let (true, Some(column)) = (sort_title(ui, ("sort", i), place, label, direction), column) {
+        if let (true, Some(column)) = (sort_title(ui, ("sort", i), place, label, direction), column)
+        {
             filter.sort_ascending = !direction.unwrap_or(false);
             filter.sort = column;
         }
     }
     if shown.is_empty() {
         let hint = "Remove a filter or change the search text.";
-        return empty(ui, body, icon::FUNNEL, "No request matches the filters", hint);
+        return empty(
+            ui,
+            body,
+            icon::FUNNEL,
+            "No request matches the filters",
+            hint,
+        );
     }
 
     // The bars share one scale, which depends on the rows in view.
@@ -437,35 +523,85 @@ fn table(
     let mut seen = (usize::MAX, 0);
     let current = selected.and_then(|id| shown.iter().position(|e| e.id == id));
     let show = moved.then_some(current).flatten();
-    rows_to(ui, "history_rows", body, ROW, shown.len(), show, |ui, i, at| {
-        seen = (seen.0.min(i), seen.1.max(i + 1));
-        let entry = &shown[i];
-        let is_on = *selected == Some(entry.id);
-        let response = row(ui, ("row", entry.id), at, is_on);
-        let weak = if is_on { p.t0 } else { p.t2 };
-        let text = if is_on { p.t0 } else { p.t1 };
-        let small = font(W::Regular, 12.5);
-        let mono = font(W::Mono, 12.5);
-        cell(ui, table.cell(at, 0), Align::Min, &entry.id.to_string(), mono.clone(), weak);
-        method(ui, table.cell(at, 1), &entry.method);
-        cell(ui, table.cell(at, 2), Align::Min, &entry.host, font(W::Regular, 13.0), p.t0);
-        cell(ui, table.cell(at, 3), Align::Min, &entry.path, mono, text);
-        status(ui, table.cell(at, 4), entry.status_code);
-        cell(ui, table.cell(at, 5), Align::Min, &kind_of(entry), small.clone(), weak);
-        cell(ui, table.cell(at, 6), Align::Max, &short_size(entry.length), small.clone(), weak);
-        cell(ui, table.cell(at, 7), Align::Max, &short_duration(entry.duration_ms), small.clone(), weak);
-        cell(ui, table.cell(at, 9), Align::Min, short_time(&entry.timestamp), small, weak);
-        flow.draw(ui, table.cell(at, 8), entry, is_on);
+    rows_to(
+        ui,
+        "history_rows",
+        body,
+        ROW,
+        shown.len(),
+        show,
+        |ui, i, at| {
+            seen = (seen.0.min(i), seen.1.max(i + 1));
+            let entry = &shown[i];
+            let is_on = *selected == Some(entry.id);
+            let response = row(ui, ("row", entry.id), at, is_on);
+            let weak = if is_on { p.t0 } else { p.t2 };
+            let text = if is_on { p.t0 } else { p.t1 };
+            let small = font(W::Regular, 12.5);
+            let mono = font(W::Mono, 12.5);
+            cell(
+                ui,
+                table.cell(at, 0),
+                Align::Min,
+                &entry.id.to_string(),
+                mono.clone(),
+                weak,
+            );
+            method(ui, table.cell(at, 1), &entry.method);
+            cell(
+                ui,
+                table.cell(at, 2),
+                Align::Min,
+                &entry.host,
+                font(W::Regular, 13.0),
+                p.t0,
+            );
+            cell(ui, table.cell(at, 3), Align::Min, &entry.path, mono, text);
+            status(ui, table.cell(at, 4), entry.status_code);
+            cell(
+                ui,
+                table.cell(at, 5),
+                Align::Min,
+                &kind_of(entry),
+                small.clone(),
+                weak,
+            );
+            cell(
+                ui,
+                table.cell(at, 6),
+                Align::Max,
+                &short_size(entry.length),
+                small.clone(),
+                weak,
+            );
+            cell(
+                ui,
+                table.cell(at, 7),
+                Align::Max,
+                &short_duration(entry.duration_ms),
+                small.clone(),
+                weak,
+            );
+            cell(
+                ui,
+                table.cell(at, 9),
+                Align::Min,
+                short_time(&entry.timestamp),
+                small,
+                weak,
+            );
+            flow.draw(ui, table.cell(at, 8), entry, is_on);
 
-        if response.clicked() || response.secondary_clicked() {
-            *selected = Some(entry.id);
-        }
-        let response = match entry.error.as_str() {
-            "" => response,
-            error => response.on_hover_text(error),
-        };
-        response.context_menu(|ui| row_menu(ui, entry, action));
-    });
+            if response.clicked() || response.secondary_clicked() {
+                *selected = Some(entry.id);
+            }
+            let response = match entry.error.as_str() {
+                "" => response,
+                error => response.on_hover_text(error),
+            };
+            response.context_menu(|ui| row_menu(ui, entry, action));
+        },
+    );
     if seen != in_view && seen.1 > 0 {
         ui.data_mut(|d| d.insert_temp(id, seen));
         ui.ctx().request_repaint();
@@ -631,7 +767,14 @@ fn details(
             let mut rest = rest;
             if !entry.error.is_empty() {
                 let at = rest.min + vec2(12.0, 10.0);
-                let height = notice(ui, at, rest.width() - 24.0, icon::WARNING, &entry.error, pal().chart[3]);
+                let height = notice(
+                    ui,
+                    at,
+                    rest.width() - 24.0,
+                    icon::WARNING,
+                    &entry.error,
+                    pal().chart[3],
+                );
                 rest.min.y += height + 10.0;
             }
             if entry.status_code != 0 {
@@ -651,7 +794,11 @@ fn close_button(ui: &mut Ui, selected: &mut Option<u32>) {
 fn resize_button(ui: &mut Ui, view: &mut DetailView, own: DetailView) {
     let (glyph, hint, next) = match view {
         DetailView::Both => (icon::ARROWS_OUT_SIMPLE, "Show only this", own),
-        _ => (icon::ARROWS_IN_SIMPLE, "Show request and response", DetailView::Both),
+        _ => (
+            icon::ARROWS_IN_SIMPLE,
+            "Show request and response",
+            DetailView::Both,
+        ),
     };
     let button = ui.add(icon_btn(glyph).small().ghost());
     if button.on_hover_text(hint).clicked() {
@@ -677,23 +824,39 @@ pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) {
     let key = ui.id().with((id, "indented"));
     let (head, body) = split_text(raw);
     let body = Some(body).filter(|body| !body.is_empty());
-    let is_compact = body.is_some_and(|b| b.len() > 40 && b.len() < 512 * 1024 && !b.trim().contains('\n'));
-    let indented = is_compact.then(|| cached_indent(ui, key, body.unwrap_or(""))).flatten();
+    let is_compact =
+        body.is_some_and(|b| b.len() > 40 && b.len() < 512 * 1024 && !b.trim().contains('\n'));
+    let indented = is_compact
+        .then(|| cached_indent(ui, key, body.unwrap_or("")))
+        .flatten();
     let is_plain = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let notes = Notes::default();
     match indented {
         Some(body) if !is_plain => {
-            code_view(ui, rect, id, &format!("{head}\r\n\r\n{body}"), Language::Http, &notes);
+            code_view(
+                ui,
+                rect,
+                id,
+                &format!("{head}\r\n\r\n{body}"),
+                Language::Http,
+                &notes,
+            );
         }
         _ => {
             code_view(ui, rect, id, raw, Language::Http, &notes);
         }
     }
     if is_compact && cached_indent(ui, key, body.unwrap_or("")).is_some() {
-        let place = Rect::from_min_size(pos2(rect.left(), rect.top() + 6.0), vec2(rect.width() - 10.0, 25.0));
+        let place = Rect::from_min_size(
+            pos2(rect.left(), rect.top() + 6.0),
+            vec2(rect.width() - 10.0, 25.0),
+        );
         flow_right(ui, place, 0.0, |ui| {
             let button = ui.add(icon_btn(icon::BRACKETS_CURLY).small().on(!is_plain));
-            if button.on_hover_text("Indent JSON. Copies always contain the original.").clicked() {
+            if button
+                .on_hover_text("Indent JSON. Copies always contain the original.")
+                .clicked()
+            {
                 ui.data_mut(|d| d.insert_temp(key, !is_plain));
             }
         });
@@ -723,8 +886,11 @@ impl FilterCriteria {
                 let origin = Target::from_url(&e.url).map(|target| target.url());
                 !origin.is_some_and(|origin| self.out_of_scope.contains(&origin))
             })
-            && self.only.as_ref().map_or(true, |(_, ids)| ids.contains(&e.id))
-            && self.time.map_or(true, |(from, to)| {
+            && self
+                .only
+                .as_ref()
+                .is_none_or(|(_, ids)| ids.contains(&e.id))
+            && self.time.is_none_or(|(from, to)| {
                 millis(&e.timestamp).is_some_and(|at| (from..to).contains(&at))
             })
             && any(&self.host_filters, &e.host)

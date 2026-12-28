@@ -9,6 +9,7 @@ use super::{cert, filters::is_passthrough_domain, http2};
 use crate::models::{Protocol, Target};
 use crate::net::connection::{Offer, Stream, Wire};
 use crate::net::Client;
+use crate::problems;
 
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
@@ -90,7 +91,7 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool, pro
     {
         Ok(acceptor) => acceptor,
         Err(error) => {
-            eprintln!("[AJProxy] No certificate for {host}: {error}");
+            problems::tell(format!("There is no certificate for {host}"), error);
             return;
         }
     };
@@ -109,13 +110,26 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool, pro
             handler::serve(BufReader::new(stream), Some(tunnel));
         }
         // Common with certificate pinning or before the CA is trusted.
-        Err(error) => eprintln!("[AJProxy] {host} refused the TLS connection: {error}"),
+        Err(error) => match alert_of(&error.to_string()) {
+            Some(reason) => {
+                let text = format!("A program refused the certificate of AJProxy for {host}");
+                problems::tell_about_host(host, text, format!("Its reason: {reason}"));
+            }
+            // Browsers open connections in advance and leave some unused.
+            None => problems::note(&format!("No TLS connection for {host}: {error}")),
+        },
     }
+}
+
+/// What the other side said before it left, in an error of OpenSSL.
+fn alert_of(error: &str) -> Option<&str> {
+    let part = error.split(':').find(|part| part.contains(" alert "))?;
+    part.split_once(" alert ").map(|(_, reason)| reason)
 }
 
 fn log_end(target: &Target, result: io::Result<()>) {
     if let Err(error) = result {
-        eprintln!("[AJProxy] HTTP/2 connection to {}: {error}", target.host);
+        problems::note(&format!("HTTP/2 connection to {}: {error}", target.host));
     }
 }
 
@@ -249,6 +263,13 @@ mod tests {
         assert_eq!(http_method(b"PO"), None);
         assert_eq!(http_method(b"SSH-2.0-"), Some(false));
         assert_eq!(http_method(b"GETX"), Some(false));
+    }
+
+    #[test]
+    fn alerts_are_told_from_other_errors() {
+        let error = "error:0A000418:SSL routines:ssl3_read_bytes:tlsv1 alert unknown ca:rec.c:910:SSL alert number 48";
+        assert_eq!(alert_of(error), Some("unknown ca"));
+        assert_eq!(alert_of("the handshake failed: unexpected EOF"), None);
     }
 
     #[test]
