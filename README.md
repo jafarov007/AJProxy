@@ -193,6 +193,15 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 Its **Scope** menu says which hosts may be tested: all but those that you untick, or only those that you tick or write down, such as `*.example.com`. Repeater, Intruder, the WebSocket tool and the access test send nothing to other hosts. Requests that log a session in still reach the server they were recorded for.
 
+**API files**, next to it, opens OpenAPI 3 and Swagger 2 descriptions in JSON or YAML and lists every request that the API knows, filled with fitting values. You see which ones never came up in your traffic. Tick some to open them in Repeater, where you send them yourself. If you captured a description, right-click it in History to open it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/api-files-dark.png">
+    <img src="docs/api-files-light.png" alt="Requests of an API with how often each one was seen, and one of them ready to send" width="100%">
+  </picture>
+</p>
+
 **Decoder** undoes Base64, URL, HTML, hex and JWT step by step, and finds the steps on its own. It explains tokens, checks their signature and calculates hashes.
 
 <p align="center">

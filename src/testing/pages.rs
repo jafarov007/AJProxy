@@ -24,6 +24,7 @@ use crate::proxy::{history, holding};
 use crate::storage::JsonFile;
 use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
+use crate::ui::target_map::Part;
 
 use super::{sample, Window, DRAWS_PAGES};
 
@@ -249,6 +250,13 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("07-targetmap-scope", None);
         camera.key(egui::Key::Escape);
         camera.app.settings.scope = Scope::default();
+        camera.app.target_map.part = Part::Apis;
+        camera.shoot("07-targetmap-api-empty", None);
+        let api = crate::openapi::read(sample::API.as_bytes(), None).unwrap();
+        camera.app.apis.add(api);
+        camera.app.apis.selected = Some(7);
+        camera.shoot("07-targetmap-api", None);
+        camera.app.target_map.part = Part::Visited;
     }
     camera.app.active_tab = Tab::Repeater;
     if is_wanted("08-repeater") {

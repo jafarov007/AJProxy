@@ -1120,3 +1120,49 @@ pub fn access(state: &mut AccessState) {
         .into();
     state.chosen = Some((2, 1));
 }
+
+/// Describes some of what the sample traffic visits, and more.
+pub const API: &str = r##"
+openapi: 3.0.3
+info: { title: Acme shop }
+servers: [ { url: https://api.acme.test }, { url: https://staging.acme.test } ]
+security: [ { token: [] } ]
+paths:
+  /api/orders:
+    get: { summary: Orders of the customer, parameters: [ { name: page, in: query, schema: { type: integer } } ] }
+    post: { summary: Place an order }
+  /api/orders/{id}:
+    parameters: [ { name: id, in: path, required: true, example: 1042 } ]
+    get: { summary: One order }
+    put: { summary: Change an order }
+    delete: { summary: Cancel an order }
+  /api/orders/{id}/refund:
+    parameters: [ { name: id, in: path, required: true, example: 1042 } ]
+    post:
+      summary: Give the money back
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [broken, late, other] }
+                amount: { type: number, example: 129.95 }
+                approved_by: { type: string, format: email }
+  /api/profile:
+    get: { summary: The own profile }
+    put: { summary: Change the own profile }
+  /api/users:
+    get: { summary: All users, security: [ { key: [] } ], parameters: [ { name: role, in: query, schema: { enum: [customer, admin] } } ] }
+  /api/users/{id}/role:
+    put: { summary: Make somebody an administrator, security: [ { key: [] } ], parameters: [ { name: id, in: path, required: true, example: 77 } ] }
+  /api/export:
+    get: { summary: All orders as a file }
+  /api/health:
+    get: { summary: Whether everything works, security: [] }
+components:
+  securitySchemes:
+    token: { type: http, scheme: bearer }
+    key: { type: apiKey, name: X-Admin-Key, in: header }
+"##;

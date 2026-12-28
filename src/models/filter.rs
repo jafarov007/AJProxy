@@ -64,6 +64,8 @@ pub struct FilterState {
 
 #[derive(Clone, Debug, Default)]
 pub struct TrafficAction {
+    /// The answer describes an API that somebody wants to see.
+    pub open_api: Option<u32>,
     pub send_to: Option<(u32, super::http::Tool)>,
     pub clear_history: bool,
     /// The entry whose response goes to the comparer.

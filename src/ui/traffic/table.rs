@@ -301,6 +301,11 @@ fn row_menu(ui: &mut Ui, entry: &HttpEntry, action: &mut TrafficAction) {
     if item_icon(ui, icon::GIT_DIFF, "Compare the response", "") {
         action.compare = Some(entry.id);
     }
+    if crate::openapi::is_in(entry)
+        && item_icon(ui, icon::BRACKETS_CURLY, "Open as API description", "")
+    {
+        action.open_api = Some(entry.id);
+    }
     type Text = fn(&HttpEntry) -> String;
     let items: [(&str, Text); 3] = [
         ("Copy URL", |entry| entry.url.clone()),

@@ -735,6 +735,9 @@ mod tests {
 
     #[test]
     fn head_and_unframed_responses() {
+        let _stays = crate::net::identity::STAYS
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let (target, _received) = serve_origin(vec![vec![
             b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx",

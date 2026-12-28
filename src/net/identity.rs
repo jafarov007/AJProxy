@@ -24,6 +24,11 @@ static CHOSEN: Mutex<Chosen> = Mutex::new(Chosen {
     version: 0,
 });
 
+/// All tests share the choice, and a new one ends the use of old connections.
+/// Those that count on such a connection keep it with this from changing.
+#[cfg(test)]
+pub static STAYS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 struct Chosen {
     settings: Vec<ClientCertificate>,
     /// For each setting its certificate, or what is wrong with it.
