@@ -538,6 +538,17 @@ pub mod tests {
     }
 
     #[test]
+    fn a_silent_server_can_go_on() {
+        // Meanwhile the client is asked whether it is still there.
+        let (_listener, address) = engine_for(&origin());
+        let client = Client::new(TIMEOUT).at(&shop(), address);
+        for path in ["/special/pause", "/special/pieces"] {
+            let response = client.send(&shop(), &get(path)).unwrap();
+            assert_eq!(String::from_utf8_lossy(&response.body), "onetwo");
+        }
+    }
+
+    #[test]
     fn a_part_does_not_look_like_the_whole() {
         let (_listener, address) = engine_for(&origin());
         let client = Client::new(TIMEOUT).at(&shop(), address);
@@ -575,6 +586,7 @@ pub mod tests {
             .unwrap();
         let mut call: Call = client.send_request(request).await.unwrap();
         for i in 0..3 {
+            call.send_data(Bytes::new()).await.unwrap();
             call.send_data(format!("word {i}").into()).await.unwrap();
             if i == 0 {
                 let head = call.recv_response().await.unwrap();
@@ -582,7 +594,10 @@ pub mod tests {
             }
             let mut said = vec![];
             while said.len() < 12 {
-                let mut part = call.recv_data().await.unwrap().unwrap();
+                // Nothing at an empty piece, too.
+                let Some(mut part) = call.recv_data().await.unwrap() else {
+                    continue;
+                };
                 said.extend_from_slice(&part.copy_to_bytes(part.remaining()));
             }
             assert_eq!(said, format!("heard word {i}").as_bytes());
