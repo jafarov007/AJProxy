@@ -4,10 +4,6 @@ use std::io::{self, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
-use openssl::pkey::PKey;
-use openssl::ssl::{SslAcceptor, SslMethod};
-use openssl::x509::X509;
-
 use super::{cert, filters::is_passthrough_domain, handler};
 use crate::models::Target;
 use crate::net::connection::Stream;
@@ -63,7 +59,7 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
         }
     }
     let host = target.host.trim_start_matches('[').trim_end_matches(']');
-    let acceptor = match acceptor(host) {
+    let acceptor = match cert::authority().and_then(|authority| authority.acceptor(host)) {
         Ok(acceptor) => acceptor,
         Err(error) => {
             eprintln!("[AJProxy] No certificate for {host}: {error}");
@@ -129,14 +125,6 @@ fn http_method(start: &[u8]) -> Option<bool> {
         return None;
     }
     Some(false)
-}
-
-fn acceptor(host: &str) -> Result<SslAcceptor, Box<dyn std::error::Error>> {
-    let (cert, key) = cert::generate_leaf_cert(host)?;
-    let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls())?;
-    builder.set_private_key(PKey::private_key_from_pem(key.as_bytes())?.as_ref())?;
-    builder.set_certificate(X509::from_pem(cert.as_bytes())?.as_ref())?;
-    Ok(builder.build())
 }
 
 /// Copies bytes in both directions. `announce` tells the client that the

@@ -3,7 +3,7 @@ use egui::{Margin, RichText, ScrollArea, Ui};
 use super::status_bar::is_listening;
 use super::widgets::*;
 use crate::models::*;
-use crate::proxy::{cert, listener};
+use crate::proxy::{cert, cert_installer, listener};
 use crate::theme::*;
 
 pub fn render(ui: &mut Ui, settings: &mut AppSettings) {
@@ -97,95 +97,107 @@ fn listener_section(ui: &mut Ui, settings: &mut AppSettings) {
 }
 
 fn certificate_section(ui: &mut Ui, settings: &mut AppSettings) {
-    let path = cert::get_cert_path();
-    let exists = path.exists();
+    if let Some(outcome) = cert_installer::take_outcome() {
+        settings.cert_message = Some(outcome);
+    }
+    let is_busy = cert_installer::is_running();
+    let authority = cert::authority();
     section(
         ui,
         "CA certificate",
-        "Clients must trust this certificate before AJProxy can show their HTTPS traffic.",
+        "Clients must trust this certificate before AJProxy can show their HTTPS traffic. \
+         The browser opened by AJProxy already does.",
         |ui| {
-            if exists {
+            if authority.is_ok() {
                 badge(ui, "Ready", ACCENT_GREEN);
             } else {
-                badge(ui, "Missing", ACCENT_RED);
+                badge(ui, "Not usable", ACCENT_RED);
             }
         },
         |ui| {
-            ui.label(mono(path.to_string_lossy()).color(TEXT_2));
+            match &authority {
+                Ok(authority) => {
+                    ui.label(mono(cert::get_cert_path().to_string_lossy()).color(TEXT_2));
+                    let fingerprint = authority.fingerprint().unwrap_or_default();
+                    ui.label(
+                        mono(format!("SHA-256 {fingerprint}"))
+                            .color(TEXT_2)
+                            .size(11.0),
+                    );
+                }
+                Err(error) => {
+                    notice(ui, icon::WARNING, &error.to_string(), ACCENT_RED);
+                }
+            }
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(primary(with_icon(
-                        icon::SHIELD_CHECK,
-                        "Trust on this computer",
-                    )))
-                    .clicked()
-                {
-                    settings.cert_status_msg = match cert::install_ca_system_wide() {
-                        Ok(message) => message,
-                        Err(e) => format!("❌ {e}"),
-                    };
-                }
-                if ui
-                    .add(secondary(with_icon(icon::DOWNLOAD_SIMPLE, "Export")))
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("ajproxy_ca.crt")
-                        .add_filter("Certificate", &["crt", "pem"])
-                        .save_file()
-                    {
-                        report(
-                            settings,
-                            cert::export_ca_cert(&path),
-                            "Certificate exported",
-                        );
+                ui.add_enabled_ui(!is_busy, |ui| {
+                    let trust = primary(with_icon(icon::SHIELD_CHECK, "Trust on this computer"));
+                    if ui.add(trust).clicked() {
+                        settings.cert_message = None;
+                        cert_installer::start(cert_installer::Action::Trust);
                     }
-                }
-                if ui.add(secondary("Import")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Certificate", &["crt", "pem", "cer", "key"])
-                        .pick_file()
-                    {
-                        report(
-                            settings,
-                            cert::import_ca_cert(&path),
-                            "Certificate imported",
-                        );
-                    }
-                }
-                ui.menu_button("Create new", |ui| {
-                    ui.label(muted("Clients that trust the current certificate"));
-                    ui.label(muted("will have to trust the new one."));
-                    if ui.add(danger("Replace certificate")).clicked() {
-                        report(
-                            settings,
-                            cert::generate_and_save_ca(),
-                            "New certificate created",
-                        );
-                        ui.close_menu();
+                    if ui.add(secondary("Remove trust")).clicked() {
+                        settings.cert_message = None;
+                        cert_installer::start(cert_installer::Action::Distrust);
                     }
                 });
+                certificate_files(ui, settings);
             });
-            if !settings.cert_status_msg.is_empty() {
-                let failed = settings.cert_status_msg.starts_with('❌');
-                let text = settings
-                    .cert_status_msg
-                    .trim_start_matches(['❌', '✅', ' ']);
-                if failed {
-                    notice(ui, icon::WARNING, text, ACCENT_RED);
-                } else {
-                    notice(ui, icon::CHECK, text, ACCENT_GREEN);
-                }
+            if is_busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Your system may ask for a password.");
+                });
+            }
+            match &settings.cert_message {
+                Some(Ok(message)) => notice(ui, icon::CHECK, message, ACCENT_GREEN),
+                Some(Err(message)) => notice(ui, icon::WARNING, message, ACCENT_RED),
+                None => {}
             }
         },
     );
 }
 
-fn report(settings: &mut AppSettings, result: Result<(), Box<dyn std::error::Error>>, done: &str) {
-    settings.cert_status_msg = match result {
-        Ok(()) => done.to_string(),
-        Err(e) => format!("❌ {e}"),
+fn certificate_files(ui: &mut Ui, settings: &mut AppSettings) {
+    let mut finish = |result: Result<(), Box<dyn std::error::Error>>, done: &str| {
+        settings.cert_message = Some(result.map(|_| done.to_string()).map_err(|e| e.to_string()));
     };
+    if ui
+        .add(secondary(with_icon(icon::DOWNLOAD_SIMPLE, "Export")))
+        .clicked()
+    {
+        let dialog = rfd::FileDialog::new()
+            .set_file_name("ajproxy_ca.crt")
+            .add_filter("Certificate", &["crt", "pem"]);
+        if let Some(path) = dialog.save_file() {
+            finish(cert::export(&path), "Certificate exported");
+        }
+    }
+    let import = ui
+        .add(secondary("Import"))
+        .on_hover_text("Select a CA certificate together with its private key");
+    if import.clicked() {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Select the certificate and its private key")
+            .add_filter("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
+        if let Some(paths) = dialog.pick_files() {
+            finish(
+                cert::import(&paths),
+                "Certificate imported. Clients have to trust it.",
+            );
+        }
+    }
+    ui.menu_button("Create new", |ui| {
+        ui.label(muted("Clients that trust the current certificate"));
+        ui.label(muted("will have to trust the new one."));
+        if ui.add(danger("Replace certificate")).clicked() {
+            finish(
+                cert::create_new(),
+                "New certificate created. Clients have to trust it.",
+            );
+            ui.close_menu();
+        }
+    });
 }
 
 fn noise_section(ui: &mut Ui, settings: &mut AppSettings) {

@@ -127,7 +127,6 @@ mod tests {
     use super::*;
     use crate::models::Target;
     use crate::net::connection::connect;
-    use openssl::ssl::{SslAcceptor, SslMethod};
     use std::net::TcpListener;
     use std::thread;
 
@@ -140,15 +139,9 @@ mod tests {
             if !is_tls {
                 return Stream::Plain(tcp);
             }
-            let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-            let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
-            let key = cert.serialize_private_key_pem();
-            let key = openssl::pkey::PKey::private_key_from_pem(key.as_bytes()).unwrap();
-            let pem = cert.serialize_pem().unwrap();
-            let cert = openssl::x509::X509::from_pem(pem.as_bytes()).unwrap();
-            acceptor.set_private_key(&key).unwrap();
-            acceptor.set_certificate(&cert).unwrap();
-            Stream::Tls(Box::new(acceptor.build().accept(tcp).unwrap()))
+            let authority = crate::proxy::cert::Authority::create().unwrap();
+            let acceptor = authority.acceptor("127.0.0.1").unwrap();
+            Stream::Tls(Box::new(acceptor.accept(tcp).unwrap()))
         });
         let target = Target {
             host: "127.0.0.1".into(),
