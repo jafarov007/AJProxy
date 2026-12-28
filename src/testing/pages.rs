@@ -414,6 +414,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.click_at(pos2(700.0, 800.0));
         camera.app.settings.listeners[0].transparent = true;
         camera.shoot("13-settings-transparent", None);
+        camera.app.settings.listeners[0].capture_http3 = true;
+        camera.shoot("13-settings-http3", None);
+        camera.app.settings.listeners[0].capture_http3 = false;
         camera.app.settings.listeners[0].transparent = false;
     }
     camera.app.active_tab = Tab::WebSockets;

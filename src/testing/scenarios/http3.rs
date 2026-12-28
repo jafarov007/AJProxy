@@ -141,7 +141,7 @@ fn refuse(address: std::net::SocketAddr) {
     assert!(error.to_string().contains("certificate"), "{error}");
 }
 
-/// Only a hidden setting turns this on, as no rule sends packets here yet.
+/// See `transparent.rs` for the rules that send packets here.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a scenario"]
@@ -165,14 +165,8 @@ fn a_listener_can_take_http3() {
         output.status.success() && text.contains("1 passed"),
         "{text}"
     );
-    window.wait("the history", |w| w.app.history.entries.len() == 1);
-    // This host is nowhere, but its name is known.
-    let entry = window.entry("/from-outside");
-    assert_eq!(
-        (entry.host.as_str(), entry.status_code),
-        ("nowhere.invalid", 0)
-    );
-    assert_ne!(entry.error, "");
+    window.settle();
+    assert!(window.app.history.entries.is_empty());
 
     let own = Client::new(TIMEOUT).at(&shop(), ([127, 0, 0, 1], port).into());
     assert!(own.send(&shop(), &post("/round", "")).is_err());
@@ -212,6 +206,12 @@ fn part_program() {
     let client = Client::new(TIMEOUT).at(&target, ([127, 0, 0, 1], port).into());
     let mut request = post("/from-outside", "");
     request.head = request.head.replace("shop.test", "nowhere.invalid");
-    let answer = client.send(&target, &request).unwrap();
-    assert!(answer.head.starts_with("HTTP/3 502"), "{answer:?}");
+    // Only this program could find the host, so it has to come over TCP. It
+    // hears that at once, and does not even get a connection the next time.
+    for reason in ["0x110", "certificate"] {
+        let started = std::time::Instant::now();
+        let error = client.send(&target, &request).unwrap_err().to_string();
+        assert!(started.elapsed() < at_most(Duration::from_secs(1)));
+        println!("{reason}: {error}");
+    }
 }

@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, written in Rust. It captures the traffic of a browser, an app or another device, and lets you search, change, repeat and automate it in one desktop application. It speaks HTTP/1.1, HTTP/2 and WebSocket, and can send requests over HTTP/3.
+AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, written in Rust. It captures the traffic of a browser, an app or another device, and lets you search, change, repeat and automate it in one desktop application. It speaks HTTP/1.1, HTTP/2 and WebSocket, and can send requests over HTTP/3. On Linux, it can also read the HTTP/3 of other programs.
 
 <p align="center">
   <img src="docs/history-both.png" alt="HTTP history with a request, its response and the time each request took, half in the light and half in the dark look" width="100%">
@@ -359,6 +359,12 @@ Some programs have no setting for a proxy, or ignore it. On Linux, a rule of the
 
 The rule only takes what you chose, and only TCP ports 80 and 443. It also refuses UDP port 443, which HTTP/3 uses. Browsers and most programs then use HTTP/2 instead, which AJProxy captures. A program that speaks nothing but HTTP/3 cannot connect.
 
+To read HTTP/3 instead, tick **HTTP/3** as well and run the commands again. It is off at first, because most traffic needs no HTTP/3 to be seen:
+
+- Browsers do not use HTTP/3 with a certificate that was added to the system. They go on with HTTP/2, so this is for other programs.
+- The system does not say where a program wanted to go over UDP. AJProxy looks up the name of the host itself, and turns HTTP/3 away if it finds no address, or if the program does not say a name.
+- WebSockets inside of HTTP/3 are not offered. Programs open them in other connections.
+
 Until you remove it, those programs or devices reach the web only while the listener runs; everything else is not affected.
 
 - The program or device has to trust the CA certificate. If it refuses, AJProxy says so. It does not try to get around pinned certificates.
@@ -384,7 +390,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
 - HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
 - gRPC without TLS is read if the program opens a tunnel through the proxy, or comes through a transparent listener. Most libraries for gRPC open tunnels.
-- HTTP/3 of others is not captured. Browsers do not use it with a proxy, and the commands for a transparent listener make programs use HTTP/2. Repeater and Intruder can send it.
+- HTTP/3 of others is only read by a [transparent listener](#capture-programs-that-ignore-the-proxy), if you turn that on. Programs do not use it with a normal proxy. Repeater and Intruder can always send it.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 
 ## Platforms

@@ -43,8 +43,8 @@ pub struct ProxyListenerConfig {
     /// Takes connections that a rule of the system sends here, from programs
     /// that know nothing of a proxy. Only possible on Linux.
     pub transparent: bool,
-    /// Whether a transparent listener takes HTTP/3 as well. As no rule can send
-    /// it there yet, the window does not offer this, and HTTP/3 is refused.
+    /// Whether a transparent listener takes HTTP/3 as well. Otherwise the rule
+    /// refuses it, and programs use HTTP/2 instead.
     pub capture_http3: bool,
 }
 
