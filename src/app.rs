@@ -13,7 +13,7 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::widgets::{show_toast, toast_error};
 use crate::ui::{
-    bruteforce, comparer, dashboard, decoder, intercept, modules, repeater, settings, sidebar,
+    bruteforce, comparer, dashboard, decoder, extensions, intercept, repeater, settings, sidebar,
     sitemap, status_bar, top_bar, traffic, websocket,
 };
 
@@ -36,7 +36,7 @@ pub struct AJProxyApp {
     pub comparer_state: ComparerState,
     pub sitemap_nodes: Vec<SiteMapNode>,
     pub sitemap_search: String,
-    pub modules_list: Vec<ModuleInfo>,
+    pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
     pub ws_history_state: WsHistoryState,
@@ -95,7 +95,7 @@ impl AJProxyApp {
             comparer_state: ComparerState::default(),
             sitemap_nodes: vec![],
             sitemap_search: String::new(),
-            modules_list: vec![],
+            extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
             settings,
             ws_sub_tab: WsSubTab::default(),
             ws_history_state: WsHistoryState::default(),
@@ -462,7 +462,14 @@ impl App for AJProxyApp {
                     }
                     sitemap::render(ui, &mut self.sitemap_nodes, &mut self.sitemap_search)
                 }
-                Tab::Modules => modules::render(ui, &mut self.modules_list),
+                Tab::Modules => {
+                    let enabled = &mut self.settings.enabled_extensions;
+                    let shown = extensions::render(ui, &mut self.extensions, enabled);
+                    if shown.is_some() {
+                        self.selected_entry = shown;
+                        self.active_tab = Tab::Traffic;
+                    }
+                }
                 Tab::Settings => settings::render(ui, &mut self.settings),
             });
 

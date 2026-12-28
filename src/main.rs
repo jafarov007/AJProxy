@@ -1,6 +1,7 @@
 mod app;
 mod browser;
 mod capture;
+mod extensions;
 mod codec;
 mod comparer;
 mod intruder;

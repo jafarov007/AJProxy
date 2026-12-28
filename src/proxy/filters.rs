@@ -115,7 +115,7 @@ fn apply_rule(request: &mut Request, rule: &InterceptRule) {
             rule.action.as_bytes(),
         );
     }
-    request.head = line + &headers;
+    request.head = line + headers.as_str();
 }
 
 /// Works on bytes, so binary bodies survive.

@@ -400,6 +400,7 @@ pub fn push_captured_entry(entry: HttpEntry) {
             traffic.append(entry.clone());
         }
     }
+    crate::extensions::captured(&entry);
     if let Ok(mut traffic) = TRAFFIC.lock() {
         let size = entry_size(&entry);
         traffic.push(entry, size);

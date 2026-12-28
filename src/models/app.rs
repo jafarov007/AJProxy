@@ -275,23 +275,6 @@ pub struct SiteMapNode {
     pub expanded: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct ModuleInfo {
-    pub name: String,
-    pub version: String,
-    pub author: String,
-    pub description: String,
-    pub category: ModuleCategory,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModuleCategory {
-    Scanner,
-    Analyzer,
-    Custom,
-}
-
 /// The HTTP version that a listener uses inside TLS tunnels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Protocol {
@@ -369,6 +352,7 @@ pub struct AppSettings {
     pub header_injection_rules: Vec<HeaderInjectionRule>,
     /// Hosts whose WebSocket messages may be held. Empty for all.
     pub ws_scope_hosts: Vec<String>,
+    pub enabled_extensions: Vec<String>,
     /// Whether traffic and open tabs are saved for the next start.
     pub keep_traffic: bool,
     pub sidebar_collapsed: bool,
@@ -388,6 +372,7 @@ impl Default for AppSettings {
             match_rules: vec![],
             header_injection_rules: vec![],
             ws_scope_hosts: vec![],
+            enabled_extensions: vec![],
             keep_traffic: true,
             sidebar_collapsed: false,
         }
