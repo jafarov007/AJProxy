@@ -505,6 +505,11 @@ fn serve_socket(client: &mut BufReader<Stream>, request: &Request) -> io::Result
     if crate::graphql::socket::is_offered(&request.head) {
         return super::orders_graphql::talk(client, request);
     }
+    if header(&request.head, "sec-websocket-protocol")
+        .is_some_and(|names| names.contains(crate::graphql::socket::CABLE))
+    {
+        return super::orders_graphql::cable(client, request);
+    }
     upgrade(client, request, "")?;
     let send = |client: &mut BufReader<Stream>, frame: WsRawFrame| {
         client.get_mut().write_all(&frame.to_bytes())?;

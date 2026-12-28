@@ -312,7 +312,7 @@ fn string(value: Option<&&RawValue>) -> Option<String> {
 }
 
 /// What requests have that send no text.
-const STORED: [&str; 4] = ["documentId", "doc_id", "queryId", "id"];
+const STORED: [&str; 5] = ["documentId", "doc_id", "queryId", "operationId", "id"];
 const QUERY: [&str; 3] = ["query", "extensions", "doc_id"];
 
 fn from_json(head: &str, fields: &Fields) -> Option<Raw> {

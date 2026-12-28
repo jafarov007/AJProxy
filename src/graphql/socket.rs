@@ -1,5 +1,6 @@
-//! GraphQL over WebSockets. There are two ways to do that, which clients name
-//! when they connect. They differ in little more than the names of messages.
+//! GraphQL over WebSockets. There are two common ways to do that, which
+//! clients name when they connect, and which differ in little more than the
+//! names of messages. Sites in Ruby send it through a channel of Action Cable.
 
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -14,11 +15,13 @@ use crate::models::WsFrameEntry;
 pub const NEW: &str = "graphql-transport-ws";
 /// The way of the first library, which has the name of the new one.
 pub const OLD: &str = "graphql-ws";
+/// Action Cable, which GraphQL is only a guest of.
+pub const CABLE: &str = "actioncable-v1-json";
 /// The first message of a client, often with its token.
 pub const INIT: &str = "connection_init";
 pub const ACCEPTED: &str = "connection_ack";
 
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 20] = [
     INIT,
     ACCEPTED,
     "connection_error",
@@ -35,7 +38,14 @@ const KINDS: [&str; 16] = [
     "ka",
     "ping",
     "pong",
+    "welcome",
+    "confirm_subscription",
+    "reject_subscription",
+    "disconnect",
 ];
+
+/// What clients of Action Cable tell the server to do.
+const COMMANDS: [&str; 3] = ["subscribe", "message", "unsubscribe"];
 
 /// Questions are read like the body of a request to this place.
 const HEAD: &str = "POST /graphql HTTP/1.1\r\n\r\n";
@@ -52,32 +62,47 @@ pub struct Message {
     pub detail: String,
     /// Whether it tells of errors.
     pub failed: bool,
+    /// Whether a client has to send it before it may ask.
+    pub greets: bool,
+    /// Others use the remaining words, too.
+    pub is_certain: bool,
 }
 
 impl Message {
     pub fn asks(&self) -> bool {
-        matches!(self.kind, "subscribe" | "start")
+        self.operation.is_some()
+    }
+
+    /// Whether it brings what was asked for, or the reason why not.
+    pub fn answers(&self) -> bool {
+        matches!(self.kind, "next" | "data" | "error" | "result")
     }
 
     /// Whether it belongs to a question.
     pub fn follows(&self) -> bool {
-        let kinds = ["next", "data", "error", "complete", "stop", "start_ack"];
-        kinds.contains(&self.kind)
+        self.answers() || matches!(self.kind, "complete" | "stop" | "start_ack" | "unsubscribe")
     }
 
-    /// Others use the remaining words, too.
-    fn is_certain(&self) -> bool {
-        self.asks() || self.kind.starts_with("connection_")
+    /// Whether the server has heard the greeting.
+    pub fn accepts(&self) -> bool {
+        let kinds = [ACCEPTED, "confirm_subscription", "reject_subscription"];
+        kinds.contains(&self.kind)
     }
 }
 
 /// `None` for what cannot be such a message. Whether it is one can depend on
 /// the others of its connection, see `Links`.
 pub fn read(text: &str) -> Option<Message> {
-    if !text.trim_start().starts_with('{') || !text.contains("\"type\"") {
+    let has_word = ["\"type\"", "\"identifier\""]
+        .iter()
+        .any(|word| text.contains(word));
+    if !text.trim_start().starts_with('{') || !has_word {
         return None;
     }
     let fields: Fields = serde_json::from_str(text).ok()?;
+    if fields.contains_key("identifier") {
+        return read_cable(text, &fields);
+    }
     let kind = string(fields.get("type"))?;
     let kind = KINDS.into_iter().find(|known| *known == kind)?;
     let id = fields.get("id").map(|id| id.get().trim_matches('"'));
@@ -87,24 +112,72 @@ pub fn read(text: &str) -> Option<Message> {
         id: id.unwrap_or_default().to_string(),
         operation: None,
         detail: String::new(),
+        greets: kind == INIT,
+        is_certain: kind.starts_with("connection_"),
         failed: match kind {
             "error" | "connection_error" => true,
             "next" | "data" => answer::outcome(payload) != answer::Outcome::Fine,
             _ => false,
         },
     };
-    let mut detail = payload.to_string();
-    if message.asks() {
-        let part = parts(text, true).pop()?;
-        detail = part.variables.unwrap_or_default();
-        message.operation = Some(Arc::new(part.operation));
+    message.detail = preview(payload);
+    if matches!(kind, "subscribe" | "start") {
+        message.asks_in(text)?;
     }
-    let start: String = detail.chars().take(2000).collect();
-    message.detail = match detail.len() == start.len() {
+    Some(message)
+}
+
+impl Message {
+    /// Takes over what the message asks for, or `None` if that is nothing.
+    fn asks_in(&mut self, text: &str) -> Option<()> {
+        let part = parts(text, true).pop()?;
+        self.detail = preview(&part.variables.unwrap_or_default());
+        self.operation = Some(Arc::new(part.operation));
+        self.is_certain = true;
+        Some(())
+    }
+}
+
+/// The start of some JSON on one line.
+fn preview(text: &str) -> String {
+    let start: String = text.chars().take(2000).collect();
+    let line = match text.len() == start.len() {
         true => json::compact(&start).unwrap_or(start),
         false => start,
     };
-    message.detail = message.detail.chars().take(300).collect();
+    line.chars().take(300).collect()
+}
+
+/// A message of Action Cable. The channel is what a question and its answers
+/// have in common, as clients open one for each question.
+fn read_cable(text: &str, fields: &Fields) -> Option<Message> {
+    let id = string(fields.get("identifier"))?;
+    let word = |name: &str| string(fields.get(name)).unwrap_or_default();
+    let named = |kinds: &[&'static str], word: String| kinds.iter().copied().find(|k| *k == word);
+    let answer: Option<Fields> = fields
+        .get("message")
+        .and_then(|message| serde_json::from_str(message.get()).ok());
+    let is_end = |answer: &Fields| answer.get("more").is_some_and(|more| more.get() == "false");
+    let is_over = answer.as_ref().is_some_and(is_end);
+    let answer = answer.and_then(|answer| answer.get("result").map(|result| result.get()));
+    let kind = named(&COMMANDS, word("command"))
+        .or_else(|| named(&KINDS, word("type")))
+        .or(answer.map(|_| "result"))
+        .or(is_over.then_some("complete"))?;
+    let mut message = Message {
+        kind,
+        operation: None,
+        detail: preview(answer.unwrap_or(&id)),
+        failed: kind == "reject_subscription"
+            || answer.is_some_and(|text| answer::outcome(text) != answer::Outcome::Fine),
+        greets: kind == "subscribe",
+        // Most name the channel after what it is for.
+        is_certain: id.to_ascii_lowercase().contains("graphql"),
+        id,
+    };
+    if kind == "message" {
+        message.asks_in(text)?;
+    }
     Some(message)
 }
 
@@ -130,6 +203,14 @@ fn question(text: &str) -> Option<Question> {
         from..from + value.get().len()
     };
     let fields: Fields = serde_json::from_str(text).ok()?;
+    if string(fields.get("command")).is_some_and(|command| command == "message") {
+        let data = fields.get("data")?;
+        return Some(Question {
+            at: place(data),
+            body: string(Some(data))?,
+            is_quoted: true,
+        });
+    }
     let kind = string(fields.get("type"))?;
     if !matches!(kind.as_str(), "subscribe" | "start") {
         return None;
@@ -185,6 +266,19 @@ pub fn ask(body: &str, is_old: bool) -> String {
     format!(r#"{{"id":"1","type":"{kind}","payload":{body}}}"#)
 }
 
+/// The same for Action Cable, over a channel that is open.
+pub fn ask_cable(body: &str, channel: &str) -> Option<String> {
+    let start = body.trim_end().strip_suffix('}')?;
+    let data = json::compact(&format!("{start},\"action\":\"execute\"}}"))?;
+    let message = [
+        ("command", "message"),
+        ("identifier", channel),
+        ("data", &data),
+    ];
+    let pairs = message.map(|(name, value)| format!("\"{name}\":{}", serde_json::json!(value)));
+    Some(format!("{{{}}}", pairs.join(",")))
+}
+
 /// Whether a client connects to speak GraphQL, by the head of its request.
 pub fn is_offered(head: &str) -> bool {
     let offer = crate::net::message::header(head, "sec-websocket-protocol");
@@ -218,7 +312,7 @@ impl Links {
     pub fn next(&mut self, frame: &WsFrameEntry) -> Option<Link> {
         let message = frame.graphql()?.clone();
         let known = self.0.entry(frame.connection_id).or_default();
-        known.is_graphql |= message.is_certain();
+        known.is_graphql |= message.is_certain;
         if !known.is_graphql {
             return None;
         }
@@ -314,6 +408,62 @@ mod tests {
         assert_eq!(changed, text.replace("{}}\"", r#"{\"a\":\"b\"}}""#));
     }
 
+    /// As `graphql-ruby-client` and Rails write them.
+    #[test]
+    fn questions_through_action_cable() {
+        let channel = r#""identifier":"{\"channel\":\"GraphqlChannel\",\"channelId\":\"18f\"}""#;
+        let ask = format!(
+            r#"{{"command":"message",{channel},"data":"{{\"query\":\"subscription News($id: ID!) {{ news(id: $id) }}\",\"variables\":{{\"id\":\"7\"}},\"operationName\":\"News\",\"action\":\"execute\"}}"}}"#
+        );
+        let mut links = Links::default();
+        let mut next = |id: u64, text: &str| links.next(&frame(1, id, text));
+        assert!(next(1, r#"{"type":"welcome"}"#).is_none(), "any channel");
+        let open = next(2, &format!(r#"{{"command":"subscribe",{channel}}}"#)).unwrap();
+        assert!(open.message.greets && !open.message.asks());
+        let ready = next(
+            3,
+            &format!(r#"{{{channel},"type":"confirm_subscription"}}"#),
+        );
+        assert!(ready.unwrap().message.accepts());
+        let asked = next(4, &ask).unwrap();
+        assert_eq!(asked.operation.unwrap().label(), "subscription News");
+        assert_eq!(asked.message.detail, r#"{"id":"7"}"#);
+        let link = next(
+            5,
+            &format!(r#"{{{channel},"message":{{"result":{{"data":{{"news":1}}}},"more":true}}}}"#),
+        );
+        let link = link.unwrap();
+        assert_eq!((link.question, link.message.kind), (Some(4), "result"));
+        assert!(link.message.answers() && !link.message.failed);
+        assert_eq!(link.message.detail, r#"{"data":{"news":1}}"#);
+        let link = next(
+            6,
+            &format!(r#"{{{channel},"message":{{"result":{{"errors":[{{"message":"no"}}]}}}}}}"#),
+        );
+        assert!(link.unwrap().message.failed);
+        let link = next(7, &format!(r#"{{{channel},"message":{{"more":false}}}}"#)).unwrap();
+        assert_eq!((link.question, link.message.kind), (Some(4), "complete"));
+        let link = next(8, &format!(r#"{{"command":"unsubscribe",{channel}}}"#));
+        assert_eq!(link.unwrap().question, Some(4));
+
+        let new = Change {
+            query: None,
+            variables: Some(r#"{"id":"8"}"#),
+        };
+        assert_eq!(
+            change(&ask, &new).unwrap(),
+            ask.replace(r#"\"7\""#, r#"\"8\""#)
+        );
+        assert!(readable(&ask).unwrap().contains("  news(id: $id)"));
+        let body = r#"{"query": "{ a }", "variables": {}}"#;
+        let made = ask_cable(body, r#"{"channel":"GraphqlChannel"}"#).unwrap();
+        assert_eq!(
+            made,
+            r#"{"command":"message","identifier":"{\"channel\":\"GraphqlChannel\"}","data":"{\"query\":\"{ a }\",\"variables\":{},\"action\":\"execute\"}"}"#
+        );
+        assert!(read(&made).unwrap().asks());
+    }
+
     #[test]
     fn answers_belong_to_the_last_question_with_their_name() {
         let next = r#"{"id":"a","type":"next","payload":{"data":{"news":1}}}"#;
@@ -351,6 +501,11 @@ mod tests {
             r#"{"type":["next"]}"#,
             r#"{"type":"order","id":1}"#,
             r#"{"type":"next""#,
+            r#"{"command":"message","identifier":"{\"channel\":\"Chat\"}","data":"{\"text\":\"hi\"}"}"#,
+            r#"{"command":"message","identifier":"{}","data":"{\"query\":\"red shoes\"}"}"#,
+            r#"{"command":"message","identifier":7}"#,
+            r#"{"identifier":"{}","message":{"text":"hi"}}"#,
+            r#"{"identifier":"{}","message":"result"}"#,
             "\"type\"",
             "",
         ] {

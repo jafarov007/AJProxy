@@ -645,6 +645,98 @@ pub fn news() -> (u32, u64) {
     (id, answer)
 }
 
+/// The same from a site in Ruby, which sends it through Action Cable. Returns
+/// the question.
+pub fn cable() -> u64 {
+    let channel =
+        |id: &str| serde_json::json!({ "channel": "GraphqlChannel", "channelId": id }).to_string();
+    let (orders, refund) = (channel("18f"), channel("18g"));
+    let tell = |command: &str, channel: &str, data: Option<serde_json::Value>| {
+        let mut message = serde_json::json!({ "command": command, "identifier": channel });
+        if let Some(mut data) = data {
+            data["action"] = "execute".into();
+            message["data"] = data.to_string().into();
+        }
+        message.to_string()
+    };
+    let hear = |channel: &str, message: serde_json::Value| {
+        serde_json::json!({ "identifier": channel, "message": message }).to_string()
+    };
+    let ready = |channel: &str| {
+        serde_json::json!({ "identifier": channel, "type": "confirm_subscription" }).to_string()
+    };
+    let status = "subscription OrderStatus($id: ID!) { orderChanged(id: $id) { id status } }";
+    let pay_back = "mutation RefundOrder($order: ID!) { refund(order: $order) { total } }";
+    let id = history::next_ws_conn_id();
+    history::push_ws_connection(WsConnection {
+        id,
+        url: "https://tickets.acme.test/cable".into(),
+        host: "tickets.acme.test".into(),
+        path: "/cable".into(),
+        client_addr: "127.0.0.1:50352".into(),
+        connected_at: "2026-12-28 14:30:00.000".into(),
+        status: "Active".into(),
+        request: "GET /cable HTTP/1.1\r\nHost: tickets.acme.test\r\nOrigin: https://tickets.acme.test\r\nSec-WebSocket-Protocol: actioncable-v1-json, actioncable-unsupported\r\nCookie: _session=9b1c".into(),
+        ..Default::default()
+    });
+    let lines = [
+        (false, r#"{"type":"welcome"}"#.to_string(), 0),
+        (true, tell("subscribe", &orders, None), 12),
+        (false, ready(&orders), 31),
+        (
+            true,
+            tell(
+                "message",
+                &orders,
+                Some(serde_json::json!({ "query": status, "variables": { "id": "1042" } })),
+            ),
+            2,
+        ),
+        (
+            false,
+            hear(
+                &orders,
+                serde_json::json!({ "result": { "data": { "orderChanged": { "id": "1042", "status": "paid" } } }, "more": true }),
+            ),
+            44,
+        ),
+        (
+            false,
+            r#"{"type":"ping","message":1798414981}"#.into(),
+            2900,
+        ),
+        (true, tell("subscribe", &refund, None), 1400),
+        (false, ready(&refund), 28),
+        (
+            true,
+            tell(
+                "message",
+                &refund,
+                Some(serde_json::json!({ "query": pay_back, "variables": { "order": "1042" } })),
+            ),
+            1,
+        ),
+        (
+            false,
+            hear(
+                &refund,
+                serde_json::json!({ "result": { "errors": [{ "message": "Already refunded" }] }, "more": false }),
+            ),
+            63,
+        ),
+        (true, tell("unsubscribe", &refund, None), 1),
+    ];
+    let (mut time, mut question) = (0, 0);
+    for (i, (is_up, text, gap)) in lines.iter().enumerate() {
+        let entry = frame(id, (*is_up, text, *gap), &mut time);
+        if i == 3 {
+            question = entry.id;
+        }
+        history::push_ws_frame(entry);
+    }
+    question
+}
+
 pub const SCHEMA: &str = r#"
 type Query {
   "Who is logged in"

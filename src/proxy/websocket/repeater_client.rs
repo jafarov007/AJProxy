@@ -48,6 +48,7 @@ impl Socket {
         let (frames, queue) = channel();
         let (accept, accepted) = channel();
         let accepted = opening.is_greeted.then_some(accepted);
+        let speaks_cable = opening.headers.contains("actioncable");
         let speaks_graphql = opening.is_greeted || socket::is_offered(&head_of(&opening.headers));
         let writer = Arc::new(OnceLock::new());
         let slot = writer.clone();
@@ -60,10 +61,11 @@ impl Socket {
                     thread::spawn(move || send_frames(queue, accepted, &for_sending));
                     let on_frame = |frame: WsFrameEntry| {
                         let message = frame.graphql().filter(|_| speaks_graphql);
-                        match message.map(|message| message.kind) {
-                            Some(socket::ACCEPTED) => drop(accept.send(())),
-                            // Like the pings of WebSockets themselves.
-                            Some("ping") => {
+                        match message {
+                            Some(message) if message.accepts() => drop(accept.send(())),
+                            // Like the pings of WebSockets themselves. Those
+                            // of Action Cable want no answer.
+                            Some(message) if message.kind == "ping" && !speaks_cable => {
                                 let pong = br#"{"type":"pong"}"#.to_vec();
                                 let _ = send(&writer, WsOpcode::Text, pong);
                             }
@@ -331,6 +333,46 @@ mod tests {
                 assert_eq!(answers.count(), if is_let_in { 3 } else { 0 }, "{kinds:?}");
                 assert_eq!(kinds.contains(&"complete"), is_let_in);
             }
+        }
+    }
+
+    /// The same with Rails: `CABLE=ws://…`, which lets in the user `ada`.
+    #[test]
+    #[ignore = "needs servers of others"]
+    fn other_action_cable_servers() {
+        for (user, is_let_in) in [("ada", true), ("bob", false)] {
+            let (sender, events) = channel();
+            let opening = Opening {
+                url: std::env::var("CABLE").unwrap(),
+                headers: format!(
+                    "Sec-WebSocket-Protocol: {}\nCookie: user={user}",
+                    socket::CABLE
+                ),
+                is_greeted: true,
+            };
+            let client = Socket::open(opening, move |event| {
+                let _ = sender.send(event);
+            });
+            let name = r#"{"channel":"GraphqlChannel","channelId":"1"}"#;
+            let open = serde_json::json!({ "command": "subscribe", "identifier": name });
+            client.send(WsOpcode::Text, open.to_string().into_bytes());
+            let body =
+                r#"{"query":"subscription C($to: Int!) { count(to: $to) }","variables":{"to":3}}"#;
+            let ask = socket::ask_cable(body, name).unwrap();
+            client.send(WsOpcode::Text, ask.into_bytes());
+            let mut kinds = vec![];
+            // Longer than its pings are apart.
+            let end = std::time::Instant::now() + Duration::from_secs(8);
+            while std::time::Instant::now() < end {
+                if let Ok(Event::Frame(frame)) = events.recv_timeout(Duration::from_millis(200)) {
+                    println!("cable {user}: {}", frame.payload);
+                    kinds.extend(frame.graphql().map(|message| message.kind));
+                }
+            }
+            let count = |word| kinds.iter().filter(|kind| **kind == word).count();
+            assert_eq!(count("result"), if is_let_in { 2 } else { 0 }, "{kinds:?}");
+            assert_eq!(count("complete"), usize::from(is_let_in), "{kinds:?}");
+            assert_eq!(count("disconnect"), usize::from(!is_let_in), "{kinds:?}");
         }
     }
 }

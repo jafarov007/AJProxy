@@ -115,6 +115,68 @@ pub fn talk(client: &mut BufReader<Stream>, request: &Request) -> io::Result<()>
     }
 }
 
+/// The same through Action Cable, as Rails does it: a client opens a channel
+/// for each question, and is told when that is ready.
+pub fn cable(client: &mut BufReader<Stream>, request: &Request) -> io::Result<()> {
+    upgrade(
+        client,
+        request,
+        "Sec-WebSocket-Protocol: actioncable-v1-json\r\n",
+    )?;
+    let say = |client: &mut BufReader<Stream>, message: Value| {
+        client
+            .get_mut()
+            .write_all(&frame(1, message.to_string()).to_bytes())?;
+        client.get_mut().flush()
+    };
+    let user = header(&request.head, "cookie").unwrap_or_default();
+    let user = user.strip_prefix("user=").map(str::to_string);
+    if user.is_none() {
+        return say(
+            client,
+            json!({ "type": "disconnect", "reason": "unauthorized", "reconnect": false }),
+        );
+    }
+    say(client, json!({ "type": "welcome" }))?;
+    let mut open = std::collections::HashSet::new();
+    loop {
+        let received = read_ws_frame(client)?;
+        if received.opcode_u8 != 1 {
+            return Ok(());
+        }
+        let message: Value = serde_json::from_slice(&received.payload).unwrap_or_default();
+        let channel = message["identifier"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        match message["command"].as_str() {
+            Some("subscribe") => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                say(
+                    client,
+                    json!({ "identifier": channel, "type": "confirm_subscription" }),
+                )?;
+                say(client, json!({ "type": "ping", "message": 1_700_000_000 }))?;
+                open.insert(channel);
+            }
+            // Rails only writes this into its log.
+            Some("message") if !open.contains(&channel) => {}
+            Some("message") => {
+                let data = message["data"].as_str().unwrap_or_default();
+                let data: Value = serde_json::from_str(data).unwrap_or_default();
+                assert_eq!(data["action"], "execute");
+                let result = of_one(user.as_deref(), &data);
+                say(
+                    client,
+                    json!({ "identifier": channel, "message": { "result": result, "more": false } }),
+                )?;
+            }
+            Some("unsubscribe") => drop(open.remove(&channel)),
+            _ => panic!("no command of Action Cable: {message}"),
+        }
+    }
+}
+
 fn refusal(field: &str) -> Value {
     json!({
         "data": { field: null },

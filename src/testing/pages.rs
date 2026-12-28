@@ -492,6 +492,15 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("16-graphql-socket-repeater", None);
         camera.click("Handshake, 3 headers");
         camera.shoot("16-graphql-socket-handshake", None);
+        camera.click("Handshake, 3 headers");
+        let question = sample::cable();
+        camera.app.ws_history_state = WsHistoryState {
+            selected_connection_id: Some(connection + 1),
+            selected_frame_id: Some(question),
+            ..Default::default()
+        };
+        camera.app.ws_sub_tab = WsSubTab::History;
+        camera.shoot("16-graphql-socket-cable", None);
     }
     camera.differences
 }
