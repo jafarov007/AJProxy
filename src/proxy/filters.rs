@@ -3,7 +3,7 @@ use super::store::{
     PASSTHROUGH_HOSTS,
 };
 use crate::models::InterceptRule;
-use crate::net::message::Request;
+use crate::net::message::{header, Request};
 
 pub fn is_passthrough_domain(target_host: &str) -> bool {
     let host_lower = target_host.to_lowercase();
@@ -24,82 +24,65 @@ pub fn is_passthrough_domain(target_host: &str) -> bool {
     false
 }
 
-pub fn is_filtered_noise_request(url: &str, path: &str, headers: &str) -> bool {
-    let flags = match NOISE_FILTER_SETTINGS.lock() {
-        Ok(f) => f.clone(),
-        Err(_) => NoiseFilterFlags::default(),
+/// Whether a message is hidden from the lists and never held. For requests
+/// `content_type` is the type the browser is about to load, if known.
+pub fn is_noise(flags: &NoiseFilterFlags, host: &str, path: &str, content_type: &str) -> bool {
+    const CODE: [&str; 9] = [
+        "js", "mjs", "cjs", "css", "woff", "woff2", "ttf", "otf", "eot",
+    ];
+    const MEDIA: [&str; 7] = ["png", "jpg", "jpeg", "gif", "svg", "ico", "webp"];
+    const DOMAINS: [&str; 9] = [
+        "google",
+        "googleapis",
+        "gstatic",
+        "googletagmanager",
+        "google-analytics",
+        "googlesyndication",
+        "googleadservices",
+        "yandex",
+        "yastatic",
+    ];
+
+    let file = path.split(['?', '#']).next().unwrap_or_default();
+    let file = file.rsplit('/').next().unwrap_or_default();
+    let extension = file
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
+        .unwrap_or_default();
+    let kind = content_type.to_lowercase();
+    let host = host.to_lowercase();
+
+    (flags.filter_scripts_styles_fonts
+        && (CODE.contains(&extension.as_str())
+            || ["javascript", "ecmascript", "text/css"]
+                .iter()
+                .any(|t| kind.contains(t))
+            || kind.starts_with("font/")))
+        || (flags.filter_images_media
+            && (MEDIA.contains(&extension.as_str())
+                || ["image/", "video/", "audio/"]
+                    .iter()
+                    .any(|t| kind.starts_with(t))))
+        || (flags.filter_noisy_domains
+            && (host == "challenges.cloudflare.com"
+                || host.split('.').any(|label| DOMAINS.contains(&label))))
+}
+
+/// Browsers announce what a request is for in Sec-Fetch-Dest. The Accept
+/// header is no use here, since it lists images for ordinary pages too.
+pub fn is_noise_request(host: &str, path: &str, head: &str) -> bool {
+    let kind = match header(head, "sec-fetch-dest").unwrap_or_default() {
+        "script" | "worker" | "serviceworker" => "text/javascript",
+        "style" => "text/css",
+        "font" => "font/",
+        "image" => "image/",
+        "video" => "video/",
+        "audio" => "audio/",
+        _ => "",
     };
-
-    let url_lower = url.to_lowercase();
-    let path_lower = path.to_lowercase();
-    let headers_lower = headers.to_lowercase();
-
-    let clean_path = path_lower.split('?').next().unwrap_or(&path_lower);
-    let clean_path = clean_path.split('#').next().unwrap_or(clean_path);
-
-    if flags.filter_scripts_styles_fonts {
-        if clean_path.ends_with(".js")
-            || clean_path.ends_with(".mjs")
-            || clean_path.ends_with(".cjs")
-            || clean_path.ends_with(".css")
-            || clean_path.ends_with(".woff")
-            || clean_path.ends_with(".woff2")
-            || clean_path.ends_with(".ttf")
-            || clean_path.ends_with(".otf")
-            || clean_path.ends_with(".eot")
-            || path_lower.contains(".js?")
-            || path_lower.contains(".js#")
-            || path_lower.contains(".css?")
-            || path_lower.contains(".css#")
-            || headers_lower.contains("javascript")
-            || headers_lower.contains("text/css")
-            || headers_lower.contains("ecmascript")
-            || headers_lower.contains("font/")
-        {
-            return true;
-        }
-    }
-
-    if flags.filter_images_media {
-        if clean_path.ends_with(".png")
-            || clean_path.ends_with(".jpg")
-            || clean_path.ends_with(".jpeg")
-            || clean_path.ends_with(".gif")
-            || clean_path.ends_with(".svg")
-            || clean_path.ends_with(".ico")
-            || clean_path.ends_with(".webp")
-            || path_lower.contains(".png?")
-            || path_lower.contains(".jpg?")
-            || path_lower.contains(".jpeg?")
-            || path_lower.contains(".gif?")
-            || path_lower.contains(".svg?")
-            || path_lower.contains(".ico?")
-            || headers_lower.contains("image/")
-        {
-            return true;
-        }
-    }
-
-    if flags.filter_noisy_domains {
-        if url_lower.contains("challenges.cloudflare.com")
-            || url_lower.contains("google.")
-            || url_lower.contains("googleapis.")
-            || url_lower.contains("gstatic.")
-            || url_lower.contains("googletagmanager.")
-            || url_lower.contains("google-analytics.")
-            || url_lower.contains("googlesyndication.")
-            || url_lower.contains("googleadservices.")
-            || url_lower.contains(".google")
-            || url_lower.contains("yandex.")
-            || url_lower.contains("yastatic.")
-            || url_lower.contains("mc.yandex")
-            || url_lower.contains(".yandex")
-        {
-            return true;
-        }
-    }
-
-    false
+    NOISE_FILTER_SETTINGS
+        .lock()
+        .is_ok_and(|flags| is_noise(&flags, host, path, kind))
 }
 
 pub fn apply_match_replace_rules(mut request: Request) -> Request {
@@ -195,6 +178,27 @@ pub fn apply_header_injection_rules(target_host: &str, mut headers: String) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_is_judged_by_file_type_and_host() {
+        let noise = |host: &str, path: &str, kind: &str| {
+            is_noise(&NoiseFilterFlags::default(), host, path, kind)
+        };
+        assert!(noise("a.test", "/app.JS?v=1", ""));
+        assert!(noise("a.test", "/logo", "image/png"));
+        assert!(noise("www.google.com", "/", "text/html"));
+        assert!(!noise(
+            "a.test",
+            "/?next=https://google.com/a.js",
+            "text/html"
+        ));
+        assert!(!noise("notgoogle.test", "/api/x.json", "application/json"));
+
+        let page = "GET / HTTP/1.1\r\nAccept: text/html,image/avif\r\nSec-Fetch-Dest: document";
+        assert!(!is_noise_request("a.test", "/", page));
+        let image = "GET /x HTTP/1.1\r\nSec-Fetch-Dest: image";
+        assert!(is_noise_request("a.test", "/x", image));
+    }
 
     #[test]
     fn rules_touch_only_their_own_part() {

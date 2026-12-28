@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
+use crate::proxy::filters::is_noise;
 use crate::theme::*;
 use crate::ui::widgets::show_toast;
 use crate::ui::{
@@ -69,12 +70,10 @@ impl AJProxyApp {
     }
 
     pub fn sync_live_traffic(&mut self, ctx: &egui::Context) {
-        crate::proxy::listener::update_noise_filter_settings(
-            crate::proxy::listener::NoiseFilterFlags {
-                filter_scripts_styles_fonts: self.settings.filter_scripts_styles_fonts,
-                filter_images_media: self.settings.filter_images_media,
-                filter_noisy_domains: self.settings.filter_noisy_domains,
-            },
+        crate::proxy::store::update_noise_filter_settings(self.settings.noise_flags());
+        crate::proxy::store::set_intercept_scope(
+            self.settings.intercept_requests,
+            self.settings.intercept_responses,
         );
         crate::proxy::listener::update_passthrough_hosts(&self.settings.passthrough_hosts);
 
@@ -274,14 +273,11 @@ impl App for AJProxyApp {
                 );
             });
 
+        let noise = self.settings.noise_flags();
         let visible: Vec<HttpEntry> = self
             .http_entries
             .iter()
-            .filter(|e| {
-                !self
-                    .settings
-                    .is_filtered_noise(&e.url, &e.path, &e.content_type)
-            })
+            .filter(|e| !is_noise(&noise, &e.host, &e.path, &e.content_type))
             .cloned()
             .collect();
 

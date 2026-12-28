@@ -332,76 +332,11 @@ impl AppSettings {
         }
     }
 
-    pub fn is_filtered_noise(&self, url: &str, path: &str, content_type: &str) -> bool {
-        let url_lower = url.to_lowercase();
-        let path_lower = path.to_lowercase();
-        let ct_lower = content_type.to_lowercase();
-
-        let clean_path = path_lower.split('?').next().unwrap_or(&path_lower);
-        let clean_path = clean_path.split('#').next().unwrap_or(clean_path);
-
-        if self.filter_scripts_styles_fonts {
-            if clean_path.ends_with(".js")
-                || clean_path.ends_with(".mjs")
-                || clean_path.ends_with(".cjs")
-                || clean_path.ends_with(".css")
-                || clean_path.ends_with(".woff")
-                || clean_path.ends_with(".woff2")
-                || clean_path.ends_with(".ttf")
-                || clean_path.ends_with(".otf")
-                || clean_path.ends_with(".eot")
-                || path_lower.contains(".js?")
-                || path_lower.contains(".js#")
-                || path_lower.contains(".css?")
-                || path_lower.contains(".css#")
-                || ct_lower.contains("javascript")
-                || ct_lower.contains("text/css")
-                || ct_lower.contains("ecmascript")
-                || ct_lower.starts_with("font/")
-            {
-                return true;
-            }
+    pub fn noise_flags(&self) -> crate::proxy::store::NoiseFilterFlags {
+        crate::proxy::store::NoiseFilterFlags {
+            filter_scripts_styles_fonts: self.filter_scripts_styles_fonts,
+            filter_images_media: self.filter_images_media,
+            filter_noisy_domains: self.filter_noisy_domains,
         }
-
-        if self.filter_images_media {
-            if clean_path.ends_with(".png")
-                || clean_path.ends_with(".jpg")
-                || clean_path.ends_with(".jpeg")
-                || clean_path.ends_with(".gif")
-                || clean_path.ends_with(".svg")
-                || clean_path.ends_with(".ico")
-                || clean_path.ends_with(".webp")
-                || path_lower.contains(".png?")
-                || path_lower.contains(".jpg?")
-                || path_lower.contains(".jpeg?")
-                || path_lower.contains(".gif?")
-                || path_lower.contains(".svg?")
-                || path_lower.contains(".ico?")
-                || ct_lower.starts_with("image/")
-            {
-                return true;
-            }
-        }
-
-        if self.filter_noisy_domains {
-            if url_lower.contains("challenges.cloudflare.com")
-                || url_lower.contains("google.")
-                || url_lower.contains("googleapis.")
-                || url_lower.contains("gstatic.")
-                || url_lower.contains("googletagmanager.")
-                || url_lower.contains("google-analytics.")
-                || url_lower.contains("googlesyndication.")
-                || url_lower.contains("googleadservices.")
-                || url_lower.contains(".google")
-                || url_lower.contains("yandex.")
-                || url_lower.contains("yastatic.")
-                || url_lower.contains("mc.yandex")
-                || url_lower.contains(".yandex")
-            {
-                return true;
-            }
-        }
-
-        false
     }
 }

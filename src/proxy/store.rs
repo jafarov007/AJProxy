@@ -1,17 +1,26 @@
+use crate::models::{HeaderInjectionRule, HttpEntry, InterceptRule, WsConnection, WsFrameEntry};
+use crate::net::Draft;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use crate::models::{HttpEntry, InterceptRule, HeaderInjectionRule, WsConnection, WsFrameEntry};
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_HOLD_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_WS_CONN_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_WS_FRAME_ID: AtomicU32 = AtomicU32::new(1);
 static INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(false); // DEFAULT OFF!
+static HOLD_REQUESTS: AtomicBool = AtomicBool::new(true);
+static HOLD_RESPONSES: AtomicBool = AtomicBool::new(false);
 static WS_INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(false); // DEFAULT OFF!
 static WS_PROXY_ENABLED: AtomicBool = AtomicBool::new(true); // DEFAULT ON!
 
 pub fn next_entry_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::SeqCst)
+}
+
+/// A request and its response are held separately, so each gets its own id.
+pub fn next_hold_id() -> u32 {
+    NEXT_HOLD_ID.fetch_add(1, Ordering::SeqCst)
 }
 
 pub fn next_ws_conn_id() -> u32 {
@@ -28,6 +37,20 @@ pub fn set_intercept_enabled(enabled: bool) {
 
 pub fn is_intercept_enabled() -> bool {
     INTERCEPT_ENABLED.load(Ordering::SeqCst)
+}
+
+/// Chooses what Intercept holds while it is on.
+pub fn set_intercept_scope(requests: bool, responses: bool) {
+    HOLD_REQUESTS.store(requests, Ordering::SeqCst);
+    HOLD_RESPONSES.store(responses, Ordering::SeqCst);
+}
+
+pub fn holds_requests() -> bool {
+    is_intercept_enabled() && HOLD_REQUESTS.load(Ordering::SeqCst)
+}
+
+pub fn holds_responses() -> bool {
+    is_intercept_enabled() && HOLD_RESPONSES.load(Ordering::SeqCst)
 }
 
 pub fn set_ws_intercept_enabled(enabled: bool) {
@@ -64,7 +87,8 @@ pub fn is_ws_host_in_scope(host: &str) -> bool {
             return true; // Empty scope means ALL hosts are in scope
         }
         let host_lower = host.to_lowercase();
-        lock.iter().any(|h| host_lower.contains(h) || h.contains(&host_lower))
+        lock.iter()
+            .any(|h| host_lower.contains(h) || h.contains(&host_lower))
     } else {
         true
     }
@@ -85,7 +109,8 @@ pub fn is_ws_conn_in_scope(conn_id: u32) -> bool {
 }
 
 pub enum InterceptDecision {
-    Forward,
+    /// Carries the message when the user changed it.
+    Forward(Option<Draft>),
     Drop,
 }
 
@@ -96,8 +121,9 @@ pub struct PendingIntercept {
     pub host: String,
     pub path: String,
     pub url: String,
-    pub headers: String,
-    pub body: Vec<u8>,
+    /// Set when a response is held instead of a request.
+    pub response_status: Option<u16>,
+    pub draft: Draft,
     pub responder: Arc<Mutex<Option<Sender<InterceptDecision>>>>,
 }
 
@@ -111,7 +137,8 @@ pub struct PendingWsFrame {
     pub raw_opcode_u8: u8,
     pub payload: String,
     pub payload_bytes: Vec<u8>,
-    pub responder: Arc<Mutex<Option<Sender<Option<crate::proxy::websocket::protocol::WsRawFrame>>>>>,
+    pub responder:
+        Arc<Mutex<Option<Sender<Option<crate::proxy::websocket::protocol::WsRawFrame>>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -265,11 +292,6 @@ pub fn clear_captured_entries() {
     if let Ok(mut store) = TRAFFIC_STORE.lock() {
         store.clear();
     }
-}
-
-#[allow(dead_code)]
-pub fn clear_traffic_store() {
-    clear_captured_entries();
 }
 
 pub fn get_pending_intercepts() -> Vec<PendingIntercept> {

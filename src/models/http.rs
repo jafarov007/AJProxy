@@ -144,29 +144,13 @@ pub struct InterceptRule {
     pub action: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct InterceptState {
     pub enabled: bool,
-    pub current_entry: Option<HttpEntry>,
-    pub current_request: String,
-    pub queue_count: usize,
-    pub match_rules: Vec<InterceptRule>,
     pub show_rules_modal: bool,
     pub selected_paused_id: Option<u32>,
-}
-
-impl Default for InterceptState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            current_entry: None,
-            current_request: String::new(),
-            queue_count: 0,
-            match_rules: vec![],
-            show_rules_modal: false,
-            selected_paused_id: None,
-        }
-    }
+    /// Edited messages that are still held, by id.
+    pub edits: std::collections::HashMap<u32, crate::net::Draft>,
 }
 
 #[cfg(test)]

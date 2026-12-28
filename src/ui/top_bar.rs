@@ -26,12 +26,12 @@ pub fn render(ui: &mut Ui, tab: Tab, intercept: &mut InterceptState, settings: &
                 "Intercept off"
             };
             if switch(ui, &mut intercept.enabled, label, ACCENT_ORANGE)
-                .on_hover_text("Hold every request until you forward or drop it")
+                .on_hover_text("Hold messages until you forward or drop it")
                 .changed()
             {
                 crate::proxy::listener::set_intercept_enabled(intercept.enabled);
                 if !intercept.enabled {
-                    super::intercept::forward_all();
+                    super::intercept::forward_all(intercept);
                 }
             }
         });

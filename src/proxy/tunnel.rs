@@ -34,12 +34,12 @@ fn parse_authority(authority: &str) -> Option<Target> {
     })
 }
 
-pub fn handle_connect(mut client: TcpStream, authority: &str) {
+pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool) {
     let Some(target) = parse_authority(authority) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         return;
     };
-    if is_passthrough_domain(&target.host) {
+    if !decrypt || is_passthrough_domain(&target.host) {
         pass_through(client, &target);
         return;
     }
