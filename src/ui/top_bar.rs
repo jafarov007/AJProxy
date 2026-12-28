@@ -1,6 +1,7 @@
 use egui::{Align, Layout, Ui};
 
 use super::widgets::*;
+use crate::browser::{self, Proxy, START_PAGE};
 use crate::models::*;
 use crate::theme::*;
 
@@ -43,12 +44,14 @@ pub fn open_browser(ctx: &egui::Context, settings: &AppSettings) {
         toast_error(ctx, "Enable a proxy listener in Settings first");
         return;
     };
-    let result = crate::browser::webview::launch_embedded_browser(
-        listener.bind_port,
-        Some("https://jafarov007.github.io/"),
-    );
-    match result {
-        Ok(()) => toast(ctx, "Browser started"),
-        Err(e) => toast_error(ctx, format!("Could not start a browser: {e}")),
-    }
+    let proxy = Proxy::new(&listener.bind_address, listener.bind_port);
+    let ctx = ctx.clone();
+    toast(&ctx, "Starting the browser");
+    std::thread::spawn(move || {
+        match browser::open(&proxy, START_PAGE) {
+            Ok(message) => toast(&ctx, message),
+            Err(error) => toast_error(&ctx, format!("Could not start a browser: {error}")),
+        }
+        ctx.request_repaint();
+    });
 }
