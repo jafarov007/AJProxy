@@ -34,8 +34,33 @@ def expect(condition, problem):
 
 
 def browse(app, word):
-    """Opens the browser and waits until its page has done everything."""
+    """Opens the browser, sees its first page, and goes to a site whose page has to do everything."""
     app.click("Open browser")
+    wait("the page of AJProxy", lambda: app.sees("Everything goes through AJProxy now"), 45)
+    wait("the page to try the certificate", lambda: app.sees("HTTPS can be read"), 15)
+    app.picture("first-page")
+    # The built-in browser has no line for addresses.
+    if word == "AppleWebKit":
+        subprocess.Popen(["/tmp/in/ajproxy", "--internal-browser", "127.0.0.1", "8080", f"{SITE}/"],
+                         stdout=app.log, stderr=app.log, start_new_session=True)
+    elif word == "Firefox/":
+        # Without a window manager it does not get the keys. So it is started
+        # again, in the way that AJProxy has started it.
+        for folder in Path("/proc").glob("[0-9]*"):
+            try:
+                command = (folder / "cmdline").read_bytes().decode().split("\0")[:-1]
+            except OSError:
+                continue
+            if "--profile" in command and command[-1] == "http://ajproxy/":
+                break
+        else:
+            raise Failed("Firefox was started in another way")
+        os.kill(int(folder.name), signal.SIGTERM)
+        wait("Firefox to end", lambda: not folder.exists() or "Z" in (folder / "stat").read_text().split()[2])
+        subprocess.Popen([*command[:-1], f"{SITE}/"], stdout=app.log, stderr=app.log, start_new_session=True)
+    else:
+        run("xdotool", "key", "ctrl+l")
+        run("xdotool", "type", "--delay", "20", f"{SITE}/\n")
     said = "/socket-said?" + "echo%3A%20hello%20from%20the%20page%20works"
     seen = wait("the browser to run the page", lambda: [r for r in requests() if r["path"] == said], 45)
     expect(word in seen[0]["agent"], f"this was another browser: {seen[0]['agent']}")

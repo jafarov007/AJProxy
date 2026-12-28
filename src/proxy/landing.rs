@@ -1,12 +1,34 @@
-//! Pages the proxy serves itself: help for setting up a device, and the CA
-//! certificate.
+//! Pages the proxy serves itself: what to do first, help for setting up a
+//! device, and the CA certificate. They ask nobody on the internet.
 
-use std::io::{self, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::io::{self, BufReader, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::cert;
 use crate::models::Target;
-use crate::net::message::Request;
+use crate::net::connection::{Stream, Wire};
+use crate::net::message::{header, read_head, Request};
+use crate::theme;
+
+const PAGE: &str = include_str!("landing/page.html");
+const LOGO: &[u8] = include_bytes!("../../assets/logo/app.svg");
+
+/// What the page suggests to try, in this order.
+#[derive(Clone, Copy)]
+pub enum Step {
+    OpenSite,
+    SeeHistory,
+    Intercept,
+    Repeater,
+}
+
+/// What was tried since the program has started.
+static TRIED: AtomicU8 = AtomicU8::new(0);
+
+pub fn note(step: Step) {
+    TRIED.fetch_or(1 << step as u8, Ordering::Relaxed);
+}
 
 /// Clients that use the proxy reach the pages at http://ajproxy/.
 const OWN_NAME: &str = "ajproxy";
@@ -27,23 +49,87 @@ pub fn is_own_address(request: &Request, target: Option<&Target>, local: SocketA
     if request.target().starts_with('/') {
         return true;
     }
-    let host = target.host.trim_start_matches('[').trim_end_matches(']');
+    is_here(&target.host, local)
+}
+
+/// Whether a tunnel leads to the proxy itself. `local` is the address that the
+/// client connected to.
+pub fn is_own_tunnel(target: &Target, local: SocketAddr) -> bool {
+    target.host.eq_ignore_ascii_case(OWN_NAME)
+        || target.port == local.port().to_string() && is_here(&target.host, local)
+}
+
+fn is_here(host: &str, local: SocketAddr) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified() || ip == local.ip())
 }
 
-pub fn respond(client: &mut impl Write, path: &str) -> io::Result<()> {
+/// Serves a client that wants one of the pages over TLS, which shows whether it
+/// trusts the certificate. Those that do not are no problem, as they only ask.
+pub fn serve_tls(client: TcpStream, host: &str) {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let acceptor = cert::authority().and_then(|authority| authority.acceptor(host, false));
+    let Ok(acceptor) = acceptor else { return };
+    if let Ok(stream) = acceptor.accept(Wire::new(client)) {
+        serve(Stream::Tls(Box::new(stream)));
+    }
+}
+
+/// Answers one request.
+pub fn serve(client: Stream) {
+    let Ok(local) = client.tcp().local_addr() else {
+        return;
+    };
+    let mut client = BufReader::new(client);
+    if let Ok(Some(head)) = read_head(&mut client) {
+        let _ = respond(client.get_mut(), &head, local);
+    }
+}
+
+/// A page of the proxy may read answers of its other addresses, for example over
+/// TLS. Everybody else may not, or any site could tell who uses AJProxy.
+fn allowed_origin(head: &str, local: SocketAddr) -> Option<&str> {
+    let origin = header(head, "origin")?;
+    let target = Target::from_url(origin)?;
+    is_own_tunnel(&target, local).then_some(origin)
+}
+
+pub fn respond(client: &mut impl Write, head: &str, local: SocketAddr) -> io::Result<()> {
+    let target = head.split_whitespace().nth(1).unwrap_or("/");
+    let path = match target.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |at| &rest[at..]),
+        None => target,
+    };
+    let origin = allowed_origin(head, local);
+    let more = origin.map_or(String::new(), |origin| {
+        format!("Access-Control-Allow-Origin: {origin}\r\n")
+    });
     let path = path.split('?').next().unwrap_or("/");
     match path {
         "/" => send(
             client,
             "200 OK",
             "text/html; charset=utf-8",
-            "",
+            // Nobody else can put it into a page of theirs.
+            "X-Frame-Options: DENY\r\n",
             PAGE.as_bytes(),
         ),
+        "/ok" => send(client, "200 OK", "text/plain", &more, b"ok"),
+        "/state" => {
+            let tried = TRIED.load(Ordering::Relaxed);
+            let steps: Vec<bool> = (0..4).map(|step| tried & 1 << step != 0).collect();
+            let state = serde_json::json!({"address": local.to_string(), "steps": steps});
+            let state = state.to_string();
+            send(client, "200 OK", "application/json", "", state.as_bytes())
+        }
+        "/logo.svg" => send(client, "200 OK", "image/svg+xml", "", LOGO),
+        "/fonts/regular.ttf" => send(client, "200 OK", FONT, "", theme::REGULAR),
+        "/fonts/semi.ttf" => send(client, "200 OK", FONT, "", theme::SEMI),
+        "/fonts/wide.ttf" => send(client, "200 OK", FONT, "", theme::WIDE),
+        "/fonts/mono.ttf" => send(client, "200 OK", FONT, "", theme::MONO),
         "/cert" => match cert::authority().and_then(|a| Ok(a.cert.to_pem()?)) {
             Ok(pem) => send(
                 client,
@@ -90,38 +176,7 @@ fn send(
     client.flush()
 }
 
-const PAGE: &str = r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
-<title>AJProxy</title>
-<style>
-body { margin: 0; padding: 48px 20px; background: #0d1117; color: #c9d1d9; font: 16px/1.6 system-ui, sans-serif; }
-main { max-width: 600px; margin: 0 auto; }
-h1 { color: #f0f6fc; font-size: 26px; margin: 0 0 8px; }
-h2 { color: #f0f6fc; font-size: 17px; margin: 32px 0 4px; }
-a { color: #58a6ff; }
-a.button { display: inline-block; margin: 16px 0; padding: 10px 18px; border-radius: 8px; background: #1f6feb; color: #fff; text-decoration: none; font-weight: 600; }
-</style>
-</head>
-<body>
-<main>
-<h1>AJProxy is running</h1>
-<p>To show the HTTPS traffic of this device, it has to trust the certificate of AJProxy. Remove the certificate again when you are done testing.</p>
-<a class="button" href="/cert">Download certificate</a>
-<h2>Android</h2>
-<p>Settings, Security, Encryption and credentials, Install a certificate, CA certificate. Apps only accept it if they allow user certificates.</p>
-<h2>iPhone and iPad</h2>
-<p>Install the downloaded profile in Settings, then turn it on under General, About, Certificate Trust Settings.</p>
-<h2>Firefox</h2>
-<p>Settings, Privacy and Security, View Certificates, Authorities, Import.</p>
-<h2>Windows, macOS and Linux</h2>
-<p>On the computer that runs AJProxy, use Trust in its settings.</p>
-</main>
-</body>
-</html>
-"#;
+const FONT: &str = "font/ttf";
 
 #[cfg(test)]
 mod tests {
@@ -155,12 +210,44 @@ mod tests {
 
     #[test]
     fn pages() {
-        let get = |path: &str| {
+        let local: SocketAddr = "192.168.1.5:8080".parse().unwrap();
+        let get = |path: &str, origin: &str| {
             let mut out = Vec::new();
-            respond(&mut out, path).unwrap();
-            String::from_utf8(out).unwrap()
+            let head = format!("GET {path} HTTP/1.1\r\nHost: a\r\nOrigin: {origin}");
+            respond(&mut out, &head, local).unwrap();
+            String::from_utf8_lossy(&out).into_owned()
         };
-        assert!(get("/?a").starts_with("HTTP/1.1 200 OK"));
-        assert!(get("/favicon.ico").starts_with("HTTP/1.1 404"));
+        for path in [
+            "/?a",
+            "http://ajproxy/",
+            "http://ajproxy",
+            "/state",
+            "/logo.svg",
+        ] {
+            assert!(get(path, "null").starts_with("HTTP/1.1 200 OK"), "{path}");
+        }
+        assert!(get("/favicon.ico", "null").starts_with("HTTP/1.1 404"));
+        for font in ["regular", "semi", "wide", "mono"] {
+            assert!(get(&format!("/fonts/{font}.ttf"), "null").len() > 10_000);
+            assert!(PAGE.contains(&format!("/fonts/{font}.ttf")));
+        }
+
+        // Only its own pages may read whether the certificate is trusted.
+        for own in [
+            "http://ajproxy",
+            "http://192.168.1.5:8080",
+            "https://ajproxy",
+        ] {
+            let line = format!("Access-Control-Allow-Origin: {own}\r\n");
+            assert!(get("/ok", own).contains(&line), "{own}");
+        }
+        for other in [
+            "https://evil.test",
+            "http://192.168.1.5",
+            "http://ajproxy.evil.test",
+        ] {
+            assert!(!get("/ok", other).contains("Access-Control"), "{other}");
+            assert!(!get("/state", other).contains("Access-Control"), "{other}");
+        }
     }
 }

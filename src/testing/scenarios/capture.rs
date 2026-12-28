@@ -395,3 +395,68 @@ fn calls_can_go_on_while_they_are_answered() {
     assert_eq!(heard, [&entry.request_body[..], b"bye"].concat());
     assert_eq!(entry.response_body, heard);
 }
+
+#[test]
+#[ignore = "a scenario"]
+fn the_first_page_knows_what_was_tried() {
+    let site = Site::http();
+    let mut window = Window::open();
+    let port = window.port();
+    let state = |window: &Window| {
+        let answer = window.curl(&["http://ajproxy/state"]).text();
+        serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+    };
+    let first = state(&window);
+    assert_eq!(first["address"], format!("127.0.0.1:{port}"));
+    assert_eq!(
+        first["steps"],
+        serde_json::json!([false, false, false, false])
+    );
+    window.visit(&[site.url("/")]);
+    window.go("History");
+    window.click("Intercept off");
+    window.click("Intercept on");
+    window.go("Repeater");
+    let tab = &mut window.app.repeater_tabs[0];
+    (tab.is_tls, tab.target_host) = (false, "127.0.0.1".into());
+    tab.target_port = site.port.to_string();
+    window.settle();
+    window.click("Send");
+    assert_eq!(
+        state(&window)["steps"],
+        serde_json::json!([true, true, true, true])
+    );
+
+    // Whoever trusts the certificate gets this answer, through the proxy and
+    // from the proxy itself. Others get none, which is no problem worth telling.
+    let direct = format!("https://127.0.0.1:{port}/ok");
+    let through = ["https://ajproxy/ok", &direct];
+    for url in through {
+        let answer = window.curl(&[url]);
+        assert_eq!(
+            (answer.status, answer.text().as_str()),
+            (200, "ok"),
+            "{url} {answer:?}"
+        );
+        let proxy = format!("http://127.0.0.1:{port}");
+        assert_eq!(curl(&["-x", &proxy, url]).status, 0);
+    }
+    let own = crate::proxy::cert::get_cert_path();
+    let own = own.to_str().unwrap();
+    assert_eq!(curl(&["--cacert", own, &direct]).text(), "ok");
+    assert_eq!(curl(&[&direct]).status, 0);
+    window.settle();
+    window.must_not_see(&["1 problem"]);
+    assert!(window
+        .app
+        .history
+        .entries
+        .iter()
+        .all(|entry| entry.host == "127.0.0.1" && entry.path == "/"));
+
+    // It says what is true: without decryption, nothing can be read.
+    window.go("Settings");
+    window.click("Decrypt TLS");
+    assert_ne!(window.curl(&["https://ajproxy/ok"]).status, 200);
+    assert_eq!(curl(&["--cacert", own, &direct]).status, 0);
+}

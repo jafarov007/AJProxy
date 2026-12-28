@@ -153,9 +153,9 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
         if tunnel.is_none() {
             let local = client.get_ref().tcp().local_addr();
             if local.is_ok_and(|local| landing::is_own_address(&request, target.as_ref(), local)) {
-                let path = origin_form(&request.head);
-                let path = path.split_whitespace().nth(1).unwrap_or("/");
-                let _ = landing::respond(client.get_mut(), path);
+                if let Ok(local) = client.get_ref().tcp().local_addr() {
+                    let _ = landing::respond(client.get_mut(), &request.head, local);
+                }
                 return;
             }
         }
@@ -406,6 +406,10 @@ pub fn forward(
 
 fn record(mut entry: HttpEntry, started: Instant) {
     entry.duration_ms = started.elapsed().as_millis() as u64;
+    // Browsers load other things on their own.
+    if entry.status_code / 100 == 2 && entry.content_type.starts_with("text/html") {
+        landing::note(landing::Step::OpenSite);
+    }
     push_captured_entry(entry);
 }
 

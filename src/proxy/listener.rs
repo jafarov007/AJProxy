@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::models::{Protocol, ProxyListenerConfig};
 use crate::net::{connection::Stream, message::read_head};
-use crate::proxy::{handler, http3, transparent, tunnel};
+use crate::proxy::{handler, http3, landing, transparent, tunnel};
 
 /// The outcome for every enabled address.
 static LISTENERS: LazyLock<Mutex<HashMap<String, Result<Listener, String>>>> =
@@ -205,6 +205,14 @@ fn handle_client(client: TcpStream, options: &Options) {
             tunnel::handle_redirected(client, address, decrypt, protocol);
             return;
         }
+    }
+    // Nobody speaks TLS to a proxy, but its page asks whether that would work.
+    if starts_with(&client, &[0x16]) {
+        match client.local_addr() {
+            Ok(local) if decrypt => landing::serve_tls(client, &local.ip().to_string()),
+            _ => {}
+        }
+        return;
     }
     if !starts_with(&client, b"CONNECT ") {
         handler::serve(BufReader::new(Stream::Plain(client)), None);

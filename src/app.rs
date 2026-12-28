@@ -13,6 +13,7 @@ use crate::net::message::message_text;
 use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::noise_kind;
 use crate::proxy::filters::{self, NoiseFilterFlags};
+use crate::proxy::landing;
 use crate::proxy::{history, holding};
 use crate::session::Step;
 use crate::storage::{self, JsonFile};
@@ -572,6 +573,13 @@ impl AJProxyApp {
         );
         if let Some(tab) = action.go_to {
             self.active_tab = tab;
+        }
+        // Ticked on the page that the browser begins with.
+        if self.active_tab == Tab::Traffic {
+            landing::note(landing::Step::SeeHistory);
+        }
+        if self.intercept_state.enabled {
+            landing::note(landing::Step::Intercept);
         }
         if let Some(name) = action.open_project {
             self.open_project(ui.ctx(), &name);

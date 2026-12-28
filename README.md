@@ -40,7 +40,7 @@ Linux needs to be from 2022 or later, such as Ubuntu 22.04 or Debian 12. [All ve
 
 ## Quick start
 
-[Download](#download) AJProxy, start it, and press **Open browser**. The browser gets its own profile that uses the proxy and trusts its certificate, so HTTPS works at once and your normal profile stays unchanged.
+[Download](#download) AJProxy, start it, and press **Open browser**. The browser gets its own profile that uses the proxy and trusts its certificate, so HTTPS works at once and your normal profile stays unchanged. Its first page, `http://ajproxy`, comes from AJProxy itself and shows what to try.
 
 To use another program, set its proxy to `127.0.0.1:8080` and trust the certificate under **Settings**.
 
@@ -342,7 +342,7 @@ Scripts cannot reach files, programs or the network. Three are included and turn
 
 1. In **Settings**, set the address of the listener to `0.0.0.0`.
 2. On the device, set the proxy to the IP address of your computer and port `8080`.
-3. On the device, open `http://<your IP>:8080` and install the certificate.
+3. On the device, open `http://<your IP>:8080` and follow the steps for the certificate. The page says when it works.
 
 Everyone in the same network can use the proxy then. Change the address back to `127.0.0.1` when you are done.
 
