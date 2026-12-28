@@ -6,7 +6,8 @@ use std::time::Duration;
 use super::body::{BodyState, Framing};
 use super::connection::{connect, Offer, Stream};
 use super::convert;
-use super::http2::{self, Failure};
+use super::http2::{self, Failure, StreamBody};
+use super::http3;
 use super::message::{header_has_token, read_head, status_of, Request, Response};
 use crate::models::Target;
 
@@ -23,6 +24,7 @@ struct Pool {
     idle: Mutex<Vec<(Target, BufReader<Stream>)>>,
     /// Shared, as each connection takes many requests at once.
     http2: Mutex<HashMap<Target, http2::Connection>>,
+    http3: Mutex<HashMap<Target, http3::Connection>>,
 }
 
 /// A response whose body is still being received.
@@ -40,9 +42,9 @@ enum Body {
         reuse: Option<(Target, Arc<Pool>)>,
         idle_timeout: Duration,
     },
-    Http2 {
+    Stream {
         framing: Framing,
-        body: http2::Body,
+        body: Box<dyn StreamBody>,
     },
 }
 
@@ -72,10 +74,7 @@ impl Client {
     pub fn start(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
         match request.version() {
             "HTTP/2" | "HTTP/2.0" => self.start_http2(target, request),
-            "HTTP/3" => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "HTTP/3 is not available yet",
-            )),
+            "HTTP/3" => self.start_http3(target, request),
             _ => self.start_http1(target, request),
         }
     }
@@ -85,19 +84,7 @@ impl Client {
         for _ in 0..3 {
             let connection = self.http2_connection(target)?;
             match connection.send(target, request, self.timeout) {
-                Ok((head, body)) => {
-                    let framing = match Framing::of_response(request.method(), &head)? {
-                        _ if body.is_empty() => Framing::Length(0),
-                        // The length is unknown, but the end is not.
-                        Framing::UntilClose => Framing::Chunked,
-                        framing => framing,
-                    };
-                    return Ok(Exchange {
-                        head,
-                        body: Body::Http2 { framing, body },
-                        read_timeout: self.timeout,
-                    });
-                }
+                Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),
                 // Servers close idle connections.
                 Err(Failure::Unused(error)) => {
@@ -107,6 +94,54 @@ impl Client {
             }
         }
         Err(last_error.unwrap_or_else(|| io::ErrorKind::ConnectionReset.into()))
+    }
+
+    fn start_http3(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        let mut last_error: Option<io::Error> = None;
+        for _ in 0..2 {
+            let connection = {
+                let mut connections = lock(&self.pool.http3);
+                match connections
+                    .get(target)
+                    .filter(|connection| connection.is_open())
+                {
+                    Some(connection) => connection.clone(),
+                    None => {
+                        let connection = http3::Connection::open(target)?;
+                        connections.insert(target.clone(), connection.clone());
+                        connection
+                    }
+                }
+            };
+            match connection.send(target, request, self.timeout) {
+                Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
+                Err(Failure::Final(error)) => return Err(error),
+                Err(Failure::Unused(error)) => {
+                    lock(&self.pool.http3).remove(target);
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| io::ErrorKind::ConnectionReset.into()))
+    }
+
+    fn streamed(
+        &self,
+        request: &Request,
+        head: String,
+        body: Box<dyn StreamBody>,
+    ) -> io::Result<Exchange> {
+        let framing = match Framing::of_response(request.method(), &head)? {
+            _ if body.is_empty() => Framing::Length(0),
+            // The length is unknown, but the end is not.
+            Framing::UntilClose => Framing::Chunked,
+            framing => framing,
+        };
+        Ok(Exchange {
+            head,
+            body: Body::Stream { framing, body },
+            read_timeout: self.timeout,
+        })
     }
 
     fn http2_connection(&self, target: &Target) -> io::Result<http2::Connection> {
@@ -199,7 +234,7 @@ impl Exchange {
     pub fn framing(&self) -> Framing {
         match &self.body {
             Body::Http1 { state, .. } => state.framing(),
-            Body::Http2 { framing, .. } => *framing,
+            Body::Stream { framing, .. } => *framing,
         }
     }
 
@@ -207,7 +242,7 @@ impl Exchange {
     pub fn into_connection(mut self) -> Option<BufReader<Stream>> {
         match &mut self.body {
             Body::Http1 { connection, .. } => connection.take(),
-            Body::Http2 { .. } => None,
+            Body::Stream { .. } => None,
         }
     }
 
@@ -231,7 +266,7 @@ impl Exchange {
                 ..
             } => state.read(connection, buf),
             Body::Http1 { .. } => Ok(0),
-            Body::Http2 { body, .. } => body.read(buf, self.read_timeout),
+            Body::Stream { body, .. } => body.read(buf, self.read_timeout),
         }
     }
 
@@ -250,7 +285,7 @@ impl Exchange {
     pub fn trailers(&mut self) -> io::Result<Option<http::HeaderMap>> {
         match &mut self.body {
             Body::Http1 { .. } => Ok(None),
-            Body::Http2 { body, .. } => body.trailers(self.read_timeout),
+            Body::Stream { body, .. } => body.trailers(self.read_timeout),
         }
     }
 }
@@ -370,7 +405,6 @@ pub mod tests {
             body: vec![],
         };
         let client = client();
-        let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
             assert_eq!(client.send(&target, &request).unwrap().body, b"ok");
         }

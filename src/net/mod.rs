@@ -7,6 +7,7 @@ pub mod connection;
 pub mod convert;
 pub mod duplex;
 pub mod http2;
+pub mod http3;
 pub mod message;
 
 pub use client::Client;

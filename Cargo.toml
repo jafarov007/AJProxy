@@ -35,6 +35,10 @@ postcard = { version = "1", features = ["use-std"] }
 urlencoding = "2.1"
 html-escape = "0.2"
 similar = "2.4"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

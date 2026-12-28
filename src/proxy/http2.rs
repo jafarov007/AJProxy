@@ -13,7 +13,7 @@ use crate::models::Target;
 use crate::net::body::Framing;
 use crate::net::connection::Stream;
 use crate::net::convert;
-use crate::net::http2::{self, to_io, AsyncStream, Body};
+use crate::net::http2::{self, to_io, AsyncStream, Body, StreamBody};
 use crate::net::message::Request;
 use crate::net::Client;
 

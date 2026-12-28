@@ -5,7 +5,9 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
-use wry::{ProxyConfig, ProxyEndpoint, WebContext, WebView, WebViewBuilder};
+#[cfg(not(target_os = "windows"))]
+use wry::ProxyConfig;
+use wry::{ProxyEndpoint, WebContext, WebView, WebViewBuilder};
 
 use super::Proxy;
 
