@@ -84,6 +84,19 @@ struct GateState {
     waker: Option<Waker>,
     /// When something was written after it was opened.
     written: Option<Instant>,
+    /// The task that packs what was queued.
+    packer: Option<Waker>,
+    packing: Packing,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Packing {
+    #[default]
+    Idle,
+    Asked,
+    Done,
+    /// The connection is gone.
+    Over,
 }
 
 impl Gate {
@@ -102,6 +115,43 @@ impl Gate {
         if let Some(waker) = state.waker.take() {
             waker.wake();
         }
+    }
+
+    /// Waits until everything that was queued so far is packed together.
+    /// Otherwise the task could be in the middle of that when the gate opens,
+    /// and send the first part alone.
+    pub fn pack(&self, timeout: Duration) {
+        let mut state = self.state();
+        if state.packing == Packing::Over {
+            return;
+        }
+        state.packing = Packing::Asked;
+        if let Some(packer) = &state.packer {
+            packer.wake_by_ref();
+        }
+        let is_missing = |state: &mut GateState| state.packing == Packing::Asked;
+        let _ = self.0 .1.wait_timeout_while(state, timeout, is_missing);
+    }
+
+    /// Runs the connection, and tells `pack` about it.
+    async fn run(self, mut connection: impl Future + Unpin) {
+        std::future::poll_fn(|cx| {
+            let was_asked = {
+                let mut state = self.state();
+                state.packer = Some(cx.waker().clone());
+                state.packing == Packing::Asked
+            };
+            let result = Pin::new(&mut connection).poll(cx).map(drop);
+            if was_asked || result.is_ready() {
+                self.state().packing = match result {
+                    Poll::Ready(()) => Packing::Over,
+                    Poll::Pending => Packing::Done,
+                };
+                self.0 .1.notify_all();
+            }
+            result
+        })
+        .await;
     }
 
     /// Waits until something was written after it was opened.
@@ -253,6 +303,7 @@ impl Connection {
     }
 
     fn open_on(stream: AsyncStream, timeout: Duration) -> io::Result<(SendRequest<Bytes>, Pinger)> {
+        let gate = stream.1.clone();
         wait(timeout, async {
             let (sender, mut connection) = h2::client::Builder::new()
                 .enable_push(false)
@@ -263,7 +314,10 @@ impl Connection {
                 .await?;
             let pinger = Pinger(connection.ping_pong());
             // Ends when nobody uses the connection any more.
-            tokio::spawn(connection);
+            match gate {
+                Some(gate) => tokio::spawn(gate.run(connection)),
+                None => tokio::spawn(async move { drop(connection.await) }),
+            };
             Ok((sender, pinger))
         })
     }

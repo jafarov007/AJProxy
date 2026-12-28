@@ -216,6 +216,7 @@ fn release(
                     failed.push((*index, error));
                 }
             }
+            gate.pack(timeout);
             packets += (started.len() * http2::END_LEN).div_ceil(PACKET);
         }
     }
@@ -457,8 +458,13 @@ mod tests {
         }
     }
 
-    /// Notes what arrives with each read.
-    struct Noted(tokio::net::TcpStream, Arc<Mutex<Vec<Vec<u8>>>>);
+    /// Notes what arrives at once.
+    struct Noted {
+        stream: tokio::net::TcpStream,
+        reads: Arc<Mutex<Vec<Vec<u8>>>>,
+        /// The last read had no room for more, so the next one belongs to it.
+        was_full: bool,
+    }
 
     impl AsyncRead for Noted {
         fn poll_read(
@@ -467,9 +473,16 @@ mod tests {
             buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
             let before = buf.filled().len();
-            ready!(Pin::new(&mut self.0).poll_read(cx, buf))?;
-            let new = buf.filled()[before..].to_vec();
-            self.1.lock().unwrap().push(new);
+            ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+            let new = &buf.filled()[before..];
+            let is_full = buf.remaining() == 0;
+            let mut reads = self.reads.lock().unwrap();
+            match reads.last_mut().filter(|_| self.was_full) {
+                Some(last) => last.extend_from_slice(new),
+                None => reads.push(new.to_vec()),
+            }
+            drop(reads);
+            self.was_full = is_full;
             Poll::Ready(Ok(()))
         }
     }
@@ -480,13 +493,13 @@ mod tests {
             cx: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<io::Result<usize>> {
-            Pin::new(&mut self.0).poll_write(cx, buf)
+            Pin::new(&mut self.stream).poll_write(cx, buf)
         }
         fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Pin::new(&mut self.0).poll_flush(cx)
+            Pin::new(&mut self.stream).poll_flush(cx)
         }
         fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Pin::new(&mut self.0).poll_shutdown(cx)
+            Pin::new(&mut self.stream).poll_shutdown(cx)
         }
     }
 
@@ -498,7 +511,11 @@ mod tests {
         http2::runtime().spawn(async move {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             address.send(listener.local_addr().unwrap()).unwrap();
-            let stream = Noted(listener.accept().await.unwrap().0, noted);
+            let stream = Noted {
+                stream: listener.accept().await.unwrap().0,
+                reads: noted,
+                was_full: false,
+            };
             let mut connection = h2::server::handshake(stream).await.unwrap();
             while let Some(Ok((request, mut response))) = connection.accept().await {
                 tokio::spawn(async move {
