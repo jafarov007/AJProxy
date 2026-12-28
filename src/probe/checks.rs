@@ -15,16 +15,23 @@ pub enum Check {
     Reflection,
     Redirect,
     Database,
+    Condition,
 }
 
 impl Check {
-    pub const ALL: [Self; 3] = [Self::Reflection, Self::Redirect, Self::Database];
+    pub const ALL: [Self; 4] = [
+        Self::Reflection,
+        Self::Redirect,
+        Self::Database,
+        Self::Condition,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Reflection => "Input becomes part of the page",
             Self::Redirect => "Redirect to any other site",
             Self::Database => "Input reaches the database query",
+            Self::Condition => "Input is understood as a condition",
         }
     }
 
@@ -32,7 +39,7 @@ impl Check {
         match self {
             Self::Reflection => "medium",
             Self::Redirect => "low",
-            Self::Database => "high",
+            Self::Database | Self::Condition => "high",
         }
     }
 
@@ -42,6 +49,7 @@ impl Check {
             Self::Reflection => "A random word with quotes and an unknown tag. It does nothing, even if a browser shows it",
             Self::Redirect => "An address that cannot exist. AJProxy does not follow it",
             Self::Database => "The value with one quote, and with two. It reads and changes nothing",
+            Self::Condition => "The value with a condition that is true, and with one that is false. Finds what shows no error",
         }
     }
 
@@ -50,6 +58,7 @@ impl Check {
             Self::Reflection => "The page contains what was sent without changing the characters that have a meaning there. Somebody could make a link that runs a script in the browser of whoever opens it (XSS).",
             Self::Redirect => "A link to this site can lead people to any other one, for example to a copy of the login page.",
             Self::Database => "A single quote leads to an error of the database, so the value is probably put into the query as it is. That is how SQL injection starts.",
+            Self::Condition => "The answer depends on whether a condition is true that was written behind the value, so the server probably runs it as a part of its query (SQL injection). No error is shown, but the difference is enough to ask for anything.",
         }
     }
 
@@ -58,6 +67,7 @@ impl Check {
             Self::Reflection => "Encode values for the place where they are shown, best with a template engine that does so by itself.",
             Self::Redirect => "Redirect only to own pages, or to addresses from a fixed list.",
             Self::Database => "Pass values to the database as parameters, and answer errors with a general text.",
+            Self::Condition => "Pass values to the database as parameters, and accept only what is a number where one is expected.",
         }
     }
 
@@ -66,6 +76,8 @@ impl Check {
         match self {
             Self::Reflection => 2,
             Self::Redirect | Self::Database => 3,
+            // Two for the way of a number, and six for the one of a text.
+            Self::Condition => 8,
         }
     }
 }
@@ -384,6 +396,52 @@ pub fn database_errors(answer: &Response) -> BTreeSet<String> {
     found.map(|own| own.as_str().to_string()).collect()
 }
 
+// ── Condition ─────────────────────────────────────────────────────
+
+/// The value with a condition behind it. It can only make a query find less,
+/// never more, so nothing is touched that was not meant.
+pub fn condition(value: &str, is_text: bool, is_true: bool, number: u32) -> String {
+    let other = if is_true { number } else { number + 1 };
+    match is_text {
+        // The quote that follows in the query ends it, also after a "%".
+        true => format!("{value}' AND '{number}' LIKE '{other}"),
+        false => format!("{value} AND {number}={other}"),
+    }
+}
+
+/// What an answer consists of, without what was sent, as many pages repeat it.
+pub fn pieces(answer: &Response, sent: &str, value: &str) -> BTreeSet<String> {
+    let mut text = text_of(answer);
+    let html = sent.replace('&', "&amp;").replace('<', "&lt;");
+    let json = serde_json::Value::from(sent).to_string();
+    let percent = |set| percent_encoding::utf8_percent_encode(sent, set).to_string();
+    let all = percent(percent_encoding::NON_ALPHANUMERIC);
+    let ways = [
+        sent.to_string(),
+        html.replace('\'', "&#39;"),
+        html.replace('\'', "&#039;"),
+        html.replace('\'', "&#x27;"),
+        html.replace('\'', "&apos;"),
+        sent.replace('\'', "\\'"),
+        json[1..json.len() - 1].replace('\'', "\\u0027"),
+        all.replace("%20", "+"),
+        all,
+    ];
+    for way in ways.iter().map(String::as_str).chain([value]) {
+        if !way.is_empty() {
+            text = text.replace(way, "");
+        }
+    }
+    let parts = text.split(['<', '>', '\n', ',', '{', '}', '"']);
+    let mut pieces: BTreeSet<String> = parts
+        .map(str::trim)
+        .filter(|part| part.chars().any(char::is_alphanumeric))
+        .map(str::to_string)
+        .collect();
+    pieces.insert(format!("Status {}", answer.status()));
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +581,35 @@ mod tests {
             "<!-- <meta http-equiv=\"refresh\" content=\"0; URL=https://{}/\"> -->"
         ));
         assert!(!page("<a href=\"https://{}/\">Go on</a>"));
+    }
+
+    #[test]
+    fn conditions_fit_into_queries() {
+        let ways = |is_true| [true, false].map(|is_text| condition("7", is_text, is_true, 4000));
+        assert_eq!(ways(true), ["7' AND '4000' LIKE '4000", "7 AND 4000=4000"]);
+        assert_eq!(ways(false), ["7' AND '4000' LIKE '4001", "7 AND 4000=4001"]);
+    }
+
+    #[test]
+    fn a_page_that_repeats_the_value_is_the_same_page() {
+        let sent = condition("shoes", true, true, 4000);
+        let page = |shown: &str| {
+            let body = format!("<p>Results for {shown}</p><b>Red</b>");
+            answer("200 OK\r\nContent-Type: text/html", &body)
+        };
+        let usual = pieces(&page("shoes"), "shoes", "shoes");
+        assert!(usual.contains("Red") && usual.contains("Status 200"));
+        for shown in [
+            sent.clone(),
+            sent.replace('\'', "&#39;"),
+            sent.replace('\'', "&#x27;"),
+            sent.replace('\'', "\\u0027"),
+            "shoes%27%20AND%20%274000%27%20LIKE%20%274000".into(),
+            "shoes%27+AND+%274000%27+LIKE+%274000".into(),
+        ] {
+            assert_eq!(pieces(&page(&shown), &sent, "shoes"), usual, "{shown}");
+        }
+        assert_ne!(pieces(&page("other"), &sent, "shoes"), usual);
     }
 
     #[test]

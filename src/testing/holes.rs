@@ -2,12 +2,13 @@
 //! each one pages that look nearly the same and have none.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::site::{answer, Answer};
 use crate::net::message::{header, Request};
 
 /// Every page with a problem, and the only value that leads to it.
-pub const OPEN: [(&str, &str); 11] = [
+pub const OPEN: [(&str, &str); 14] = [
     ("GET /holes/search?q=shoes&page=2", "Reflection q"),
     ("GET /holes/field?q=shoes", "Reflection q"),
     ("GET /holes/script?q=shoes", "Reflection q"),
@@ -22,10 +23,16 @@ pub const OPEN: [(&str, &str); 11] = [
     ),
     ("POST /holes/note text=hi&stars=5", "Database text"),
     ("GET /holes/number?id=7", "Database id"),
+    ("GET /holes/stock?id=7&page=2", "Condition id"),
+    ("GET /holes/brand?name=acme", "Condition name"),
+    (
+        "POST /holes/brand {\"name\":\"acme\",\"page\":2}",
+        "Condition name",
+    ),
 ];
 
 /// Pages without a problem.
-pub const SAFE: [&str; 14] = [
+pub const SAFE: [&str; 20] = [
     "GET /holes/search-safe?q=shoes&page=2",
     "GET /holes/field-safe?q=shoes",
     "GET /holes/script-safe?q=shoes",
@@ -39,6 +46,12 @@ pub const SAFE: [&str; 14] = [
     "GET /holes/order-help?id=1042",
     "GET /holes/order-flaky?id=1042",
     "GET /holes/orders-safe/1042",
+    "GET /holes/stock-safe?id=7&page=2",
+    "GET /holes/stock-strict?id=7",
+    "GET /holes/brand-safe?name=acme",
+    "GET /holes/brand-guard?name=acme",
+    "GET /holes/brand-ads?name=acme",
+    "GET /holes/brand-turns?name=acme",
     "POST /holes/note-safe {\"note\":{\"text\":\"hi\",\"stars\":5}}",
 ];
 
@@ -118,6 +131,39 @@ fn ask_database(value: &str) -> Answer {
     }
 }
 
+/// Whether a query still finds something, if the value is put into it as it is.
+/// Mistakes are not shown.
+fn finds(value: &str, is_text: bool) -> bool {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static WAYS: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [text, number] = WAYS.get_or_init(|| {
+        [r"^\w+' AND '(\d+)' LIKE '(\d+)$", r"^\d+ AND (\d+)=(\d+)$"]
+            .map(|way| Regex::new(way).expect("a pattern"))
+    });
+    match if is_text { text } else { number }.captures(value) {
+        Some(own) => own[1] == own[2],
+        None if is_text => !value.contains('\''),
+        None => value.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn products(value: &str, is_found: bool, more: &str) -> Answer {
+    let list = match is_found {
+        true => "<li>Red boots</li>\n<li>Blue boots</li>",
+        false => "<li>Nothing found</li>",
+    };
+    page(format!(
+        "<p>You asked for {}</p>\n{list}\n{more}",
+        escaped(value)
+    ))
+}
+
+/// Counts the requests for each page.
+fn turn(count: &AtomicUsize) -> usize {
+    count.fetch_add(1, Ordering::SeqCst)
+}
+
 fn go(to: &str) -> Answer {
     answer("text/plain", "")
         .status("302 Found")
@@ -183,13 +229,39 @@ pub fn respond(request: &Request, parts: &[&str]) -> Answer {
         ),
         // An error that comes and goes, whatever was sent.
         ["order-flaky"] => {
-            use std::sync::atomic::{AtomicUsize, Ordering};
             static COUNT: AtomicUsize = AtomicUsize::new(0);
-            match COUNT.fetch_add(1, Ordering::SeqCst) {
+            match turn(&COUNT) {
                 // This is the first request with a quote.
                 5 => page("<pre>SQLSTATE[HY000]: too many connections</pre>".into()),
                 _ => json("{\"found\":1}"),
             }
+        }
+        ["stock"] => products(&id, finds(&id, false), ""),
+        ["brand"] => {
+            let name = value("name");
+            products(&name, finds(&name, true), "")
+        }
+        // It only reads the number at the start.
+        ["stock-safe"] => products(&id, id.starts_with('7'), ""),
+        ["stock-strict"] => products(&id, id == "7", ""),
+        // Nothing has such a name.
+        ["brand-safe"] => {
+            let name = value("name");
+            products(&name, name == "acme", "")
+        }
+        ["brand-guard"] if value("name").contains('\'') => {
+            page("<p>That looks like an attack</p>".into()).status("403 Forbidden")
+        }
+        ["brand-guard"] => products("", true, ""),
+        // These say something else each time, whatever was sent.
+        ["brand-ads"] => {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let more = format!("<i>Visitor {}</i>", turn(&COUNT));
+            products("", true, &more)
+        }
+        ["brand-turns"] => {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            products("", !matches!(turn(&COUNT) % 4, 2 | 3), "")
         }
         ["busy"] => answer("text/plain", "slow down").status("429 Too Many Requests"),
         ["nap"] => answer("text/plain", "")

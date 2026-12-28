@@ -290,6 +290,27 @@ fn word() -> String {
     format!("zq{}", hex::encode(bytes))
 }
 
+fn random() -> usize {
+    let mut bytes = [0; 4];
+    // Without luck it is only easier to foresee.
+    let _ = openssl::rand::rand_bytes(&mut bytes);
+    u32::from_le_bytes(bytes) as usize
+}
+
+fn number() -> u32 {
+    1000 + (random() % 8000) as u32
+}
+
+/// Twice true and twice false. A page that changes from request to request
+/// does not do so in the same order.
+fn any_order() -> [bool; 4] {
+    let mut order = [true, true, false, false];
+    for i in (1..order.len()).rev() {
+        order.swap(i, random() % (i + 1));
+    }
+    order
+}
+
 /// A request that was sent, and its answer.
 struct Asked {
     /// What was written into the place.
@@ -335,6 +356,7 @@ impl<'a> Worker<'a> {
             return Err(End::Refused(reason.into()));
         }
         let mut errors = BTreeSet::new();
+        let mut usual = vec![];
         self.now("The request without a change");
         for _ in 0..UNCHANGED {
             let Some(answer) = self.send(&self.plan.draft)? else {
@@ -342,6 +364,7 @@ impl<'a> Worker<'a> {
             };
             lock(&self.shared.state).status = answer.status();
             errors.extend(checks::database_errors(&answer));
+            usual.push(answer);
         }
         if lock(&self.shared.state).status == 0 {
             // Without it nobody knows what a change is.
@@ -350,14 +373,19 @@ impl<'a> Worker<'a> {
         }
         let plan = self.plan;
         for place in plan.places.iter().filter(|place| place.is_on) {
+            let mut is_known = false;
             for check in &plan.checks {
                 self.now(&format!("{}: {}", place.name, check.title()));
                 let found = match check {
                     Check::Reflection => self.reflection(place)?,
                     Check::Redirect => self.redirect(place)?,
                     Check::Database => self.database(place, &errors)?,
+                    // The error has told the same already.
+                    Check::Condition if is_known => None,
+                    Check::Condition => self.condition(place, &usual)?,
                 };
                 if let Some((asked, hit)) = found {
+                    is_known |= *check == Check::Database;
                     let finding = self.finding(*check, place, asked, hit);
                     lock(&self.shared.state).findings.push(finding);
                 }
@@ -443,6 +471,72 @@ impl<'a> Worker<'a> {
             };
             (third, hit)
         }))
+    }
+
+    fn condition(&mut self, place: &Place, usual: &[Response]) -> Step<Option<(Asked, Hit)>> {
+        let value = place.value(&self.plan.draft.text);
+        // Without two answers nobody knows what changes by itself.
+        let [first, second] = usual else {
+            return Ok(None);
+        };
+        let own = |answer| checks::pieces(answer, &value, &value);
+        let usual: BTreeSet<_> = &own(first) & &own(second);
+        let is_number = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+        for is_text in [false, true] {
+            if !is_text && !is_number {
+                continue;
+            }
+            // What is missing each time the condition is false.
+            let mut missing: Option<BTreeSet<String>> = None;
+            let mut last = None;
+            let mut order = vec![true, false];
+            order.extend(any_order());
+            for (i, is_true) in order.into_iter().enumerate() {
+                let sent = checks::condition(&value, is_text, is_true, number());
+                let Some(asked) = self.ask(place, sent)? else {
+                    return Ok(None);
+                };
+                let now = checks::pieces(&asked.answer, &asked.value, &value);
+                let lost = &usual - &now;
+                if is_true && lost.is_empty() {
+                    continue;
+                }
+                let lost = match &missing {
+                    Some(before) => before & &lost,
+                    None => lost,
+                };
+                if is_true || lost.is_empty() {
+                    match i {
+                        // It is no part of a query in this way.
+                        0 | 1 => break,
+                        // The page changes by itself.
+                        _ => return Ok(None),
+                    }
+                }
+                missing = Some(lost);
+                last = Some(asked);
+            }
+            let (Some(asked), Some(missing)) = (last, missing) else {
+                continue;
+            };
+            // The longest says the most to people.
+            let lost = missing.iter().max_by_key(|piece| piece.len());
+            let lost: String = lost
+                .into_iter()
+                .flat_map(|own| own.chars().take(80))
+                .collect();
+            let now = checks::pieces(&asked.answer, &asked.value, &value);
+            let new = now
+                .difference(&usual)
+                .find(|own| !own.starts_with("Status"));
+            let hit = Hit {
+                evidence: new.cloned().unwrap_or_default(),
+                note: format!("With a true condition the answer stays the same. With a false one, as here, “{lost}” is missing."),
+                is_sure: true,
+            };
+            return Ok(Some((asked, hit)));
+        }
+        Ok(None)
     }
 
     fn finding(&self, check: Check, place: &Place, asked: Asked, hit: Hit) -> Finding {
