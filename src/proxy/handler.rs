@@ -336,7 +336,7 @@ pub fn new_entry(id: u32, target: &Target, request: &Request) -> HttpEntry {
     let path = sent.split_whitespace().nth(1).unwrap_or("/").to_string();
     HttpEntry {
         id,
-        timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+        timestamp: crate::models::now(),
         method: request.method().to_string(),
         host: target.host.clone(),
         url: format!("{}{path}", target.url()),

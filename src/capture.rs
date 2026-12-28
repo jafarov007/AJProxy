@@ -27,8 +27,8 @@ impl<T> Log<T> {
         }
     }
 
-    pub fn push(&mut self, entry: T, size: usize) {
-        self.entries.push_back((Arc::new(entry), size));
+    pub fn push(&mut self, entry: Arc<T>, size: usize) {
+        self.entries.push_back((entry, size));
         self.bytes += size;
         while self.entries.len() > 1
             && (self.bytes > self.max_bytes || self.entries.len() > self.max_entries)
@@ -46,6 +46,10 @@ impl<T> Log<T> {
         self.bytes = 0;
         self.dropped = 0;
         self.version += 1;
+    }
+
+    pub fn has_dropped(&self) -> bool {
+        self.dropped > 0
     }
 
     pub fn entries(&self) -> Vec<Arc<T>> {
@@ -180,12 +184,12 @@ mod tests {
         let mut copy = Snapshot::default();
         assert!(!log.update(&mut copy));
         for (entry, size) in [(1, 10), (2, 10), (3, 10), (4, 10)] {
-            log.push(entry, size);
+            log.push(Arc::new(entry), size);
         }
         assert!(log.update(&mut copy));
         assert_eq!(copy.entries, [2, 3, 4].map(Arc::new));
         // One entry above the limit still stays, but nothing else.
-        log.push(5, 500);
+        log.push(Arc::new(5), 500);
         log.update(&mut copy);
         assert_eq!(
             (copy.entries.as_slice(), copy.dropped),

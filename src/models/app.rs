@@ -70,6 +70,8 @@ pub struct PayloadSet {
     pub payloads_text: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BruteForceState {
     pub target_url: String,
     pub template: crate::net::Draft,
@@ -81,17 +83,28 @@ pub struct BruteForceState {
     pub url_encode: bool,
     pub delay_seconds: f32,
     pub parallel: usize,
+    #[serde(skip)]
     pub attack: Option<crate::intruder::Attack>,
+    #[serde(skip)]
     pub total: usize,
+    #[serde(skip)]
     pub results: Vec<BruteResult>,
     /// Bytes held by stored responses.
+    #[serde(skip)]
     pub stored_bytes: usize,
+    #[serde(skip)]
     pub selected: Option<usize>,
+    #[serde(skip)]
     pub show_request: bool,
+    #[serde(skip)]
     pub sort: SortColumn,
+    #[serde(skip)]
     pub sort_ascending: bool,
+    #[serde(skip)]
     pub filter_status_code: String,
+    #[serde(skip)]
     pub ignore_status_code: String,
+    #[serde(skip)]
     pub search_filter: String,
 }
 
@@ -136,6 +149,7 @@ pub struct BruteResult {
     pub response: Result<crate::net::Response, String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct RepeaterTab {
     pub name: String,
     pub target_host: String,
@@ -144,7 +158,9 @@ pub struct RepeaterTab {
     pub is_tls: bool,
     pub draft: crate::net::Draft,
     pub fix_content_length: bool,
+    #[serde(skip)]
     pub in_flight: Option<crate::repeater::InFlight>,
+    #[serde(skip)]
     pub answer: Option<RepeaterAnswer>,
 }
 
@@ -259,7 +275,8 @@ pub struct ModuleInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModuleCategory { Scanner, Analyzer, Custom }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProxyListenerConfig {
     pub enabled: bool,
     pub bind_address: String,
@@ -289,19 +306,26 @@ impl Default for ProxyListenerConfig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub intercept_requests: bool,
     pub intercept_responses: bool,
     pub passthrough_hosts: String,
     pub listeners: Vec<ProxyListenerConfig>,
     /// Result of the last certificate action.
+    #[serde(skip)]
     pub cert_message: Option<Result<String, String>>,
     pub filter_scripts_styles_fonts: bool,
     pub filter_images_media: bool,
     pub filter_noisy_domains: bool,
     pub match_rules: Vec<InterceptRule>,
     pub header_injection_rules: Vec<HeaderInjectionRule>,
+    /// Hosts whose WebSocket messages may be held. Empty for all.
+    pub ws_scope_hosts: Vec<String>,
+    /// Whether traffic and open tabs are saved for the next start.
+    pub keep_traffic: bool,
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for AppSettings {
@@ -317,6 +341,9 @@ impl Default for AppSettings {
             filter_noisy_domains: true,
             match_rules: vec![],
             header_injection_rules: vec![],
+            ws_scope_hosts: vec![],
+            keep_traffic: true,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -334,4 +361,13 @@ impl AppSettings {
             filter_noisy_domains: self.filter_noisy_domains,
         }
     }
+}
+
+/// Open work that is kept between starts.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub repeater_tabs: Vec<RepeaterTab>,
+    pub sockets: Vec<super::WsRepeaterTab>,
+    pub intruder: BruteForceState,
 }

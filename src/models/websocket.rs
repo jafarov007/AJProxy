@@ -105,7 +105,7 @@ impl WsFrameEntry {
         Self {
             id: crate::proxy::store::next_ws_frame_id(),
             connection_id,
-            timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+            timestamp: crate::models::now(),
             direction,
             opcode,
             length: frame.payload.len(),
@@ -157,21 +157,35 @@ pub struct WsInterceptState {
     pub edited_opcode: WsOpcode,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WsRepeaterTab {
     /// Identifies the tab's socket. Positions change when tabs are closed.
+    #[serde(skip, default = "next_socket_id")]
     pub id: usize,
     pub name: String,
     pub target_url: String,
     pub send_opcode: WsOpcode,
     pub payload_input: String,
+    #[serde(skip)]
     pub log_messages: Vec<WsFrameEntry>,
+}
+
+fn next_socket_id() -> usize {
+    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the file of the WebSocket history consists of.
+#[derive(Serialize, Deserialize)]
+pub enum WsRecord {
+    /// Written when a connection opens and again when it closes.
+    Connection(WsConnection),
+    Message(std::sync::Arc<WsFrameEntry>),
 }
 
 impl WsRepeaterTab {
     pub fn new(target_url: String, send_opcode: WsOpcode, payload_input: String) -> Self {
-        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = next_socket_id();
         Self {
             id,
             name: format!("Socket {id}"),

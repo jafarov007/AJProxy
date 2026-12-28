@@ -107,11 +107,7 @@ pub fn render(
                     cell(ui, muted(format!("{} ms", entry.duration_ms)), false);
                 });
                 row.col(|ui| {
-                    cell(
-                        ui,
-                        muted(entry.timestamp.get(..8).unwrap_or(&entry.timestamp)),
-                        false,
-                    );
+                    cell(ui, muted(short_time(&entry.timestamp)), false);
                 });
 
                 let response = row.response();

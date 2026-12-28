@@ -28,6 +28,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 base64 = "0.22"
 hex = "0.4"
 memchr = "2"
+postcard = { version = "1", features = ["use-std"] }
 urlencoding = "2.1"
 html-escape = "0.2"
 similar = "2.4"

@@ -292,7 +292,7 @@ fn frame_table(ui: &mut Ui, frames: &[Arc<WsFrameEntry>], state: &mut WsHistoryS
                     ui.label(muted(format_size(frame.length)));
                 });
                 row.col(|ui| {
-                    ui.label(muted(frame.timestamp.get(..8).unwrap_or(&frame.timestamp)));
+                    ui.label(muted(short_time(&frame.timestamp)));
                 });
                 if row.response().clicked() {
                     state.selected_frame_id = Some(frame.id);
