@@ -152,13 +152,12 @@ fn bytes_can_be_changed_as_hex() {
     let (site, mut window) = holding();
     let path = crate::storage::dir().join("bytes");
     std::fs::write(&path, [0u8, 1, 2, 255]).unwrap();
-    let file = format!("@{}", path.display());
     let url = site.url("/bytes");
     let client = window.curl_later(&[
         "-H",
         "Content-Type: application/octet-stream",
-        "--data-binary",
-        &file,
+        "-K",
+        &body_from(&path),
         &url,
     ]);
     window.wait_for("Binary body");
