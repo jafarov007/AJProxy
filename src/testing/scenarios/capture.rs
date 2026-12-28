@@ -99,7 +99,7 @@ fn packed_answers_are_readable_but_arrive_packed() {
     window.go("History");
     let text = "The same text, packed. ".repeat(50);
     for kind in ["gzip", "deflate", "br", "zstd"] {
-        let direct = curl(&["-k", &site.url(&format!("/{kind}"))]);
+        let direct = curl(&[&["-k", &site.url(&format!("/{kind}"))], &OLD_TLS[..]].concat());
         let answer = window.curl(&[&site.url(&format!("/{kind}"))]);
         assert_eq!(answer.header("content-encoding"), Some(kind));
         assert!(answer.body == direct.body, "{kind} was changed on the way");
@@ -323,6 +323,8 @@ fn hosts_that_must_not_be_decrypted_are_left_alone() {
         &proxy,
         "--cacert",
         trusted.to_str().unwrap(),
+        OLD_TLS[0],
+        OLD_TLS[1],
         &site.url("/private"),
     ]);
     assert_eq!((answer.status, answer.error.as_str()), (200, ""));

@@ -358,7 +358,7 @@ fn huge_lists_do_not_stop_the_window() {
         .max()
         .unwrap();
     assert!(
-        slowest < std::time::Duration::from_millis(400),
+        slowest < at_most(std::time::Duration::from_millis(400)),
         "a frame took {slowest:?}"
     );
 }

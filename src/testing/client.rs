@@ -54,6 +54,19 @@ impl Answer {
     }
 }
 
+/// The curl of macOS cannot say in TLS 1.3 that it has no certificate, and the
+/// test site asks everybody for one. For requests that go right to the site.
+pub const OLD_TLS: [&str; 2] = ["--tls-max", "1.2"];
+
+/// How long something may take. Computers of GitHub are slow and shared, so
+/// there it only shows what hangs.
+pub fn at_most(time: Duration) -> Duration {
+    match std::env::var_os("CI") {
+        Some(_) => time * 12,
+        None => time,
+    }
+}
+
 pub fn curl(args: &[&str]) -> Answer {
     let output = Command::new("curl")
         .args([

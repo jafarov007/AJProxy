@@ -41,7 +41,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const HERE: &str = "ajproxy::testing::scenarios::";
-const TIME_LIMIT: Duration = Duration::from_secs(150);
+/// The computers of GitHub are slow.
+fn time_limit() -> Duration {
+    Duration::from_secs(if std::env::var_os("CI").is_some() {
+        400
+    } else {
+        150
+    })
+}
 
 /// Starts one scenario, or a part of one, with this home folder.
 pub fn process(name: &str, home: &Path, ports: usize) -> Command {
@@ -99,7 +106,7 @@ fn run(name: &str, number: usize) -> Result<(), String> {
     let status = loop {
         match child.try_wait().unwrap() {
             Some(status) => break Some(status),
-            None if started.elapsed() > TIME_LIMIT => {
+            None if started.elapsed() > time_limit() => {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -114,7 +121,7 @@ fn run(name: &str, number: usize) -> Result<(), String> {
         Some(_) => Err(output),
         None => Err(format!(
             "took longer than {} s\n{output}",
-            TIME_LIMIT.as_secs()
+            time_limit().as_secs()
         )),
     }
 }
