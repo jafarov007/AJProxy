@@ -8,7 +8,7 @@ use super::site::{answer, Answer};
 use crate::net::message::{header, Request};
 
 /// Every page with a problem, and the only value that leads to it.
-pub const OPEN: [(&str, &str); 14] = [
+pub const OPEN: [(&str, &str); 19] = [
     ("GET /holes/search?q=shoes&page=2", "Reflection q"),
     ("GET /holes/field?q=shoes", "Reflection q"),
     ("GET /holes/script?q=shoes", "Reflection q"),
@@ -29,10 +29,15 @@ pub const OPEN: [(&str, &str); 14] = [
         "POST /holes/brand {\"name\":\"acme\",\"page\":2}",
         "Condition name",
     ),
+    ("GET /holes/manual?name=boots.txt&page=2", "File name"),
+    ("GET /holes/manual-start?name=boots.txt", "File name"),
+    ("GET /holes/manual-windows?name=boots.txt", "File name"),
+    ("GET /holes/greet?who=Ann&page=2", "Template who"),
+    ("GET /holes/greet-dollar?who=Ann", "Template who"),
 ];
 
 /// Pages without a problem.
-pub const SAFE: [&str; 20] = [
+pub const SAFE: [&str; 26] = [
     "GET /holes/search-safe?q=shoes&page=2",
     "GET /holes/field-safe?q=shoes",
     "GET /holes/script-safe?q=shoes",
@@ -46,6 +51,12 @@ pub const SAFE: [&str; 20] = [
     "GET /holes/order-help?id=1042",
     "GET /holes/order-flaky?id=1042",
     "GET /holes/orders-safe/1042",
+    "GET /holes/manual-safe?name=boots.txt",
+    "GET /holes/manual-strict?name=boots.txt",
+    "GET /holes/manual-help?name=boots.txt",
+    "GET /holes/manual-always?name=boots.txt",
+    "GET /holes/greet-safe?who=Ann",
+    "GET /holes/greet-clean?who=Ann",
     "GET /holes/stock-safe?id=7&page=2",
     "GET /holes/stock-strict?id=7",
     "GET /holes/brand-safe?name=acme",
@@ -146,6 +157,43 @@ fn finds(value: &str, is_text: bool) -> bool {
         None if is_text => !value.contains('\''),
         None => value.bytes().all(|b| b.is_ascii_digit()),
     }
+}
+
+const SYSTEM: &str =
+    "PRETTY_NAME=\"Debian GNU/Linux 12\"\nID=debian\nHOME_URL=\"https://a.test\"\n";
+const FONTS: &str = "; for 16-bit app support\n[fonts]\n[extensions]\n";
+
+/// What is at the end of a way that starts in the folder with the manuals.
+fn manual(way: &str) -> Answer {
+    let mut folders = vec!["srv", "shop", "manuals"];
+    for part in way.split(['/', '\\']) {
+        match part {
+            ".." => drop(folders.pop()),
+            "." | "" => {}
+            part => folders.push(part),
+        }
+    }
+    match folders.join("/").as_str() {
+        "etc/os-release" => answer("text/plain", SYSTEM),
+        "windows/win.ini" => answer("text/plain", FONTS),
+        "srv/shop/manuals/boots.txt" => answer("text/plain", "Keep them dry."),
+        _ => page(format!("<p>There is no file {}</p>", escaped(way))).status("404 Not Found"),
+    }
+}
+
+/// Calculates like a template, for sums that start and end like this.
+fn calculated(text: &str, start: &str, end: &str) -> String {
+    let mut parts = text.split(start);
+    let mut all = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let sum = part.split_once(end).and_then(|(sum, rest)| {
+            let (a, b) = sum.split_once('*')?;
+            let product = a.trim().parse::<u32>().ok()? * b.trim().parse::<u32>().ok()?;
+            Some(format!("{product}{rest}"))
+        });
+        all += &sum.unwrap_or_else(|| format!("{start}{part}"));
+    }
+    all
 }
 
 fn products(value: &str, is_found: bool, more: &str) -> Answer {
@@ -262,6 +310,41 @@ pub fn respond(request: &Request, parts: &[&str]) -> Answer {
         ["brand-turns"] => {
             static COUNT: AtomicUsize = AtomicUsize::new(0);
             products("", !matches!(turn(&COUNT) % 4, 2 | 3), "")
+        }
+        ["manual"] => match value("name") {
+            name if name.contains("windows") => manual("none"),
+            name => manual(&name),
+        },
+        // It only knows ways from the start.
+        ["manual-start"] => match value("name") {
+            name if name.contains("..") => manual("none"),
+            name if name.starts_with('/') => manual(&format!("../../..{name}")),
+            name => manual(&name),
+        },
+        ["manual-windows"] => match value("name") {
+            name if name.contains("etc") => manual("none"),
+            name => manual(&name),
+        },
+        ["manual-safe"] => manual(&value("name").replace("..", "").replace('/', "")),
+        ["manual-strict"] if value("name") != "boots.txt" => {
+            page("<p>Not allowed</p>".into()).status("400 Bad Request")
+        }
+        ["manual-strict"] => manual("boots.txt"),
+        ["manual-help"] => page(format!("<pre>{SYSTEM}</pre>")),
+        // Every way but the right one leads to it.
+        ["manual-always"] if value("name") != "boots.txt" => page(format!("<pre>{SYSTEM}</pre>")),
+        ["greet"] => page(format!(
+            "<p>Hello {}</p>",
+            escaped(&calculated(&value("who"), "{{", "}}"))
+        )),
+        ["greet-dollar"] => page(format!(
+            "<p>Hello {}</p>",
+            escaped(&calculated(&value("who"), "${", "}"))
+        )),
+        ["greet-safe"] => page(format!("<p>Hello {}</p>", escaped(&value("who")))),
+        ["greet-clean"] => {
+            let who = value("who").replace(|c: char| "{}$#<>%=".contains(c), "");
+            page(format!("<p>Hello {}</p>", escaped(&who)))
         }
         ["busy"] => answer("text/plain", "slow down").status("429 Too Many Requests"),
         ["nap"] => answer("text/plain", "")

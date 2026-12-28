@@ -383,6 +383,8 @@ impl<'a> Worker<'a> {
                     // The error has told the same already.
                     Check::Condition if is_known => None,
                     Check::Condition => self.condition(place, &usual)?,
+                    Check::File => self.file(place, &usual)?,
+                    Check::Template => self.template(place)?,
                 };
                 if let Some((asked, hit)) = found {
                     is_known |= *check == Check::Database;
@@ -537,6 +539,47 @@ impl<'a> Worker<'a> {
             return Ok(Some((asked, hit)));
         }
         Ok(None)
+    }
+
+    fn file(&mut self, place: &Place, usual: &[Response]) -> Step<Option<(Asked, Hit)>> {
+        // Such as a page about these files.
+        if usual.iter().any(|answer| checks::file(answer).is_some()) {
+            return Ok(None);
+        }
+        for way in checks::FILES {
+            let Some(asked) = self.ask(place, way.into())? else {
+                return Ok(None);
+            };
+            if checks::file(&asked.answer).is_none() {
+                continue;
+            }
+            let Some(other) = self.ask(place, format!("{way}-{}", word()))? else {
+                return Ok(None);
+            };
+            if checks::file(&other.answer).is_some() {
+                return Ok(None);
+            }
+            let Some(asked) = self.ask(place, way.into())? else {
+                return Ok(None);
+            };
+            return Ok(checks::file(&asked.answer).map(|hit| (asked, hit)));
+        }
+        Ok(None)
+    }
+
+    fn template(&mut self, place: &Place) -> Step<Option<(Asked, Hit)>> {
+        let mut last = None;
+        for _ in 0..2 {
+            let (word, a, b) = (word(), number(), number());
+            let Some(asked) = self.ask(place, checks::sum(&word, a, b))? else {
+                return Ok(None);
+            };
+            let Some(hit) = checks::template(&asked.answer, &word, a, b) else {
+                return Ok(None);
+            };
+            last = Some((asked, hit));
+        }
+        Ok(last)
     }
 
     fn finding(&self, check: Check, place: &Place, asked: Asked, hit: Hit) -> Finding {
