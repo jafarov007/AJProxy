@@ -92,19 +92,18 @@ pub struct Commands {
     pub end: String,
 }
 
-pub fn commands(source: &Source, group: &Group, port: u16) -> Commands {
+/// Without `with_http3`, that is refused, so that programs use HTTP/2 instead.
+pub fn commands(source: &Source, group: &Group, port: u16, with_http3: bool) -> Commands {
     let table = format!("ajproxy_{port}");
-    let (prepare, chain, hook, who, start) = match (source, group) {
+    let (prepare, hook, who, start) = match (source, group) {
         (Source::Programs, Group::Slice { user }) => (
             "systemctl --user start ajproxy.slice\n",
-            "output",
             "output",
             format!("socket cgroupv2 level 4 \"user.slice/user-{user}.slice/user@{user}.service/ajproxy.slice\""),
             Some("systemd-run --user --scope --slice=ajproxy.slice PROGRAM"),
         ),
         (Source::Programs, Group::Users) => (
             "sudo groupadd -f ajproxy\n",
-            "output",
             "output",
             "meta skgid ajproxy".to_string(),
             Some("sudo -g ajproxy PROGRAM"),
@@ -113,22 +112,35 @@ pub fn commands(source: &Source, group: &Group, port: u16) -> Commands {
         (Source::Interface(name), _) => (
             "",
             "prerouting",
-            "prerouting",
             format!("iifname \"{name}\" fib daddr type != local"),
             None,
         ),
     };
+    // Packets of others cannot be refused before their way is known.
+    let later = match source {
+        Source::Programs => "output",
+        Source::Interface(_) => "forward",
+    };
+    let refusal = format!(
+        "\x20 chain no_http3 {{\n\
+         \x20   type filter hook {later} priority 0;\n\
+         \x20   {who} \\\n\
+         \x20     udp dport 443 reject\n\
+         \x20 }}\n"
+    );
+    let refusal = if with_http3 { "" } else { &refusal };
     // Naming the table first makes it possible to run it twice.
     let begin = format!(
         "{prepare}sudo nft -f - <<'END'\n\
          table inet {table}\n\
          delete table inet {table}\n\
          table inet {table} {{\n\
-         \x20 chain {chain} {{\n\
+         \x20 chain take {{\n\
          \x20   type nat hook {hook} priority -100;\n\
          \x20   {who} \\\n\
          \x20     tcp dport {{ 80, 443 }} redirect to :{port}\n\
          \x20 }}\n\
+         {refusal}\
          }}\n\
          END"
     );
@@ -145,14 +157,18 @@ mod tests {
 
     #[test]
     fn only_what_was_chosen_is_caught() {
-        let rule = |source: &Source, group: &Group| {
-            let all = commands(source, group, 8081);
+        let rules = |source: &Source, group: &Group, word: &str, with_http3: bool| {
+            let all = commands(source, group, 8081, with_http3);
             assert!(all.end.ends_with("ajproxy_8081"));
             let lines: Vec<_> = all.begin.lines().map(str::trim).collect();
-            let at = lines.iter().position(|line| line.contains("redirect"));
-            lines[at.unwrap() - 1..=at.unwrap()]
-                .join(" ")
-                .replace("\\ ", "")
+            let at = lines.iter().position(|line| line.contains(word))?;
+            Some(lines[at - 2..=at].join(" ").replace("\\ ", ""))
+        };
+        let rule = |source: &Source, group: &Group| {
+            let rule = rules(source, group, "redirect", false).unwrap();
+            let (hook, rule) = rule.split_once("; ").unwrap();
+            assert!(hook.starts_with("type nat hook"));
+            rule.to_string()
         };
         let slice = Group::Slice { user: 1000 };
         assert_eq!(
@@ -162,6 +178,17 @@ mod tests {
         assert!(rule(&Source::Programs, &Group::Users).starts_with("meta skgid ajproxy tcp"));
         let phone = Source::Interface("wlan0".into());
         assert!(rule(&phone, &slice).starts_with("iifname \"wlan0\" fib daddr type != local tcp"));
-        assert_eq!(commands(&phone, &slice, 1).start, None);
+        assert_eq!(commands(&phone, &slice, 1, false).start, None);
+
+        // The same ones cannot use HTTP/3.
+        let refusal = |source: &Source| rules(source, &slice, "reject", false).unwrap();
+        assert_eq!(
+            refusal(&phone),
+            "type filter hook forward priority 0; iifname \"wlan0\" fib daddr type != local udp dport 443 reject"
+        );
+        let own = refusal(&Source::Programs);
+        assert!(own.starts_with("type filter hook output priority 0; socket cgroupv2 level 4"));
+        assert!(own.ends_with("ajproxy.slice\" udp dport 443 reject"));
+        assert_eq!(rules(&phone, &slice, "udp", true), None);
     }
 }

@@ -319,7 +319,7 @@ fn part_device() {
 
     // Exactly what the settings show, here without somebody to ask.
     let source = Source::Interface("wlan0".into());
-    let shown = commands(&source, &Group::Users, window.port());
+    let shown = commands(&source, &Group::Users, window.port(), false);
     let run = |command: &str| shell(&command.replace("sudo ", ""));
     run(&shown.begin);
     run(&shown.begin);
@@ -334,10 +334,50 @@ fn part_device() {
     window.wait("the history", |w| w.app.history.entries.len() == 1);
     assert_eq!(window.entry("/hello").host, "far.test");
 
-    // Without the rule the way of the phone ends here.
+    // HTTP/3 is refused at once, so that programs try something else. Other
+    // packets go on.
+    for id in [phone, internet] {
+        shell(&format!("nsenter -t {id} -n ip link set lo up"));
+    }
+    shell("echo 1 > /proc/sys/net/ipv4/ip_forward");
+    shell(&format!(
+        "nsenter -t {internet} -n ip route add 10.0.0.0/24 via 203.0.113.1"
+    ));
+    let packet = |port: u16| {
+        let script = format!(
+            "import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.connect(('203.0.113.5', {port}))
+s.send(b'x')
+try: print(s.recv(9).decode())
+except OSError as e: print(type(e).__name__)"
+        );
+        let output = Command::new("nsenter")
+            .args(["-t", &phone.to_string(), "-n", "python3", "-c", &script])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let echo = "import socket, threading
+def serve(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('203.0.113.5', port))
+    while True: s.sendto(b'there', s.recvfrom(9)[1])
+threading.Thread(target=serve, args=(443,)).start()
+serve(53)";
+    let mut echo = Command::new("nsenter")
+        .args(["-t", &internet.to_string(), "-n", "python3", "-c", echo])
+        .spawn()
+        .unwrap();
+    window.wait("the other server", |_| packet(53) == "there");
+    assert_eq!(packet(443), "ConnectionRefusedError");
+
+    // Without the rule everything goes on as before.
     run(&shown.end);
     assert!(!shell("nft list ruleset").contains("ajproxy"));
-    for child in others.iter_mut().chain([&mut server]) {
+    assert_eq!(packet(443), "there");
+    for child in others.iter_mut().chain([&mut server, &mut echo]) {
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -352,10 +392,12 @@ fn the_settings_show_what_to_do() {
     window.click("Transparent");
     window.wait_for("Running");
     window.must_see(&["A program on this computer", "PROGRAM", "ajproxy.slice"]);
+    window.must_see(&["HTTP/3 is refused, so that programs use HTTP/2 instead"]);
     let copy = crate::ui::kit::icon::COPY;
     window.click_nth(copy, 0);
     let port = window.port();
     assert!(window.copied.contains(&format!("redirect to :{port}")));
+    assert!(window.copied.contains("udp dport 443 reject"));
     assert!(!window.copied.contains("iifname"));
 
     window.click("A program on this computer");
