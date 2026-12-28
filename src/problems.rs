@@ -40,12 +40,12 @@ static STATE: Mutex<State> = Mutex::new(State {
 /// Follows the setting to keep traffic, as the file tells visited hosts.
 pub fn keep_file(is_on: bool) {
     let path = storage::dir().join("problems.log");
+    if let Ok(mut state) = STATE.lock() {
+        state.file = is_on.then(|| path.clone());
+    }
     if !is_on {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(older(&path));
-    }
-    if let Ok(mut state) = STATE.lock() {
-        state.file = is_on.then_some(path);
     }
 }
 

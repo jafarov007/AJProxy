@@ -328,6 +328,41 @@ fn nothing_is_kept_when_that_is_turned_off() {
 
 #[test]
 #[ignore = "a scenario"]
+fn the_window_goes_on_while_much_traffic_is_deleted() {
+    let mut window = Window::open();
+    window.go("Settings");
+    let mut noise = vec![0; 2 << 20];
+    openssl::rand::rand_bytes(&mut noise).unwrap();
+    let much = || {
+        for _ in 0..25 {
+            let mut entry = sample::traffic().swap_remove(0);
+            entry.id = crate::proxy::history::next_entry_id();
+            entry.response_body = noise.clone();
+            crate::proxy::history::push_captured_entry(entry);
+        }
+    };
+    let file = crate::storage::dir().join("http_history.dat");
+    let keep = "Keep traffic and open tabs between starts";
+    // The last one wins, however fast somebody clicks.
+    for _ in 0..3 {
+        much();
+        window.click(keep);
+        window.click(keep);
+    }
+    window.wait("the file", |_| file.exists());
+    much();
+    window.click(keep);
+    window.app.close();
+    assert!(!file.exists());
+    window.app.settings.keep_traffic = true;
+    window.settle();
+    window.wait("the file", |_| {
+        std::fs::metadata(&file).is_ok_and(|own| own.len() > 1 << 20)
+    });
+}
+
+#[test]
+#[ignore = "a scenario"]
 #[cfg(unix)]
 fn nobody_else_can_read_the_files() {
     use std::os::unix::fs::PermissionsExt;

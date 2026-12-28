@@ -61,10 +61,11 @@ pub fn host_of(connection_id: u32) -> Option<String> {
 /// Loads the traffic of earlier sessions and saves new traffic from now on.
 /// Returns where the files were kept that could not be read completely.
 pub fn start_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    // New traffic does not have to wait while the files are read.
+    let (opened, kept) = Opened::open(dir)?;
     let mut archives = ARCHIVES
         .lock()
         .map_err(|_| io::Error::other("not available"))?;
-    let (opened, kept) = Opened::open(dir)?;
     *archives = opened.load();
     crate::scanner::wake();
     Ok(kept)
@@ -238,6 +239,8 @@ pub fn stop_archives(delete: bool) {
         return;
     };
     let archives = std::mem::take(&mut *lock);
+    // The rest can take long on a busy disk, and the traffic goes on.
+    drop(lock);
     if delete {
         archives.traffic.into_iter().for_each(Archive::delete);
         archives.sockets.into_iter().for_each(Archive::delete);

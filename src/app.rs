@@ -1,6 +1,8 @@
 use eframe::App;
 use egui::{self, CentralPanel, Frame, Key, Modifiers, Rect};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::capture::Snapshot;
@@ -65,6 +67,9 @@ pub struct AJProxyApp {
     /// The setting that was last put into effect.
     kept_traffic: Option<bool>,
     is_saving_traffic: bool,
+    /// Begins or ends to save the traffic, which can take long on a busy disk.
+    /// Returns which files could not be read completely.
+    switching: Option<JoinHandle<std::io::Result<Vec<PathBuf>>>>,
     pub system_is_dark: bool,
 }
 
@@ -114,6 +119,7 @@ impl AJProxyApp {
         crate::theme::follow(ctx, app.settings.appearance, false);
         app.open_apis(ctx);
         app.follow_keep_traffic(ctx);
+        app.finish_switching(ctx);
         history::update_captured_entries(&mut app.history);
         app.marks.keep_only(&app.history.entries);
         app.settings.choose_connections();
@@ -174,32 +180,73 @@ impl AJProxyApp {
             saved_at: Instant::now(),
             kept_traffic: None,
             is_saving_traffic: false,
+            switching: None,
             system_is_dark: false,
         }
     }
 
+    /// Waits until the traffic is saved, or until its files are gone.
+    fn finish_switching(&mut self, ctx: &egui::Context) {
+        let Some(switching) = self.switching.take() else {
+            return;
+        };
+        let failed = |_| Err(std::io::Error::other("an error in AJProxy itself"));
+        match switching.join().unwrap_or_else(failed) {
+            Ok(unreadable) => {
+                self.is_saving_traffic = self.kept_traffic == Some(true);
+                tell_unreadable(ctx, unreadable);
+            }
+            Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
+        }
+    }
+
     fn follow_keep_traffic(&mut self, ctx: &egui::Context) {
+        // One after the other, as both use the same files.
+        if self
+            .switching
+            .as_ref()
+            .is_some_and(|own| !own.is_finished())
+        {
+            return;
+        }
+        self.finish_switching(ctx);
         if self.kept_traffic == Some(self.settings.keep_traffic) {
             return;
         }
         self.kept_traffic = Some(self.settings.keep_traffic);
-        crate::problems::keep_file(self.settings.keep_traffic);
+        let dir = storage::project_dir(&self.settings.project);
+        let wake = ctx.clone();
         if self.settings.keep_traffic {
-            // Fails in a second window, which then only shows its own traffic.
-            match history::start_archives(&storage::project_dir(&self.settings.project)) {
-                Ok(unreadable) => {
-                    self.is_saving_traffic = true;
-                    tell_unreadable(ctx, unreadable);
-                }
-                Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
-            }
-        } else if self.is_saving_traffic {
-            history::stop_archives(true);
-            self.workspace_file.delete();
-            self.apis_file.delete();
-            self.apis.has_changed = true;
-            self.is_saving_traffic = false;
+            self.switching = Some(std::thread::spawn(move || {
+                crate::problems::keep_file(true);
+                // Fails in a second window, which then only shows its own
+                // traffic.
+                let result = history::start_archives(&dir);
+                wake.request_repaint();
+                result
+            }));
+            return;
         }
+        let was_saving = std::mem::take(&mut self.is_saving_traffic);
+        let mut files = vec![];
+        if was_saving {
+            for (file, name) in [
+                (&mut self.workspace_file, "workspace.json"),
+                (&mut self.apis_file, "apis.json"),
+            ] {
+                files.push(std::mem::replace(file, JsonFile::new(dir.join(name))));
+            }
+            self.apis.has_changed = true;
+        }
+        self.switching = Some(std::thread::spawn(move || {
+            crate::problems::keep_file(false);
+            if was_saving {
+                history::stop_archives(true);
+            }
+            files.iter_mut().for_each(JsonFile::delete);
+            wake.request_repaint();
+            Ok(vec![])
+        }));
     }
 
     fn open_apis(&mut self, ctx: &egui::Context) {
@@ -218,6 +265,7 @@ impl AJProxyApp {
         if name == self.settings.project || !self.settings.keep_traffic {
             return;
         }
+        self.finish_switching(ctx);
         websocket::repeater::close_all(&mut self.ws_repeater_tabs);
         if let Err(error) = self.save_all() {
             toast_error(ctx, format!("The open project could not be saved: {error}"));
@@ -475,6 +523,8 @@ impl AJProxyApp {
 
     /// Saves everything before the program ends.
     pub fn close(&mut self) {
+        // Files that somebody wants to be gone must not stay.
+        self.finish_switching(&egui::Context::default());
         if let Err(error) = self.save_all() {
             crate::problems::tell("The settings could not be saved", error);
         }
