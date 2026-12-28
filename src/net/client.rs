@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,8 @@ use crate::models::Target;
 pub struct Client {
     timeout: Duration,
     pool: Arc<Pool>,
+    /// Where one of the servers is, if that is known already.
+    place: Option<(Target, SocketAddr)>,
 }
 
 /// Connections are only used again for the same way to the same server, and
@@ -66,14 +69,35 @@ impl Client {
         Self {
             timeout,
             pool: Arc::default(),
+            place: None,
         }
+    }
+
+    /// The same client, which finds this server at this address, whatever its
+    /// name says. For a client that has already looked it up.
+    pub fn at(&self, target: &Target, address: SocketAddr) -> Self {
+        Self {
+            place: Some((target.clone(), address)),
+            ..self.clone()
+        }
+    }
+
+    fn connect(
+        &self,
+        route: &Route,
+        target: &Target,
+        offer: Offer,
+    ) -> io::Result<BufReader<Stream>> {
+        let place = self.place.as_ref().filter(|(known, _)| known == target);
+        let address = place.map(|(_, address)| *address);
+        connect_by(route, target, address, self.timeout, offer)
     }
 
     /// Connects and returns whether the server wants to use HTTP/2. The
     /// connection is kept for the first request.
     pub fn prefers_http2(&self, target: &Target) -> io::Result<bool> {
         let route = upstream::route(target)?;
-        let connection = connect_by(&route, target, self.timeout, Offer::Both)?;
+        let connection = self.connect(&route, target, Offer::Both)?;
         let key = (target.clone(), route, identity::version());
         let is_http2 = connection.get_ref().is_http2();
         if is_http2 {
@@ -255,7 +279,7 @@ impl Client {
             return Ok(connection.clone());
         }
         let (target, route, _) = key;
-        let stream = connect_by(route, target, self.timeout, Offer::Http2)?.into_inner();
+        let stream = self.connect(route, target, Offer::Http2)?.into_inner();
         if target.is_tls && !stream.is_http2() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -294,7 +318,7 @@ impl Client {
         let (connection, head) = match result {
             Some(found) => found,
             None => {
-                let mut connection = connect_by(&key.1, target, self.timeout, Offer::Http1)?;
+                let mut connection = self.connect(&key.1, target, Offer::Http1)?;
                 let head = round_trip(&mut connection, &bytes)?.ok_or_else(closed)?;
                 (connection, head)
             }

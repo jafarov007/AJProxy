@@ -1,6 +1,7 @@
 //! Reads requests from a client, forwards them and records both sides.
 
 use std::io::{self, BufReader, Read, Write};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use super::filters::{apply_header_injection_rules, apply_match_replace_rules, is_noise_request};
@@ -37,6 +38,8 @@ pub struct Tunnel {
     pub upstream: Client,
     /// Whether to use HTTP/2 although the client does not.
     pub to_http2: bool,
+    /// Where the client wanted to go, if only the requests say the name.
+    pub address: Option<SocketAddr>,
 }
 
 /// Where responses go.
@@ -137,7 +140,16 @@ pub fn serve(mut client: BufReader<Stream>, tunnel: Option<Tunnel>) {
     };
 
     while let Ok(Some(mut request)) = read_request(&mut client) {
-        let target = target_of(&request.head, tunnel.as_ref().map(|tunnel| &tunnel.target));
+        let mut target = target_of(&request.head, tunnel.as_ref().map(|tunnel| &tunnel.target));
+        let mut upstream = upstream.clone();
+        if let Some((address, target)) = tunnel
+            .as_ref()
+            .and_then(|tunnel| tunnel.address)
+            .zip(target.as_mut())
+        {
+            name_target(target, &request.head);
+            upstream = upstream.at(target, address);
+        }
         if tunnel.is_none() {
             let local = client.get_ref().tcp().local_addr();
             if local.is_ok_and(|local| landing::is_own_address(&request, target.as_ref(), local)) {
@@ -220,6 +232,15 @@ fn target_of(head: &str, tunnel: Option<&Target>) -> Option<Target> {
         return Target::from_url(&format!("http://{}", header(head, "host")?));
     }
     Target::from_url(target)
+}
+
+/// Takes over the name that a request has for its server. The port is the one
+/// where the client really went.
+pub fn name_target(target: &mut Target, head: &str) {
+    let named = header(head, "host").and_then(|host| Target::from_url(&format!("http://{host}")));
+    if let Some(named) = named {
+        target.host = named.host;
+    }
 }
 
 fn apply_rules(request: Request, host: &str) -> Request {
@@ -627,6 +648,7 @@ mod tests {
             target,
             upstream: Client::new(RESPONSE_TIMEOUT),
             to_http2: false,
+            address: None,
         });
         std::thread::spawn(move || serve(BufReader::new(Stream::Plain(server)), tunnel));
         client

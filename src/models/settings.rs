@@ -40,6 +40,9 @@ pub struct ProxyListenerConfig {
     pub bind_port: u16,
     pub protocol: Protocol,
     pub tls_mitm: bool,
+    /// Takes connections that a rule of the system sends here, from programs
+    /// that know nothing of a proxy. Only possible on Linux.
+    pub transparent: bool,
 }
 
 impl ProxyListenerConfig {
@@ -59,6 +62,7 @@ impl Default for ProxyListenerConfig {
             bind_port: 8080,
             protocol: Protocol::Auto,
             tls_mitm: true,
+            transparent: false,
         }
     }
 }

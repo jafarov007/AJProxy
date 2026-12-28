@@ -20,6 +20,7 @@ AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, writte
 - [Features](#features)
 - [Extensions](#extensions)
 - [Capture another device](#capture-another-device)
+- [Capture programs that ignore the proxy](#capture-programs-that-ignore-the-proxy)
 - [Your data](#your-data)
 - [Limits](#limits)
 - [Platforms](#platforms)
@@ -299,6 +300,7 @@ Its **Scope** menu says which hosts may be tested: all but those that you untick
 ### Proxy
 
 - Several listeners at once, each with its own HTTP version
+- [Transparent listeners](#capture-programs-that-ignore-the-proxy) for programs and devices that do not know a proxy (Linux)
 - Passes chosen hosts through without decrypting them
 - Reaches the servers through another HTTP or SOCKS5 proxy, and never around it when that proxy fails
 - Names programs that refuse its certificate, and other problems, in the top bar
@@ -349,6 +351,25 @@ Everyone in the same network can use the proxy then. Change the address back to 
 
 Many mobile apps do not trust certificates that the user installed. Their traffic cannot be decrypted this way.
 
+## Capture programs that ignore the proxy
+
+Some programs have no setting for a proxy, or ignore it. On Linux, a rule of the system can send their connections to AJProxy.
+
+1. In **Settings**, tick **Transparent** at a listener.
+2. Choose whose traffic to take: a program on this computer, or everything that comes in through an interface, such as a phone on your hotspot, a virtual machine or a container.
+3. Copy the shown commands into a terminal. AJProxy never changes the rules of your system itself.
+4. When you are done, run the last command. It removes the rule, also when AJProxy is no longer open. A restart of the computer does the same.
+
+The rule only takes what you chose, and only TCP ports 80 and 443. Until you remove it, those programs or devices reach the web only while the listener runs; everything else is not affected.
+
+- The program or device has to trust the CA certificate. If it refuses, AJProxy says so. It does not try to get around pinned certificates.
+- The name of the host comes from the TLS handshake or the `Host` header. A program that sends no name in TLS is shown with the IP address.
+- **Never decrypt these hosts** applies here as well, and other protocols pass through unchanged.
+- For other devices, the listener needs the address `0.0.0.0`, they have to use this computer as their gateway, and a firewall must let them reach the port of the listener.
+- If a rule of your own also catches AJProxy, the connection is closed and the reason shown, instead of going in circles.
+
+The commands need `nftables`, and for a single program `systemd` with cgroup v2. Without systemd, a group of users is shown instead.
+
 ## Your data
 
 Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and stays on your computer: settings, open tabs, extensions, captured traffic and the certificate authority.
@@ -363,7 +384,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
 - HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
-- gRPC needs TLS. Calls without it use a form of HTTP/2 that AJProxy does not speak.
+- gRPC without TLS is read if the program opens a tunnel through the proxy, or comes through a transparent listener. Most libraries for gRPC open tunnels.
 - Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 

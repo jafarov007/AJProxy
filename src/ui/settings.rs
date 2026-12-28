@@ -3,7 +3,7 @@ use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape,
 use super::{dialog, kit::*, projects};
 use crate::models::*;
 use crate::proxy::listener::{self, State};
-use crate::proxy::{cert, cert_installer, filters};
+use crate::proxy::{cert, cert_installer, filters, transparent::rules};
 use crate::theme::Appearance;
 
 pub(super) const PAD: f32 = 20.0;
@@ -130,6 +130,7 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
     for (index, config) in settings.listeners.iter_mut().enumerate() {
         let state = listener::state(config);
         let is_wide = space.width() > 700.0;
+        let has_word = space.width() > 820.0;
         controls(
             ui,
             space,
@@ -145,7 +146,7 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                     State::Failed(_) => ("Failed", p.chart[3]),
                     State::Off => ("Off", p.line2),
                 };
-                if is_wide {
+                if has_word {
                     label(ui, text, W::Regular, 13.0, p.t0);
                     ui.add_space(-2.0);
                 }
@@ -157,15 +158,13 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
             |ui, _| {
                 let switch = toggle(ui, &mut config.enabled, false);
                 changed |= switch.on_hover_text("Listen on this address").changed();
-                if is_wide {
-                    muted(ui, "Address");
-                }
                 // Applied when done typing, a half-typed address would only fail.
                 let address = field(if is_wide { 130.0 } else { 104.0 })
                     .mono()
                     .hint("127.0.0.1")
                     .show(ui, &mut config.bind_address);
                 changed |= address.lost_focus();
+                address.on_hover_text("The address that others connect to");
                 if is_wide {
                     muted(ui, "Port");
                 }
@@ -180,18 +179,18 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                     }
                 })
                 .on_hover_text(Protocol::ALL[config.protocol as usize].2);
-                ui.add_space(6.0);
-                let decrypt = check(
-                    ui,
-                    &mut config.tls_mitm,
-                    if is_wide { "Decrypt TLS" } else { "TLS" },
-                );
-                changed |= decrypt
-                    .on_hover_text("Decrypt TLS. Without this HTTPS passes through unread")
-                    .changed();
+                if is_wide {
+                    ui.add_space(6.0);
+                    changed |= choices(ui, config);
+                }
             },
         );
         y += ROW;
+        if !is_wide {
+            let below = |ui: &mut Ui, _| changed |= choices(ui, config);
+            controls(ui, space, y - 6.0, |_| {}, below);
+            y += ROW - 6.0;
+        }
         if let State::Failed(error) = state {
             let text = format!("Not listening on {}: {error}", config.address());
             let at = pos2(space.left() + PAD, y + 2.0);
@@ -203,6 +202,9 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                 changed |= ui.add(btn("Try again").small()).clicked();
             });
             y += height + 8.0;
+        }
+        if config.transparent && crate::looks_like_linux() {
+            y = redirection(ui, space, y, index, config);
         }
     }
     if let Some(index) = remove {
@@ -225,6 +227,103 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
         listener::sync_listeners(&settings.listeners);
     }
     y + 13.0
+}
+
+/// Returns whether something was changed.
+fn choices(ui: &mut Ui, config: &mut ProxyListenerConfig) -> bool {
+    let mut changed = check(ui, &mut config.tls_mitm, "Decrypt TLS")
+        .on_hover_text("Without this HTTPS passes through unread")
+        .changed();
+    // Only Linux can say where a connection wanted to go.
+    if crate::looks_like_linux() {
+        let hint = "Also takes programs and devices that know nothing of a proxy. A rule of the system has to send them here";
+        changed |= check(ui, &mut config.transparent, "Transparent")
+            .on_hover_text(hint)
+            .changed();
+    }
+    changed
+}
+
+/// The commands that send traffic to a transparent listener.
+fn redirection(
+    ui: &mut Ui,
+    space: Rect,
+    y: f32,
+    index: usize,
+    config: &ProxyListenerConfig,
+) -> f32 {
+    let p = pal();
+    let id = ui.id().with(("source", index));
+    let mut source = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or(rules::Source::Programs);
+    let left = space.left() + PAD;
+    let width = space.width() - 2.0 * PAD;
+    let mut y = y + 2.0;
+    let line = |y: f32| Rect::from_min_size(pos2(left, y), vec2(width, 30.0));
+    flow(ui, line(y), 9.0, |ui| {
+        muted(ui, "Take the traffic of");
+        pick(ui, ("source", index), &source.title(), None, false, |ui| {
+            for other in rules::sources() {
+                if item(ui, &other.title(), source == other) {
+                    source = other;
+                }
+            }
+        });
+    });
+    y += 38.0;
+    let commands = rules::commands(&source, &rules::Group::of_this_computer(), config.bind_port);
+    let is_program = source == rules::Source::Programs;
+    let is_here = config
+        .bind_address
+        .trim()
+        .parse()
+        .is_ok_and(|ip: std::net::IpAddr| ip.is_loopback());
+    if !is_program && is_here {
+        let text =
+            "Other devices cannot reach 127.0.0.1. Change the address of this listener to 0.0.0.0.";
+        y += notice(ui, pos2(left, y), width, icon::WARNING, text, p.req) + 8.0;
+    }
+    let mut step = |ui: &mut Ui, text: &str, command: &str| {
+        y += paragraph(ui, pos2(left, y), width, text, 12.5, p.t1) + 5.0;
+        y += command_box(ui, pos2(left, y), width, command) + 11.0;
+    };
+    let begin = match is_program {
+        true => "Run this in a terminal. The rule only catches programs of its own group, everything else stays as it is.",
+        false => "Run this in a terminal. The rule only catches what comes through this interface and goes on to the internet. The devices have to use this computer as their gateway, as with a hotspot.",
+    };
+    step(ui, begin, &commands.begin);
+    if let Some(start) = &commands.start {
+        let text = "Then start the program like this. Close it first if it is open already, browsers would only open one more window.";
+        step(ui, text, start);
+    }
+    let end = "This ends it. So does a restart of the computer.";
+    step(ui, end, &commands.end);
+    let text = "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken, and HTTP/3 is not, as it uses UDP.";
+    y += paragraph(ui, pos2(left, y), width, text, 12.5, p.t2) + 6.0;
+    ui.data_mut(|d| d.insert_temp(id, source));
+    y
+}
+
+/// Text for a terminal, with a button that copies it. Returns the height.
+fn command_box(ui: &mut Ui, at: egui::Pos2, width: f32, text: &str) -> f32 {
+    let p = pal();
+    let room = width - 60.0;
+    let job = egui::text::LayoutJob::simple(text.into(), font(W::Mono, 12.0), p.t0, room);
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let height = galley.size().y.max(18.0) + 16.0;
+    let place = Rect::from_min_size(at, vec2(width, height));
+    let color = p.raise;
+    ui.painter().rect_filled(place, Rounding::same(6.0), color);
+    ui.painter().galley(at + vec2(12.0, 8.0), galley, p.t0);
+    let corner = Rect::from_min_size(at, vec2(width - 5.0, 34.0));
+    flow_right(ui, corner, 0.0, |ui| {
+        let button = ui.add(icon_btn(icon::COPY).ghost());
+        if button.on_hover_text("Copy").clicked() {
+            copy(ui, text.to_string(), "Command");
+        }
+    });
+    height
 }
 
 /// A port as text that is used once it is complete.

@@ -149,7 +149,7 @@ fn prepare_http1(
         _ => request.to_bytes(),
     };
     let last = bytes.pop().unwrap_or(b'\n');
-    let mut connection = connect_by(&route, target, timeout, Offer::Http1)?;
+    let mut connection = connect_by(&route, target, None, timeout, Offer::Http1)?;
     connection.get_mut().write_all(&bytes)?;
     connection.get_mut().flush()?;
     Ok(Waiting::Http1 {
@@ -170,7 +170,7 @@ fn prepare_http2(
     let mut all = vec![];
     let mut rest = indices;
     while !rest.is_empty() {
-        let stream = connect_by(&route, target, timeout, Offer::Http2).map_err(first)?;
+        let stream = connect_by(&route, target, None, timeout, Offer::Http2).map_err(first)?;
         let stream = stream.into_inner();
         if target.is_tls && !stream.is_http2() {
             let text = "the server does not support HTTP/2";

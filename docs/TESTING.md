@@ -18,6 +18,7 @@ what. `cargo test` alone runs the unit tests and all scenarios.
 | Looks, `src/testing/looks` | Every page in both looks, compared with small pictures that somebody has approved. One changed letter is noticed. |
 | Requests sent at once, `net/together.rs` | The test site notes when the last byte of each request came. The ends of HTTP/1.1 and HTTP/2 requests have to arrive within 20 ms of each other. A gift card on the site can be redeemed once, but has a gap of 30 ms between looking and writing: sent one by one only the first request gets the money, sent at once all ten do. |
 | Active scan, `scenarios/probe.rs` | The test site has pages with one problem each, and next to them pages that look nearly the same and have none. Each problem must be found, and a single finding on a safe page is an error. The site counts what it receives: never more than announced, nothing after a stop, and nothing at all without leave. |
+| Transparent listeners, `scenarios/transparent.rs` | Real `nftables` rules in a network of their own, made with `unshare`. The network of the computer is not touched. Another device and the internet are further networks behind it. |
 | Random clicks, `scenarios/load.rs` | Clicks, keys and pasted text at random on all pages. Nothing may stop the program or keep the window waiting. |
 | Finished program, `tools/live` | The release in closed boxes (`bwrap`), each with a screen, mouse and keyboard of its own. Real Chrome, Firefox and the built-in browser load a page over HTTPS and WebSocket. Real file dialogs, clipboard, `update-ca-certificates`, a crash with `kill -9`, thousands of requests, and nonsense at the port. The text on the screen is read with `tesseract`. |
 | Linter and known holes | `cargo fmt`, `cargo clippy` without warnings, `cargo audit`. |
@@ -52,6 +53,9 @@ The boxes have no network and do not see your files. The internet is
   known.
 - Upstream proxies that others wrote. The tests have a proxy of their own.
 - Phones as clients.
+- Transparent listeners with a real phone or virtual machine. The rule for
+  programs of the slice of systemd was tried by hand, in a network of its own,
+  on 28 December 2026. The script uses another rule for programs there.
 
 ## When you change something
 
@@ -69,7 +73,7 @@ On Ubuntu, the boxes need
 
 ```sh
 sudo apt install bubblewrap weston xwayland xdotool imagemagick tesseract-ocr \
-    libnss3-tools dbus curl nodejs python3-pil python3-tk
+    libnss3-tools dbus curl nodejs python3-pil python3-tk nftables iproute2
 ```
 
 ## Do the tests notice mistakes?
