@@ -14,12 +14,12 @@ const PAGES: [Tab; 11] = [
     Tab::Traffic,
     Tab::Intercept,
     Tab::WebSockets,
-    Tab::SiteMap,
+    Tab::TargetMap,
     Tab::Repeater,
-    Tab::BruteForce,
+    Tab::Intruder,
     Tab::Decoder,
     Tab::Comparer,
-    Tab::Modules,
+    Tab::Extensions,
     Tab::Settings,
 ];
 
@@ -52,7 +52,7 @@ fn click_around(seed: u32) {
     socket.receive().unwrap();
     socket.say("hello");
     // Everything stays on this computer.
-    window.app.bruteforce_state.target_url = site.url("");
+    window.app.intruder.target_url = site.url("");
     window.app.repeater_tabs[0].target_host = "127.0.0.1".into();
     window.app.repeater_tabs[0].target_port = site.port.to_string();
     assert!(!curl.is_empty());
@@ -131,7 +131,7 @@ fn click_around(seed: u32) {
             }
         };
         let _ = writeln!(done, "{step} at {at:?}: {events:?}");
-        window.app.bruteforce_state.parallel = window.app.bruteforce_state.parallel.min(8);
+        window.app.intruder.parallel = window.app.intruder.parallel.min(8);
         let before = Instant::now();
         let is_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             window.frame(vec![Event::PointerMoved(at)]);

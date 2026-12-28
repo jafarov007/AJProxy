@@ -8,13 +8,14 @@ use crate::insight::Stats;
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::noise_kind;
-use crate::proxy::store::{self, NoiseFilterFlags};
+use crate::proxy::filters::{self, NoiseFilterFlags};
+use crate::proxy::{history, holding};
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    bruteforce, comparer, dashboard, decoder, extensions, intercept, kit, repeater, settings,
-    shell, sitemap, traffic, websocket,
+    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, settings, shell,
+    target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -35,10 +36,10 @@ pub struct AJProxyApp {
     pub intercept_state: InterceptState,
     pub repeater_tabs: Vec<RepeaterTab>,
     pub active_repeater_tab: usize,
-    pub bruteforce_state: BruteForceState,
+    pub intruder: IntruderState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
-    pub target_map: sitemap::TargetMap,
+    pub target_map: target_map::TargetMap,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -62,7 +63,7 @@ impl AJProxyApp {
         // Fonts have to be there before the first frame.
         let waker = ctx.clone();
         // Bursts of traffic are shown together.
-        store::set_waker(move || waker.request_repaint_after(Duration::from_millis(50)));
+        crate::wake::set_waker(move || waker.request_repaint_after(Duration::from_millis(50)));
         let dir = storage::dir();
         let (settings_file, settings, problem) =
             JsonFile::open::<AppSettings>(dir.join("settings.json"));
@@ -82,11 +83,9 @@ impl AJProxyApp {
         let tests = std::mem::take(&mut workspace.tests);
         let mut app = Self::with(settings, workspace, settings_file, workspace_file);
         crate::targets::restore_tests(tests);
-        store::update_match_rules(app.settings.match_rules.clone());
-        store::update_header_injection_rules(app.settings.header_injection_rules.clone());
-        if let Ok(mut hosts) = store::WS_SCOPE_HOSTS.lock() {
-            hosts.clone_from(&app.settings.ws_scope_hosts);
-        }
+        filters::update_match_rules(app.settings.match_rules.clone());
+        filters::update_header_injection_rules(app.settings.header_injection_rules.clone());
+        holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
         app.follow_keep_traffic(ctx);
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
@@ -120,7 +119,7 @@ impl AJProxyApp {
             intercept_state: InterceptState::default(),
             repeater_tabs: workspace.repeater_tabs,
             active_repeater_tab: 0,
-            bruteforce_state: workspace.intruder,
+            intruder: workspace.intruder,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
@@ -150,7 +149,7 @@ impl AJProxyApp {
         crate::problems::keep_file(self.settings.keep_traffic);
         if self.settings.keep_traffic {
             // Fails in a second window, which then only shows its own traffic.
-            match store::start_archives(&storage::dir()) {
+            match history::start_archives(&storage::dir()) {
                 Ok(unreadable) => {
                     self.is_saving_traffic = true;
                     for file in unreadable {
@@ -166,7 +165,7 @@ impl AJProxyApp {
                 Err(error) => toast_error(ctx, format!("Traffic is not saved: {error}")),
             }
         } else if self.is_saving_traffic {
-            store::stop_archives(true);
+            history::stop_archives(true);
             self.workspace_file.delete();
             self.is_saving_traffic = false;
         }
@@ -175,15 +174,13 @@ impl AJProxyApp {
     /// Saves settings and open tabs if they changed.
     fn save(&mut self) -> std::io::Result<()> {
         self.saved_at = Instant::now();
-        if let Ok(hosts) = store::WS_SCOPE_HOSTS.lock() {
-            self.settings.ws_scope_hosts.clone_from(&hosts);
-        }
+        self.settings.ws_scope_hosts = holding::frame_hosts();
         self.settings_file.save(&self.settings)?;
         if self.is_saving_traffic {
             self.workspace_file.save(&serde_json::json!({
                 "repeater_tabs": self.repeater_tabs,
                 "sockets": self.ws_repeater_tabs,
-                "intruder": self.bruteforce_state,
+                "intruder": self.intruder,
                 "tests": crate::targets::tests(),
             }))?;
         }
@@ -191,15 +188,15 @@ impl AJProxyApp {
     }
 
     pub fn sync_live_traffic(&mut self) {
-        store::update_noise_filter_settings(self.settings.noise_flags());
-        store::set_intercept_scope(
+        filters::update_noise_filter_settings(self.settings.noise_flags());
+        holding::choose_http(
             self.settings.intercept_requests,
             self.settings.intercept_responses,
         );
-        store::update_passthrough_hosts(&self.settings.passthrough_hosts);
+        filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
 
         let noise = self.settings.noise_flags();
-        let has_new = store::update_captured_entries(&mut self.history);
+        let has_new = history::update_captured_entries(&mut self.history);
         if has_new || self.visible_noise.as_ref() != Some(&noise) {
             let mut hidden = [0; 3];
             let is_visible = |e: &&Arc<HttpEntry>| {
@@ -220,8 +217,8 @@ impl AJProxyApp {
             self.visible_version += 1;
         }
         websocket::repeater::receive(&mut self.ws_repeater_tabs);
-        self.ws_connections = store::get_ws_connections();
-        store::update_ws_frames(&mut self.ws_frames);
+        self.ws_connections = history::get_ws_connections();
+        history::update_ws_frames(&mut self.ws_frames);
     }
 
     /// Groups captured paths by origin, keeping what the user expanded or
@@ -252,9 +249,9 @@ impl AJProxyApp {
                 self.active_tab = Tab::Repeater;
             }
             Tool::Intruder => {
-                self.bruteforce_state.target_url = request.target.url();
-                self.bruteforce_state.template = request.draft;
-                self.active_tab = Tab::BruteForce;
+                self.intruder.target_url = request.target.url();
+                self.intruder.template = request.draft;
+                self.active_tab = Tab::Intruder;
             }
         }
     }
@@ -339,7 +336,7 @@ impl AJProxyApp {
         if let Err(error) = saved {
             crate::problems::tell("The settings could not be saved", error);
         }
-        store::stop_archives(false);
+        history::stop_archives(false);
     }
 
     /// Draws the window.
@@ -354,8 +351,8 @@ impl AJProxyApp {
     }
 
     fn window(&mut self, ui: &mut egui::Ui) {
-        let held = store::pending_intercept_count();
-        let held_frames = store::pending_ws_frame_count();
+        let held = holding::REQUESTS.len();
+        let held_frames = holding::FRAMES.len();
         let window = ui.max_rect();
         let narrow = &mut self.settings.sidebar_collapsed;
         let width = if *narrow {
@@ -397,7 +394,7 @@ impl AJProxyApp {
                     self.open_in(tool, request);
                 }
             }
-            Tab::SiteMap => self.target_map(ui, rect),
+            Tab::TargetMap => self.target_map(ui, rect),
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
                 let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
@@ -405,15 +402,15 @@ impl AJProxyApp {
                     self.open_in(Tool::Intruder, request);
                 }
             }
-            Tab::BruteForce => {
-                let request = bruteforce::render(ui, rect, &mut self.bruteforce_state);
+            Tab::Intruder => {
+                let request = intruder::render(ui, rect, &mut self.intruder);
                 if let Some(request) = request {
                     self.open_in(Tool::Repeater, request);
                 }
             }
             Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
             Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
-            Tab::Modules => {
+            Tab::Extensions => {
                 let enabled = &mut self.settings.enabled_extensions;
                 let shown = extensions::render(ui, rect, &mut self.extensions, enabled);
                 if shown.is_some() {
@@ -497,7 +494,7 @@ impl AJProxyApp {
             self.selected_entry = None;
             self.filter_state.time = None;
             self.filter_state.only = None;
-            store::clear_captured_entries();
+            history::clear_captured_entries();
         }
         if action.open_settings {
             self.active_tab = Tab::Settings;
@@ -513,16 +510,16 @@ impl AJProxyApp {
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
         let scope = &mut self.settings.out_of_scope;
-        match sitemap::render(ui, rect, map, entries, self.visible_version, scope) {
-            Some(sitemap::Action::Requests(name, entries)) => {
+        match target_map::render(ui, rect, map, entries, self.visible_version, scope) {
+            Some(target_map::Action::Requests(name, entries)) => {
                 self.filter_state = FilterState {
                     only: Some((name, entries)),
                     ..Default::default()
                 };
                 self.active_tab = Tab::Traffic;
             }
-            Some(sitemap::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
-            Some(sitemap::Action::Try(id, method)) => {
+            Some(target_map::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+            Some(target_map::Action::Try(id, method)) => {
                 if let Some(mut request) = self.request_of(id) {
                     let text = &mut request.draft.text;
                     let end = text.find(' ').unwrap_or(0);

@@ -63,6 +63,7 @@ fn check_all_is_there(window: &mut Window) {
     window.must_see(&["\"note\": \"thank you\""]);
     window.go("WebSockets");
     window.wait_for("remember this");
+    assert_eq!(window.app.ws_connections.len(), 1, "it is there twice");
     window.must_not_see(&["open "]);
     window.go("Repeater");
     window.must_see(&["GET /kept-tab HTTP/1.1"]);

@@ -5,7 +5,8 @@ use crate::insight::Counts;
 use crate::intruder::{Attack, AttackType, Plan};
 use crate::models::*;
 use crate::net::Draft;
-use crate::proxy::store::{self, PendingIntercept};
+use crate::proxy::history;
+use crate::proxy::holding::{self, HeldFrame, HeldMessage};
 use crate::proxy::websocket::protocol::WsRawFrame;
 use std::sync::Arc;
 use std::time::Duration;
@@ -541,7 +542,6 @@ pub fn rules(settings: &mut AppSettings) {
 pub fn held(edits: &mut std::collections::HashMap<u32, Draft>) {
     let traffic = traffic();
     let entry = |id: u32| traffic.iter().find(|e| e.id == id).unwrap().clone();
-    let mut queue = store::PENDING_INTERCEPTS.lock().unwrap();
     for (i, (id, seconds, method, path)) in [
         (1284, 12, "POST", "/api/orders/1042/refund"),
         (1279, 11, "GET", "/api/orders/1042"),
@@ -566,7 +566,7 @@ pub fn held(edits: &mut std::collections::HashMap<u32, Draft>) {
                 .replace("Length: 67", "Length: 65");
             edits.insert(1, edited);
         }
-        queue.push(PendingIntercept {
+        holding::REQUESTS.pretend(HeldMessage {
             id: i as u32 + 1,
             method: method.into(),
             host: entry.host,
@@ -574,7 +574,6 @@ pub fn held(edits: &mut std::collections::HashMap<u32, Draft>) {
             url: entry.url,
             response_status: is_response.then_some(302),
             draft,
-            responder: Default::default(),
             since: still() - Duration::from_secs(seconds),
         });
     }
@@ -640,7 +639,7 @@ pub fn sends(tab: &mut RepeaterTab) {
 const USERS: &str = "admin root test guest support billing deploy staging ops qa backup dev";
 const PASSWORDS: &str = "password 123456 welcome1 acme2026 letmein qwerty guest admin123 changeme hunter2 secret Summer2026! iloveyou abc123 dragon monkey test1234 shop2026 master login football deploy passw0rd trustno1 winter2026 refund1 orders1 '_or_1=1-- zaq12wsx P@ssw0rd";
 
-pub fn attack(state: &mut BruteForceState) {
+pub fn attack(state: &mut IntruderState) {
     state.target_url = "https://auth.acme.test".into();
     state.template.text = "POST /oauth/token HTTP/2\r\nHost: auth.acme.test\r\nAccept: application/json\r\nContent-Type: application/json\r\nX-Forwarded-For: 10.0.0.4\r\nContent-Length: 78\r\n\r\n{\n  \"grant_type\": \"password\",\n  \"username\": \"§demo§\",\n  \"password\": \"§demo§\",\n  \"scope\": \"orders\"\n}".into();
     let set = |name: &str, words: &str| PayloadSet {
@@ -672,7 +671,7 @@ pub fn attack(state: &mut BruteForceState) {
             (21, 6) => (200, 1126, 91),
             _ => (401, 198, 31 + (index as u64 * 7) % 14),
         };
-        state.results.push(BruteResult {
+        state.results.push(AttackResult {
             id: index + 1,
             payloads: plan
                 .payloads_of(index)
@@ -792,8 +791,8 @@ pub fn sockets() -> (u32, u64) {
         ("live.acme.test", "/presence", 36, true),
         ("live.acme.test", "/socket?v=4", 0, true),
     ] {
-        first = store::next_ws_conn_id();
-        store::push_ws_connection(WsConnection {
+        first = history::next_ws_conn_id();
+        history::push_ws_connection(WsConnection {
             id: first,
             url: format!("https://{host}{path}"),
             host: host.into(),
@@ -865,13 +864,12 @@ pub fn sockets() -> (u32, u64) {
         if i == 8 {
             answer = entry.id;
         }
-        store::push_ws_frame(entry);
+        history::push_ws_frame(entry);
     }
     (first, answer)
 }
 
 pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
-    let mut queue = store::PENDING_WS_FRAMES.lock().unwrap();
     for (is_up, opcode_u8, payload, seconds) in [
         (
             true,
@@ -890,13 +888,13 @@ pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
             mask_key: None,
             payload: payload.to_vec(),
         };
-        let id = store::next_ws_frame_id();
+        let id = history::next_ws_frame_id();
         if seconds == 9 {
             let mut draft = WsDraft::of(&frame);
             draft.set_text(draft.text.replace("129.95", "1.5"));
             state.edits.insert(id, draft);
         }
-        queue.push(store::PendingWsFrame {
+        holding::FRAMES.pretend(HeldFrame {
             id,
             connection_id,
             direction: if is_up {
@@ -905,7 +903,6 @@ pub fn held_frames(connection_id: u32, state: &mut WsInterceptState) {
                 WsDirection::ServerToClient
             },
             frame,
-            responder: Arc::default(),
             since: still() - Duration::from_secs(seconds),
         });
     }

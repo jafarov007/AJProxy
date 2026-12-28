@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 use crate::app::AJProxyApp;
 use crate::models::*;
 use crate::proxy::cert_installer::{self, Kind, Store};
-use crate::proxy::store;
+use crate::proxy::{history, holding};
 use crate::storage::JsonFile;
 use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
@@ -171,7 +171,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     }
     sample::traffic()
         .into_iter()
-        .for_each(store::push_captured_entry);
+        .for_each(history::push_captured_entry);
     sample::findings();
     if is_wanted("01-dashboard") {
         camera.shoot("01-dashboard", Some(pos2(1359.0, 150.0)));
@@ -196,10 +196,10 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("03-intercept", None);
         camera.app.intercept_state.as_hex = true;
         camera.shoot("03-intercept-hex", None);
-        store::PENDING_INTERCEPTS.lock().unwrap().clear();
+        holding::REQUESTS.release(|_| true);
         camera.app.intercept_state.enabled = false;
     }
-    camera.app.active_tab = Tab::SiteMap;
+    camera.app.active_tab = Tab::TargetMap;
     if is_wanted("07-targetmap") {
         let origin = |host: &str| format!("https://{host}.acme.test");
         camera.app.target_map.collapsed = ["shop", "live", "cdn"].map(origin).into();
@@ -232,13 +232,13 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("08-repeater-empty", None);
         camera.app.active_repeater_tab = 0;
     }
-    camera.app.active_tab = Tab::BruteForce;
+    camera.app.active_tab = Tab::Intruder;
     if is_wanted("09-intruder") {
         camera.shoot("09-intruder-empty", None);
-        sample::attack(&mut camera.app.bruteforce_state);
+        sample::attack(&mut camera.app.intruder);
         camera.shoot("09-intruder", None);
-        camera.app.bruteforce_state.is_open = true;
-        camera.app.bruteforce_state.attack = None;
+        camera.app.intruder.is_open = true;
+        camera.app.intruder.attack = None;
         camera.shoot("09-intruder-detail", Some(pos2(730.0, 280.0)));
     }
     camera.app.active_tab = Tab::Decoder;
@@ -260,7 +260,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.comparer_state.diff_mode = DiffMode::Bytes;
         camera.shoot("11-comparer-bytes", None);
     }
-    camera.app.active_tab = Tab::Modules;
+    camera.app.active_tab = Tab::Extensions;
     if is_wanted("12-extensions") {
         camera.app.extensions = ExtensionsState::with(sample::installed());
         camera.app.extensions.select(Some("secrets".into()));
@@ -295,17 +295,14 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.ws_sub_tab = WsSubTab::Intercept;
         camera.app.ws_intercept_state.enabled = true;
         camera.shoot("05-websockets-intercept-empty", None);
-        store::WS_SCOPE_HOSTS
-            .lock()
-            .unwrap()
-            .push("live.acme.test".into());
+        holding::choose_frame_hosts(vec!["live.acme.test".into()]);
         sample::held_frames(live, &mut camera.app.ws_intercept_state);
         camera.shoot("05-websockets-intercept", None);
         camera.click_at(pos2(530.0, 73.0));
         camera.shoot("05-websockets-intercept-menu", None);
         camera.click_at(pos2(700.0, 860.0));
-        store::PENDING_WS_FRAMES.lock().unwrap().clear();
-        store::WS_SCOPE_HOSTS.lock().unwrap().clear();
+        holding::FRAMES.release(|_| true);
+        holding::choose_frame_hosts(vec![]);
         camera.app.ws_sub_tab = WsSubTab::Repeater;
         camera.shoot("06-websockets-repeater-empty", None);
         camera.app.ws_repeater_tabs = sample::conversation();

@@ -339,7 +339,7 @@ impl Output {
             self.log.remove(0);
         }
         self.log.push((extension.to_string(), text.to_string()));
-        crate::proxy::store::wake_ui();
+        crate::wake::wake_ui();
     }
 
     /// The same finding on many pages of a host is listed once.
@@ -355,7 +355,7 @@ impl Output {
             None if self.findings.len() < MAX_FINDINGS => self.findings.push(finding),
             None => return,
         }
-        crate::proxy::store::wake_ui();
+        crate::wake::wake_ui();
     }
 }
 

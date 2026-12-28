@@ -28,7 +28,7 @@ fn close(tab: &mut WsRepeaterTab, reason: &str) {
         sockets.remove(&tab.id);
     }
     if tab.state == WsState::Open {
-        store::set_closed(tab.connection_id, reason);
+        captured::set_closed(tab.connection_id, reason);
     }
     tab.state = WsState::Closed;
     tab.log.push(WsLogLine::Note(reason.to_string()));
@@ -54,7 +54,7 @@ pub fn receive(tabs: &mut [WsRepeaterTab]) {
             Event::Connected => connected(tab),
             Event::Frame(mut frame) => {
                 frame.connection_id = tab.connection_id;
-                store::push_ws_frame(frame.clone());
+                captured::push_ws_frame(frame.clone());
                 tab.log.push(WsLogLine::Message(frame));
             }
             Event::Closed(reason) => close(tab, &reason),
@@ -68,7 +68,7 @@ fn connected(tab: &mut WsRepeaterTab) {
     tab.state = WsState::Open;
     let url = url::Url::parse(tab.target_url.trim()).ok();
     let part = |range: fn(&url::Url) -> String| url.as_ref().map(range).unwrap_or_default();
-    store::push_ws_connection(WsConnection {
+    captured::push_ws_connection(WsConnection {
         id: tab.connection_id,
         url: tab.target_url.clone(),
         host: part(|url| url.host_str().unwrap_or_default().to_string()),
@@ -81,7 +81,7 @@ fn connected(tab: &mut WsRepeaterTab) {
     for line in &tab.log {
         if let WsLogLine::Message(frame) = line {
             if frame.connection_id == tab.connection_id {
-                store::push_ws_frame(frame.clone());
+                captured::push_ws_frame(frame.clone());
             }
         }
     }
@@ -92,12 +92,12 @@ fn connect(tab: &mut WsRepeaterTab) {
     let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
     let id = tab.id;
     tab.state = WsState::Connecting;
-    tab.connection_id = store::next_ws_conn_id();
+    tab.connection_id = captured::next_ws_conn_id();
     let socket = Socket::open(tab.target_url.clone(), move |event| {
         if let Ok(mut queue) = EVENTS.lock() {
             queue.push((id, serial, event));
         }
-        store::wake_ui();
+        crate::wake::wake_ui();
     });
     if let Ok(mut sockets) = SOCKETS.lock() {
         sockets.insert(id, (serial, socket));
@@ -135,7 +135,7 @@ fn send(tab: &mut WsRepeaterTab, opcode: WsOpcode, payload: Vec<u8>) {
     }
     let entry = WsFrameEntry::new(tab.connection_id, WsDirection::ClientToServer, &frame);
     if tab.state == WsState::Open {
-        store::push_ws_frame(entry.clone());
+        captured::push_ws_frame(entry.clone());
     }
     tab.log.push(WsLogLine::Message(entry));
 }

@@ -1,7 +1,21 @@
-pub mod app;
+//! The data that the pages and the proxy work with.
+
+pub mod comparer;
+pub mod decoder;
+pub mod filter;
 pub mod http;
+pub mod intruder;
+pub mod pages;
+pub mod repeater;
+pub mod settings;
 pub mod websocket;
 
-pub use app::*;
+pub use comparer::*;
+pub use decoder::*;
+pub use filter::*;
 pub use http::*;
+pub use intruder::*;
+pub use pages::*;
+pub use repeater::*;
+pub use settings::*;
 pub use websocket::*;

@@ -90,13 +90,13 @@ fn toolbar(
     frames: &[Arc<WsFrameEntry>],
 ) {
     let end = bar(ui, rect, page, |ui| {
-        let mut capture = store::is_ws_proxy_enabled();
+        let mut capture = captured::captures_frames();
         let switch = toggle_with(ui, &mut capture, false, "Capture WebSockets", 9.0);
         if switch
             .on_hover_text("Off: new WebSocket connections pass through unread")
             .changed()
         {
-            store::set_ws_proxy_enabled(capture);
+            captured::capture_frames(capture);
         }
     });
     let right = Rect::from_min_max(pos2(end, rect.top()), rect.max - vec2(10.0, 0.0));
@@ -110,7 +110,7 @@ fn toolbar(
                 muted(ui, "Removes all messages and closed connections.");
                 ui.add_space(6.0);
                 if ui.add(btn("Clear history").danger()).clicked() {
-                    store::clear_ws_history();
+                    captured::clear_ws_history();
                     state.selected_connection_id = None;
                     state.selected_frame_id = None;
                     close_popup(ui);

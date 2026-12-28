@@ -2,12 +2,63 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::hosts;
-use super::store::{
-    NoiseFilterFlags, HEADER_INJECTION_RULES, MATCH_REPLACE_RULES, NOISE_FILTER_SETTINGS,
-    PASSTHROUGH_HOSTS,
-};
 use crate::models::{HeaderInjectionRule, InterceptRule};
 use crate::net::message::{header, set_header, Request};
+
+static MATCH_REPLACE_RULES: Mutex<Vec<InterceptRule>> = Mutex::new(Vec::new());
+static HEADER_INJECTION_RULES: Mutex<Vec<HeaderInjectionRule>> = Mutex::new(Vec::new());
+static NOISE_FILTER_SETTINGS: Mutex<NoiseFilterFlags> = Mutex::new(NoiseFilterFlags {
+    filter_scripts_styles_fonts: true,
+    filter_images_media: true,
+    filter_noisy_domains: true,
+});
+static PASSTHROUGH_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoiseFilterFlags {
+    pub filter_scripts_styles_fonts: bool,
+    pub filter_images_media: bool,
+    pub filter_noisy_domains: bool,
+}
+
+impl Default for NoiseFilterFlags {
+    fn default() -> Self {
+        Self {
+            filter_scripts_styles_fonts: true,
+            filter_images_media: true,
+            filter_noisy_domains: true,
+        }
+    }
+}
+
+pub fn update_passthrough_hosts(hosts_csv: &str) {
+    let hosts: Vec<String> = hosts_csv
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Ok(mut lock) = PASSTHROUGH_HOSTS.lock() {
+        *lock = hosts;
+    }
+}
+
+pub fn update_noise_filter_settings(flags: NoiseFilterFlags) {
+    if let Ok(mut lock) = NOISE_FILTER_SETTINGS.lock() {
+        *lock = flags;
+    }
+}
+
+pub fn update_match_rules(rules: Vec<InterceptRule>) {
+    if let Ok(mut lock) = MATCH_REPLACE_RULES.lock() {
+        *lock = rules;
+    }
+}
+
+pub fn update_header_injection_rules(rules: Vec<HeaderInjectionRule>) {
+    if let Ok(mut lock) = HEADER_INJECTION_RULES.lock() {
+        *lock = rules;
+    }
+}
 
 /// Whether the TLS traffic of a host passes through without being decrypted.
 pub fn is_passthrough_domain(host: &str) -> bool {

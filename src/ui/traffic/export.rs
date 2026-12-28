@@ -43,7 +43,7 @@ pub fn open(ctx: &egui::Context) {
     match entries {
         Ok(entries) => {
             let count = entries.len();
-            crate::proxy::store::import_entries(entries);
+            crate::proxy::history::import_entries(entries);
             toast(ctx, format!("{} opened", plural(count, "request")));
         }
         Err(error) => toast_error(ctx, format!("Could not open {}: {error}", path.display())),

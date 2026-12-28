@@ -5,7 +5,7 @@ use super::kit::*;
 use super::syntax::Language;
 use crate::models::*;
 use crate::net::Draft;
-use crate::proxy::listener::{self, InterceptDecision, PendingIntercept};
+use crate::proxy::holding::{self, HeldMessage, HttpDecision};
 
 type Handoff = Option<(Tool, OutgoingRequest)>;
 
@@ -18,7 +18,7 @@ pub fn render(
     settings: &mut AppSettings,
     noise: usize,
 ) -> Handoff {
-    let pending = listener::get_pending_intercepts();
+    let pending = holding::REQUESTS.list();
     if !pending
         .iter()
         .any(|p| Some(p.id) == state.selected_paused_id)
@@ -63,20 +63,20 @@ pub fn render(
 
 /// Releases every held message, with the edits made so far.
 pub fn forward_all(state: &mut InterceptState) {
-    for item in listener::get_pending_intercepts() {
+    for item in holding::REQUESTS.list() {
         let edited = state.edits.remove(&item.id);
-        listener::resolve_pending_intercept(item.id, InterceptDecision::Forward(edited));
+        holding::REQUESTS.answer_one(item.id, HttpDecision::Forward(edited));
     }
 }
 
-fn queue(ui: &mut Ui, rect: Rect, pending: &[PendingIntercept], state: &mut InterceptState) {
+fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldMessage], state: &mut InterceptState) {
     let rest = header(ui, rect, "Queue", Tone::Plain, |ui| {
         if pending.is_empty() {
             return;
         }
         if ui.add(btn("Drop all").small().danger()).clicked() {
             for item in pending {
-                listener::resolve_pending_intercept(item.id, InterceptDecision::Drop);
+                holding::REQUESTS.answer_one(item.id, HttpDecision::Drop);
             }
         }
         let forward = btn("Forward all").icon(icon::FAST_FORWARD).small();
@@ -163,12 +163,7 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
     paragraph(ui, line(137.0, 0.0).min, width, &text, 12.0, pal().t2);
 }
 
-fn message(
-    ui: &mut Ui,
-    rect: Rect,
-    item: &PendingIntercept,
-    state: &mut InterceptState,
-) -> Handoff {
+fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptState) -> Handoff {
     let p = pal();
     let is_request = item.response_status.is_none();
     let is_edited = state.edits.contains_key(&item.id);
@@ -183,10 +178,10 @@ fn message(
     flow_right(ui, space, 7.0, |ui| {
         let forward = ui.add(btn("Forward").icon(icon::PLAY).warm());
         if forward.clicked() {
-            decision = Some(InterceptDecision::Forward(is_edited.then(|| draft.clone())));
+            decision = Some(HttpDecision::Forward(is_edited.then(|| draft.clone())));
         }
         if ui.add(btn("Drop").icon(icon::X).danger()).clicked() {
-            decision = Some(InterceptDecision::Drop);
+            decision = Some(HttpDecision::Drop);
         }
         if is_request {
             if ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked() {
@@ -252,7 +247,7 @@ fn message(
     );
 
     if let Some(decision) = decision {
-        listener::resolve_pending_intercept(item.id, decision);
+        holding::REQUESTS.answer_one(item.id, decision);
         state.edits.remove(&item.id);
     } else if revert || draft == item.draft {
         state.edits.remove(&item.id);

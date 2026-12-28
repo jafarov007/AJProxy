@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use crate::models::{Protocol, ProxyListenerConfig};
 use crate::net::{connection::Stream, message::read_head};
-pub use crate::proxy::store::*;
 use crate::proxy::{handler, tunnel};
 
 /// The outcome for every enabled address.
