@@ -95,6 +95,7 @@ pub fn handle_tls_websocket_tunnel(
                     resp_headers.clone()
                 },
                 response_body: Vec::new(),
+            error: String::new(),
             });
 
             push_ws_connection(WsConnection {
@@ -172,6 +173,7 @@ pub fn handle_plain_websocket_tunnel(
                 resp_headers.clone()
             },
             response_body: Vec::new(),
+            error: String::new(),
         });
 
         push_ws_connection(WsConnection {

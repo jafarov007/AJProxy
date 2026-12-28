@@ -119,6 +119,8 @@ fn forward(
         && !is_filtered_noise_request(&entry.url, &entry.path, &request.head)
         && !hold(&entry, &request)
     {
+        entry.error = "Dropped in Intercept".into();
+        record(entry, started);
         reply(
             client,
             "502 Bad Gateway",
@@ -135,7 +137,8 @@ fn forward(
     let mut exchange = match upstream.start(target, &outgoing) {
         Ok(exchange) => exchange,
         Err(error) => {
-            eprintln!("[AJProxy] {} failed: {error}", entry.url);
+            entry.error = error.to_string();
+            record(entry, started);
             reply(
                 client,
                 "502 Bad Gateway",
@@ -148,9 +151,16 @@ fn forward(
 
     let keep_open = !header_has_token(&outgoing.head, "connection", "close");
     let delivered = deliver(client.get_mut(), &mut exchange, &outgoing.head, &mut entry);
+    if let Err(error) = &delivered {
+        entry.error = format!("The transfer stopped early: {error}");
+    }
+    record(entry, started);
+    Ok(delivered? && keep_open)
+}
+
+fn record(mut entry: HttpEntry, started: Instant) {
     entry.duration_ms = started.elapsed().as_millis() as u64;
     push_captured_entry(entry);
-    Ok(delivered? && keep_open)
 }
 
 /// Streams the response to the client while keeping a copy of its start.
@@ -325,6 +335,29 @@ mod tests {
                 target.port
             )
         );
+    }
+
+    #[test]
+    fn unreachable_servers_are_recorded() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut client = client_pair(None);
+        let request = format!("GET http://127.0.0.1:{port}/gone HTTP/1.1\r\nHost: a\r\n\r\n");
+        let answer = exchange(&mut client, request.as_bytes(), b"never");
+        assert!(answer.starts_with(b"HTTP/1.1 502"));
+        let url = format!("http://127.0.0.1:{port}/gone");
+        let entry = get_captured_entries()
+            .into_iter()
+            .find(|e| e.url == url)
+            .unwrap();
+        assert_eq!(
+            (entry.status_code, entry.status_label()),
+            (0, "Failed".into())
+        );
+        assert!(!entry.error.is_empty());
     }
 
     #[test]

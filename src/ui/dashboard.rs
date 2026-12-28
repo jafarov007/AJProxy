@@ -39,7 +39,7 @@ pub fn render(ui: &mut Ui, entries: &[HttpEntry], settings: &AppSettings) -> Opt
             egui::TopBottomPanel::top("dashboard_status")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_height(186.0)
+                .exact_height(214.0)
                 .frame(egui::Frame::none().inner_margin(Margin {
                     bottom: 8.0,
                     ..Margin::ZERO
@@ -174,7 +174,7 @@ fn latest(ui: &mut Ui, entries: &[HttpEntry]) {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(
-                                        mono(entry.status_code.to_string())
+                                        mono(entry.status_label())
                                             .color(status_color(entry.status_code)),
                                     );
                                     ui.with_layout(
@@ -196,11 +196,12 @@ fn latest(ui: &mut Ui, entries: &[HttpEntry]) {
 }
 
 fn status_breakdown(ui: &mut Ui, entries: &[HttpEntry]) {
-    let rows: [(&str, u16, Color32); 4] = [
+    let rows: [(&str, u16, Color32); 5] = [
         ("2xx success", 2, status_color(200)),
         ("3xx redirect", 3, status_color(300)),
         ("4xx client error", 4, status_color(400)),
         ("5xx server error", 5, status_color(500)),
+        ("No response", 0, status_color(0)),
     ];
     egui::Frame::none()
         .inner_margin(Margin::symmetric(14.0, 10.0))

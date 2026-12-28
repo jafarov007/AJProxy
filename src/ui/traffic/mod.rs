@@ -122,6 +122,7 @@ fn toolbar(
                 (3, "3xx redirect"),
                 (4, "4xx client error"),
                 (5, "5xx server error"),
+                (0, "No response"),
             ] {
                 let mut on = filter.status_classes.contains(&class);
                 if checkbox(ui, &mut on, label).changed() {
@@ -218,7 +219,7 @@ fn active_filters(ui: &mut Ui, filter: &mut FilterState) {
         filter.method_filters.retain(|m| !chip(ui, m));
         filter
             .status_classes
-            .retain(|c| !chip(ui, &format!("{c}xx")));
+            .retain(|c| !chip(ui, &class_label(*c)));
         filter
             .host_filters
             .retain(|h| !chip(ui, &format!("Host: {h}")));
@@ -332,6 +333,13 @@ fn request_pane(ui: &mut Ui, entry: &HttpEntry) {
     );
 }
 
+fn class_label(class: u16) -> String {
+    match class {
+        0 => "No response".into(),
+        class => format!("{class}xx"),
+    }
+}
+
 fn response_pane(ui: &mut Ui, entry: &HttpEntry) {
     let raw = entry.raw_response();
     pane(
@@ -343,14 +351,15 @@ fn response_pane(ui: &mut Ui, entry: &HttpEntry) {
             }
             ui.label(muted(format!("{} ms", entry.duration_ms)));
             ui.label(muted(format_size(entry.length)));
-            badge(
-                ui,
-                &entry.status_code.to_string(),
-                status_color(entry.status_code),
-            );
+            badge(ui, &entry.status_label(), status_color(entry.status_code));
         },
         |ui| {
-            code_view(ui, "traffic_response", &raw);
+            if !entry.error.is_empty() {
+                notice(ui, icon::WARNING, &entry.error, ACCENT_RED);
+            }
+            if entry.status_code != 0 {
+                code_view(ui, "traffic_response", &raw);
+            }
         },
     );
 }

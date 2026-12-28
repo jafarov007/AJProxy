@@ -73,9 +73,13 @@ fn to_log(entries: &[HttpEntry]) -> String {
                 e.id,
                 e.method,
                 e.url,
-                e.status_code,
+                e.status_label(),
                 e.raw_request(),
-                e.raw_response()
+                if e.status_code == 0 {
+                    e.error.clone()
+                } else {
+                    e.raw_response()
+                }
             )
         })
         .collect()
