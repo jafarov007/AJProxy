@@ -23,6 +23,9 @@ pub struct HttpEntry {
     pub response_body: Vec<u8>,
     /// Why there is no complete response. Empty when all went well.
     pub error: String,
+    /// Read when somebody asks for the first time.
+    #[serde(skip)]
+    pub operations: std::sync::OnceLock<Vec<crate::graphql::Operation>>,
 }
 
 impl HttpEntry {
@@ -73,6 +76,15 @@ fn body_as_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Ve
         return Ok(binary.unwrap_or_else(|| text.into_bytes()));
     }
     Vec::deserialize(deserializer)
+}
+
+/// How a message is shown to edit it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]
+pub enum MessageView {
+    #[default]
+    Text,
+    GraphQl,
+    Hex,
 }
 
 /// Clients send proxies the full URL in the request line. Servers expect only
@@ -187,7 +199,7 @@ pub struct InterceptRule {
 pub struct InterceptState {
     pub enabled: bool,
     pub selected_paused_id: Option<u32>,
-    pub as_hex: bool,
+    pub view: MessageView,
     /// Edited messages that are still held, by id.
     pub edits: std::collections::HashMap<u32, crate::net::Draft>,
 }

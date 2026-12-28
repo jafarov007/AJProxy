@@ -11,6 +11,7 @@
 mod access;
 mod capture;
 mod extensions;
+mod graphql;
 mod history;
 mod intercept;
 mod intruder;

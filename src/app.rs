@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::capture::Snapshot;
+use crate::graphql;
 use crate::insight::Stats;
 use crate::models::*;
 use crate::net::{message::split_text, Draft};
@@ -336,7 +337,12 @@ impl AJProxyApp {
                 let text = format!("{}\r\n\r\n{body}", head.trim_end_matches(['\r', '\n']));
                 let mut tab = RepeaterTab::blank(self.repeater_tabs.len() + 1);
                 let path = head.split(' ').nth(1).unwrap_or_default();
-                tab.name = repeater::tab_name(path, &request.target.host);
+                let asked = graphql::read_draft(&text).into_iter().next();
+                let is_graphql = asked.is_some();
+                tab.name = match asked.map(|part| part.operation) {
+                    Some(asked) if !asked.name.is_empty() => asked.name,
+                    _ => repeater::tab_name(path, &request.target.host),
+                };
                 tab.origin = request.entry.map(|id| (id, text.clone()));
                 tab.target_host = request.target.host;
                 tab.target_port = request.target.port;
@@ -345,6 +351,9 @@ impl AJProxyApp {
                     text,
                     ..request.draft
                 };
+                if is_graphql {
+                    tab.view = MessageView::GraphQl;
+                }
                 self.repeater_tabs.push(tab);
                 self.active_repeater_tab = self.repeater_tabs.len() - 1;
                 self.active_tab = Tab::Repeater;
@@ -531,8 +540,14 @@ impl AJProxyApp {
                 let active = &mut self.active_repeater_tab;
                 let scope = &self.settings.scope;
                 let request = repeater::render(ui, rect, tabs, active, scope);
-                if let Some((tool, request)) = request {
-                    self.open_in(tool, request);
+                match request {
+                    Some(repeater::Wish::Open(tool, request)) => self.open_in(tool, request),
+                    Some(repeater::Wish::Describe(text, from)) => {
+                        apis::open(ui.ctx(), &mut self.apis, text, Some(from));
+                        self.target_map.part = target_map::Part::Apis;
+                        self.active_tab = Tab::TargetMap;
+                    }
+                    None => {}
                 }
             }
             Tab::Intruder => {

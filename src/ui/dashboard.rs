@@ -2,6 +2,7 @@ use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Shape, 
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use super::graphql::path_cell;
 use super::kit::*;
 use super::shell;
 use crate::insight::{Look, Stats, BINS, SPAN};
@@ -469,14 +470,7 @@ fn latest(ui: &mut Ui, rect: Rect, entries: &[Arc<HttpEntry>], action: &mut Opti
             font(W::Regular, 13.0),
             p.t0,
         );
-        cell(
-            ui,
-            table.cell(at, 3),
-            Align::Min,
-            &entry.path,
-            font(W::Mono, 12.5),
-            p.t1,
-        );
+        path_cell(ui, table.cell(at, 3), &entry.path, entry.operations(), p.t1);
         status(ui, table.cell(at, 4), entry.status_code);
         cell(
             ui,

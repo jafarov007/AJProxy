@@ -3,6 +3,7 @@
 use regex::{Regex, RegexSet};
 use std::sync::OnceLock;
 
+use crate::graphql::Kind;
 use crate::insight::template;
 use crate::models::HttpEntry;
 use crate::net::message::{header, headers};
@@ -200,6 +201,36 @@ pub static CHECKS: &[Check] = &[
         ),
         r#"(?m)("(?:openapi|swagger)"\s*:\s*"[23]\.[\d.]+"|^(?:openapi|swagger): *['"]?[23]\.[\d.]+)"#,
     ),
+    in_page(
+        check(
+            "graphql-schema",
+            "info",
+            200,
+            "GraphQL server tells its schema",
+            "Everybody can ask it for everything that it can do, also what no page uses. Right-click it in History to open it as requests.",
+            "Turn off introspection in production, unless the API is meant to be public.",
+        ),
+        r#"("__schema"\s*:\s*\{)"#,
+    ),
+    in_page(
+        check(
+            "graphql-suggestions",
+            "info",
+            200,
+            "GraphQL server helps to guess its schema",
+            "Its errors suggest names that are close to a wrong one. That way the schema can be found out even if introspection is off.",
+            "Turn off suggestions in production.",
+        ),
+        r#"(Cannot query field [^{}]{1,300}?Did you mean)"#,
+    ),
+    check(
+        "graphql-csrf",
+        "medium",
+        352,
+        "GraphQL change that other sites may trigger",
+        "The server took a mutation in a form that every website can send without asking, together with the cookies of the visitor. Unless the cookies are SameSite, another site can do this in the name of its visitors.",
+        "Take mutations only by POST with the type application/json, or ask for a header of your own.",
+    ),
     // ── Cookies ───────────────────────────────────────────────────
     check(
         "cookie-httponly",
@@ -391,6 +422,7 @@ pub fn inspect(entry: &HttpEntry) -> Vec<Found> {
     let sent = sent_values(entry);
 
     of_request(&mut finder, entry);
+    of_graphql(&mut finder, entry);
     if entry.status_code == 0 {
         return finder.found;
     }
@@ -495,6 +527,54 @@ fn of_request(finder: &mut Finder, entry: &HttpEntry) {
             name.as_str(),
         );
     }
+}
+
+/// Browsers ask the server before they send other types or own headers to
+/// another site.
+fn of_graphql(finder: &mut Finder, entry: &HttpEntry) {
+    const SIMPLE: [&str; 3] = [
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+        "text/plain",
+    ];
+
+    let mut asked = entry.operations().iter();
+    let Some(change) = asked.find(|own| own.kind == Some(Kind::Mutation)) else {
+        return;
+    };
+    let head = &entry.request_headers;
+    let kind = header(head, "content-type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let is_simple = entry.method == "GET"
+        || entry.method == "POST"
+            && (kind.is_empty()
+                || SIMPLE
+                    .iter()
+                    .any(|simple| kind.eq_ignore_ascii_case(simple)));
+    let has_own_header = headers(head).any(|(name, _)| {
+        let name = name.to_lowercase();
+        name.starts_with("x-") || name.starts_with("apollo-") || name == "authorization"
+    });
+    let has_token = contains_token(&entry.request_body);
+    let went_well = entry.status_code == 200 && !entry.has_graphql_errors();
+    if is_simple && !has_own_header && !has_token && went_well && header(head, "cookie").is_some() {
+        let label = change.label();
+        finder.add(
+            "graphql-csrf",
+            Side::Request,
+            &label,
+            label.clone(),
+            &change.name,
+        );
+    }
+}
+
+/// Whether a body has a value that other sites cannot know.
+fn contains_token(body: &[u8]) -> bool {
+    let start = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]).to_lowercase();
+    ["csrf", "xsrf", "authenticity_token"]
+        .iter()
+        .any(|name| start.contains(name))
 }
 
 fn of_cookies(finder: &mut Finder, entry: &HttpEntry) {
@@ -754,6 +834,33 @@ mod tests {
     }
 
     #[test]
+    fn changes_from_other_sites() {
+        let json = "HTTP/1.1 200 OK\r\nContent-Type: application/json";
+        let found = |method: &str, path: &str, more: &str, sent: &str, answer: &str| {
+            let mut entry = entry(&format!("https://a.test{path}"), sent, json, answer);
+            entry.method = method.into();
+            entry.request_headers += more;
+            ids(&entry).contains(&"graphql-csrf")
+        };
+        let get = "/graphql?query=mutation+A%7Ba%7D";
+        let cookie = "\r\nCookie: a=b";
+        assert!(found("GET", get, cookie, "", "{\"data\":{\"a\":1}}"));
+        assert!(found("POST", "/graphql", cookie, "query=mutation{a}", "{}"));
+        // Without cookies, with an own header or a token, or if it went wrong.
+        assert!(!found("GET", get, "", "", "{}"));
+        assert!(!found("GET", get, "\r\nCookie: a=b\r\nX-Own: 1", "", "{}"));
+        assert!(!found(
+            "POST",
+            "/graphql",
+            cookie,
+            "query=mutation{a}&_csrf=1",
+            "{}"
+        ));
+        assert!(!found("GET", get, cookie, "", "{\"errors\":[{}]}"));
+        assert!(!found("GET", "/graphql?query=%7Ba%7D", cookie, "", "{}"));
+    }
+
+    #[test]
     fn pages_without_protection() {
         let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html";
         let bare = ["csp-missing", "framing", "nosniff-missing"];
@@ -854,6 +961,11 @@ mod tests {
             ("directory-listing", "<title>Index of /backup</title>"),
             ("api-description", "{\"openapi\": \"3.0.1\"}"),
             ("api-description", "swagger: \"2.0\"\ninfo:"),
+            ("graphql-schema", "{\"data\":{\"__schema\":{"),
+            (
+                "graphql-suggestions",
+                r#"{"errors":[{"message":"Cannot query field \"a\" on type \"Q\". Did you mean \"b\"?"#,
+            ),
             (
                 "mixed-content",
                 "<script async src=\"http://cdn.test/a.js\">",

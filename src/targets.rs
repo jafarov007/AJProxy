@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
-use crate::insight::{is_id, template};
+use crate::graphql::{self, document};
+use crate::insight::is_id;
 use crate::models::{HttpEntry, Target};
 use crate::net::message::{header, headers};
 
@@ -21,9 +22,15 @@ pub struct Host {
     pub endpoints: Vec<Endpoint>,
 }
 
-/// Requests whose paths only differ in ids.
+/// Requests whose paths only differ in ids, and that ask for the same if they
+/// ask in GraphQL.
 pub struct Endpoint {
+    /// With the operation after a space, if there is one.
     pub path: String,
+    /// What it asks for in GraphQL.
+    pub operation: Option<graphql::Operation>,
+    /// Answers that tell of errors, although their status does not.
+    pub failed: usize,
     pub requests: usize,
     /// Status codes and how often they came, by method.
     pub answers: BTreeMap<String, BTreeMap<u16, usize>>,
@@ -45,9 +52,17 @@ pub struct Input {
 }
 
 impl Endpoint {
+    /// Many operations share a path, so they go by their own names.
+    pub fn title(&self) -> &str {
+        match self.path.split_once(' ') {
+            Some((_, label)) => label,
+            None => &self.path,
+        }
+    }
+
     pub fn has_errors(&self) -> bool {
         let mut codes = self.answers.values().flat_map(BTreeMap::keys);
-        codes.any(|code| *code == 0 || *code >= 400)
+        self.failed > 0 || codes.any(|code| *code == 0 || *code >= 400)
     }
 
     pub fn newest(&self) -> Option<u32> {
@@ -65,14 +80,20 @@ impl Targets {
                 .map(|t| t.url())
                 .unwrap_or_else(|| entry.host.clone());
             let paths = hosts.entry(origin).or_default();
-            paths.entry(template(&entry.path)).or_default().push(entry);
+            for place in graphql::places(&entry.path, entry.operations()) {
+                paths.entry(place).or_default().push(entry);
+            }
         }
         let hosts = hosts.into_iter().map(|(origin, paths)| Host {
             name: origin
                 .strip_prefix("https://")
                 .unwrap_or(&origin)
                 .to_string(),
-            requests: paths.values().map(Vec::len).sum(),
+            requests: {
+                // One request can ask for several things.
+                let all = paths.values().flatten().map(|entry| entry.id);
+                all.collect::<HashSet<_>>().len()
+            },
             endpoints: paths.into_iter().map(endpoint).collect(),
             origin,
         });
@@ -92,13 +113,14 @@ fn endpoint((path, entries): (String, Vec<&HttpEntry>)) -> Endpoint {
     let mut latest = BTreeMap::new();
     let mut values = Values::new();
     let mut last_seen = "";
+    let wanted = path.split_once(' ').map(|(_, label)| label.to_string());
     for entry in &entries {
         let codes = answers.entry(entry.method.clone()).or_default();
         *codes.entry(entry.status_code).or_default() += 1;
         let newest = latest.entry(entry.method.clone()).or_insert(entry.id);
         *newest = entry.id.max(*newest);
         last_seen = last_seen.max(&entry.timestamp);
-        collect(entry, &mut values);
+        collect(entry, wanted.as_deref(), &mut values);
     }
     let mut times: Vec<_> = entries.iter().map(|e| e.duration_ms).collect();
     times.sort_unstable();
@@ -108,8 +130,14 @@ fn endpoint((path, entries): (String, Vec<&HttpEntry>)) -> Endpoint {
         count: values.len(),
         samples: values.into_iter().take(4).collect(),
     });
+    let operation = wanted.and_then(|label| {
+        let mut all = entries.iter().flat_map(|entry| entry.operations());
+        all.find(|own| own.label() == label).cloned()
+    });
     Endpoint {
         path,
+        operation,
+        failed: entries.iter().filter(|e| e.has_graphql_errors()).count(),
         requests: entries.len(),
         answers,
         inputs: inputs.collect(),
@@ -120,8 +148,9 @@ fn endpoint((path, entries): (String, Vec<&HttpEntry>)) -> Endpoint {
     }
 }
 
-/// Everything in a request that a client can choose.
-fn collect(entry: &HttpEntry, values: &mut Values) {
+/// Everything in a request that a client can choose, only for the operation
+/// `wanted` if it asks in GraphQL.
+fn collect(entry: &HttpEntry, wanted: Option<&str>, values: &mut Values) {
     /// Larger bodies are uploads rather than parameters.
     const MAX_BODY: usize = 64 * 1024;
 
@@ -144,11 +173,31 @@ fn collect(entry: &HttpEntry, values: &mut Values) {
         };
         add(i, &name, "path", part);
     }
-    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        add(100, &name, "query", &value);
-    }
     let head = &entry.request_headers;
-    if let Ok(body) = std::str::from_utf8(&entry.request_body) {
+    if wanted.is_some() {
+        let parts = graphql::read(head, &entry.request_body);
+        let parts = parts
+            .iter()
+            .filter(|part| Some(part.operation.label().as_str()) == wanted);
+        for part in parts {
+            if let Some(Ok(value)) = part.variables.as_deref().map(serde_json::from_str) {
+                json(&value, String::new(), &mut |name, value| {
+                    add(100, name, "variable", value)
+                });
+            }
+            let query = part.query.as_deref().unwrap_or_default();
+            for literal in document::literals(query) {
+                add(101, literal.name, "argument", &query[literal.at]);
+            }
+        }
+    } else {
+        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            add(100, &name, "query", &value);
+        }
+    }
+    if wanted.is_some() {
+        // The body is what was read just now.
+    } else if let Ok(body) = std::str::from_utf8(&entry.request_body) {
         let kind = header(head, "content-type")
             .unwrap_or_default()
             .to_lowercase();
@@ -195,18 +244,17 @@ fn json(value: &serde_json::Value, name: String, add: &mut impl FnMut(&str, &str
 /// How many requests Repeater and Intruder sent to each endpoint.
 static TESTS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
-fn test_key(origin: &str, path: &str) -> String {
-    format!("{origin}{}", template(path))
-}
-
-pub fn note_test(target: &Target, path: &str) {
+/// `operations` is what the request asks for in GraphQL.
+pub fn note_test(target: &Target, path: &str, operations: &[graphql::Operation]) {
     /// Attacks can try millions of paths that do not exist.
     const MOST: usize = 20_000;
 
     if let Ok(mut tests) = TESTS.lock() {
-        let key = test_key(&target.url(), path);
-        if tests.len() < MOST || tests.contains_key(&key) {
-            *tests.entry(key).or_default() += 1;
+        for place in graphql::places(path, operations) {
+            let key = format!("{}{place}", target.url());
+            if tests.len() < MOST || tests.contains_key(&key) {
+                *tests.entry(key).or_default() += 1;
+            }
         }
     }
 }
@@ -281,5 +329,29 @@ mod tests {
                 ("t", "cookie", 1)
             ]
         );
+    }
+
+    /// The page does this again for every new request.
+    #[test]
+    fn many_queries_are_sorted_quickly() {
+        let query =
+            "query Order($id: ID!) { order(id: $id) { id total customer { name address } } }";
+        let entries: Vec<_> = (0..20_000)
+            .map(|id| {
+                let body = serde_json::json!({ "query": query, "variables": { "id": id } });
+                Arc::new(HttpEntry {
+                    response_body: br#"{"data":{"order":null},"errors":[{"message":"no"}]}"#
+                        .to_vec(),
+                    ..HttpEntry::clone(&entry(id, "POST", "/graphql", 200, &body.to_string()))
+                })
+            })
+            .collect();
+        for round in ["first", "second"] {
+            let started = std::time::Instant::now();
+            let targets = Targets::new(&entries);
+            println!("{round} time: {:?}", started.elapsed());
+            assert_eq!(targets.hosts[0].endpoints[0].failed, 20_000);
+            assert!(started.elapsed().as_secs() < 30);
+        }
     }
 }

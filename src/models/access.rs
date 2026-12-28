@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{origin_form, HttpEntry, Scope, SessionsState, Target};
 use crate::access::{Case, Person, Plan, Row, Run};
-use crate::insight::template;
+use crate::graphql::places;
 use crate::net::Draft;
 use crate::session::{self, Live};
 
@@ -62,8 +62,8 @@ impl AccessState {
             .cases
             .iter()
             .map(|case| {
-                let path = template(case.path());
-                (case.method().to_string(), case.target.url(), path)
+                let places = places(case.path(), case.operations());
+                (case.method().to_string(), case.target.url(), places)
             })
             .collect();
         let mut new = vec![];
@@ -78,7 +78,8 @@ impl AccessState {
             if !is_good || is_file || !is_wanted {
                 continue;
             }
-            let key = (entry.method.clone(), target.url(), template(&entry.path));
+            let places = places(&entry.path, entry.operations());
+            let key = (entry.method.clone(), target.url(), places);
             if seen.insert(key) {
                 new.push((target, entry));
             }

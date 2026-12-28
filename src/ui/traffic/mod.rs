@@ -13,10 +13,12 @@ use egui::{
 };
 
 use super::dashboard::kind_of;
+use super::graphql::path_cell;
 use super::kit::*;
 use super::syntax::Language;
 use crate::capture::contains;
 use crate::codec::json;
+use crate::graphql;
 use crate::models::*;
 use crate::net::message::split_text;
 

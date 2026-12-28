@@ -217,7 +217,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         sample::held(&mut camera.app.intercept_state.edits);
         camera.app.intercept_state.selected_paused_id = Some(1);
         camera.shoot("03-intercept", None);
-        camera.app.intercept_state.as_hex = true;
+        camera.app.intercept_state.view = MessageView::Hex;
         camera.shoot("03-intercept-hex", None);
         holding::REQUESTS.release(|_| true);
         camera.app.intercept_state.enabled = false;
@@ -236,7 +236,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             ("auth", "/oauth/token", 295),
         ] {
             let target = Target::from_url(&origin(host)).unwrap();
-            (0..count).for_each(|_| crate::targets::note_test(&target, path));
+            (0..count).for_each(|_| crate::targets::note_test(&target, path, &[]));
         }
         camera.shoot("07-targetmap", Some(pos2(738.0, 340.0)));
         camera.app.settings.scope = Scope {
@@ -430,6 +430,53 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("15-scanner-checks", None);
         camera.key(egui::Key::Escape);
         crate::scanner::restart();
+    }
+    if is_wanted("16-graphql") {
+        history::clear_captured_entries();
+        sample::graphql()
+            .into_iter()
+            .for_each(history::push_captured_entry);
+        camera.app.filter_state.time = None;
+        camera.app.active_tab = Tab::Traffic;
+        camera.app.selected_entry = Some(4005);
+        camera.shoot("16-graphql-history", None);
+        let place = "/graphql mutation RefundOrder".to_string();
+        let origin = "https://graph.acme.test".to_string();
+        camera.app.target_map.selected = Some((origin, place));
+        camera.app.active_tab = Tab::TargetMap;
+        camera.shoot("16-graphql-targetmap", None);
+        camera.app.target_map.part = Part::Apis;
+        let from = Some("https://graph.acme.test/graphql");
+        let api = crate::openapi::read(sample::SCHEMA.as_bytes(), from).unwrap();
+        camera.app.apis.add(api);
+        camera.app.apis.selected = Some(6);
+        camera.shoot("16-graphql-schema", None);
+        camera.app.active_tab = Tab::Traffic;
+        camera.app.repeater_tabs.clear();
+        camera.settle();
+        let row = camera.leftmost("mutation RefundOrder");
+        camera.right_click_at(row);
+        camera.click("Send to Repeater");
+        let entry = sample::graphql().pop().unwrap();
+        let text = entry.raw_response();
+        let tab = camera.app.repeater_tabs.last_mut().unwrap();
+        tab.sends.push(RepeaterSend {
+            number: 1,
+            draft: tab.draft.clone(),
+            target: tab.target().url(),
+            answer: Some(RepeaterAnswer {
+                indented: crate::codec::json::indent_message(&text),
+                text,
+                status: 200,
+                size: entry.length,
+                duration_ms: entry.duration_ms,
+                is_error: false,
+                session: None,
+                spread: None,
+            }),
+        });
+        tab.shown = Some(1);
+        camera.shoot("16-graphql-repeater", None);
     }
     camera.differences
 }

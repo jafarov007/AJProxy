@@ -1,14 +1,16 @@
-//! Descriptions of APIs, OpenAPI 3 and Swagger 2, as requests that can be
-//! sent. Nothing is loaded from elsewhere, and nothing is sent here.
+//! Descriptions of APIs, OpenAPI 3, Swagger 2 and GraphQL, as requests that
+//! can be sent. Nothing is loaded from elsewhere, and nothing is sent here.
 
 mod example;
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::graphql::{schema, Kind};
 use crate::models::{HttpEntry, OutgoingRequest, Target};
 use crate::net::Draft;
 use crate::targets::Targets;
+pub use example::of_type as example_of;
 use example::Schemas;
 
 /// Descriptions can come from anybody, so everything has a limit.
@@ -39,6 +41,24 @@ pub struct Operation {
     pub body: Option<Body>,
     /// What it needs to know who asks.
     pub login: String,
+    /// What it asks for in GraphQL, where the path is always the same.
+    pub call: Option<Call>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Call {
+    pub kind: Kind,
+    pub field: String,
+}
+
+impl Operation {
+    /// What tells it from the others.
+    pub fn name(&self) -> &str {
+        match &self.call {
+            Some(call) => &call.field,
+            None => &self.path,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +91,9 @@ pub struct Body {
 /// Whether a text is likely to be a description, from its start.
 pub fn looks_like_one(body: &[u8]) -> bool {
     let start = String::from_utf8_lossy(&body[..body.len().min(2048)]);
+    if start.contains("\"__schema\"") || schema::looks_like_one(&start) {
+        return true;
+    }
     ["\"openapi\"", "\"swagger\"", "\nopenapi:", "\nswagger:"]
         .iter()
         .any(|word| start.contains(word))
@@ -86,10 +109,16 @@ pub fn read(text: &[u8], from: Option<&str>) -> Result<Api, String> {
     }
     let text = std::str::from_utf8(text).map_err(|_| "it is not a text")?;
     let text = text.trim_start_matches('\u{feff}');
+    if schema::looks_like_one(text) {
+        return schema::from_text(text, from);
+    }
     let root: Value = match text.trim_start().starts_with('{') {
         true => serde_json::from_str(text).map_err(|error| error.to_string())?,
         false => from_yaml(text)?,
     };
+    if root["__schema"].is_object() || root["data"]["__schema"].is_object() {
+        return schema::from_answer(&root, from);
+    }
     let version = ["openapi", "swagger"].map(|name| match &root[name] {
         Value::String(text) => text.clone(),
         // YAML reads `2.0` as a number.
@@ -99,7 +128,7 @@ pub fn read(text: &[u8], from: Option<&str>) -> Result<Api, String> {
     let is_old = match (version[0].as_str(), version[1].as_str()) {
         (new, _) if new.starts_with('3') => false,
         (_, old) if old.starts_with('2') => true,
-        _ => return Err("it is no OpenAPI 3 or Swagger 2 description".into()),
+        _ => return Err("it is no OpenAPI, Swagger or GraphQL description".into()),
     };
     Reader {
         root: &root,
@@ -316,6 +345,7 @@ impl<'a> Reader<'a> {
             inputs: inputs.into_values().collect(),
             body: body.filter(|_| !matches!(method, "get" | "head")),
             login: self.login(operation),
+            call: None,
         }
     }
 
@@ -437,7 +467,12 @@ impl Api {
         }
         let target = Target::from_url(server.as_str())?;
         let base = server.path().trim_end_matches('/');
-        let address = operation.address(with_optional);
+        let address = match operation.address(with_optional) {
+            // Where most servers have it.
+            address if operation.call.is_some() && base.is_empty() => format!("/graphql{address}"),
+            address if base.is_empty() && address.is_empty() => "/".into(),
+            address => address,
+        };
         let mut head = format!(
             "{} {base}{address} HTTP/1.1\r\nHost: {}\r\nAccept: */*",
             operation.method,
@@ -496,11 +531,23 @@ impl Api {
             .collect();
         let paths: Vec<Vec<&str>> = paths.iter().map(|path| parts(path)).collect();
         for endpoint in &host.endpoints {
-            let visited = parts(&endpoint.path);
+            if let Some(asked) = &endpoint.operation {
+                for (at, own) in self.operations.iter().enumerate() {
+                    let is_asked = own.call.as_ref().is_some_and(|call| {
+                        asked.kind == Some(call.kind) && asked.fields.contains(&call.field)
+                    });
+                    seen[at] += if is_asked { endpoint.requests } else { 0 };
+                }
+                continue;
+            }
+            let path = endpoint.path.split(' ').next().unwrap_or_default();
+            let visited = parts(path);
             for (method, answers) in &endpoint.answers {
                 let own = self.operations.iter().zip(&paths).enumerate();
                 let fits = own.filter(|(_, (operation, path))| {
-                    operation.method == *method && is_same(path, &visited)
+                    operation.call.is_none()
+                        && operation.method == *method
+                        && is_same(path, &visited)
                 });
                 // `/users/me` is not meant when there is that and `/users/{id}`.
                 let open = |path: &[&str]| path.iter().filter(|part| part.contains('{')).count();
@@ -705,7 +752,7 @@ components:
         let error = |text: &str| read(text.as_bytes(), None).unwrap_err();
         assert_eq!(
             error("{\"a\": 1}"),
-            "it is no OpenAPI 3 or Swagger 2 description"
+            "it is no OpenAPI, Swagger or GraphQL description"
         );
         assert_eq!(
             error("openapi: 3.0.0\npaths: {}"),
