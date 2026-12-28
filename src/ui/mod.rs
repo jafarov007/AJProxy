@@ -1,3 +1,4 @@
+pub mod access;
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;
@@ -11,6 +12,8 @@ pub mod kit;
 pub mod problems;
 pub mod projects;
 pub mod repeater;
+pub mod scanner;
+pub mod sessions;
 pub mod settings;
 pub mod shell;
 pub mod syntax;

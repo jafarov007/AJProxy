@@ -2,7 +2,7 @@
 
 use crate::extensions::{self, Finding, Usage};
 use crate::insight::Counts;
-use crate::intruder::{Attack, AttackType, Plan};
+use crate::intruder::{Attack, AttackResult, AttackType, Payloads, Plan};
 use crate::models::*;
 use crate::net::Draft;
 use crate::proxy::history;
@@ -501,6 +501,50 @@ pub fn findings() {
     }
 }
 
+/// Answers of a shop that was made in a hurry.
+pub fn careless() -> Vec<HttpEntry> {
+    let page = "Content-Type: text/html; charset=utf-8\r\nServer: nginx/1.18.0";
+    let error = "<h1>Something went wrong</h1>\n<pre>\nSQLSTATE[42000]: You have an error in your SQL syntax near &#039;shoes&#039;&#039;\n  in Catalog-&gt;search()\n</pre>\n<p>Please try again later.</p>";
+    let script = "const region=\"eu-west-1\";const key=\"AKIAIOSFODNN7EXAMPLE\";upload(region,key);\n//# sourceMappingURL=bundle.8f2c.js.map";
+    let cookie = "Set-Cookie: session=4f1c9a; Path=/; HttpOnly\r\nSet-Cookie: basket=77; Path=/";
+    let secure = "Strict-Transport-Security: max-age=31536000\r\nX-Content-Type-Options: nosniff";
+    let list = [
+        ("GET", "cdn.acme.test/app/bundle.8f2c.js", 200, "Content-Type: application/javascript".to_string(), script),
+        ("GET", "shop.acme.test/search?q=shoes%27", 500, page.to_string(), error),
+        ("GET", "shop.acme.test/checkout", 200, format!("{page}\r\n{cookie}"), "<h1>Checkout</h1>"),
+        ("GET", "shop.acme.test/basket", 200, format!("{page}\r\n{cookie}"), "<h1>Basket</h1>"),
+        ("GET", "auth.acme.test/reset?token=9b1c44e07aa2", 200, format!("{page}\r\n{secure}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: script-src * 'unsafe-inline'"), "<h1>New password</h1>"),
+        ("GET", "auth.acme.test/continue?next=https%3A%2F%2Fpartner.test%2Fhi", 302, "Location: https://partner.test/hi".to_string(), ""),
+        ("GET", "admin.acme.test/status", 200, "Content-Type: application/json".to_string(), "{\"database\":\"10.20.0.14\",\"healthy\":true}"),
+    ];
+    let entries = list.into_iter().enumerate();
+    let entries = entries.map(|(i, (method, place, status_code, head, body))| {
+        let (host, path) = place.split_once('/').unwrap();
+        let head = format!("HTTP/2 {status_code}\r\n{head}");
+        let kind = crate::net::message::header(&head, "content-type").unwrap_or_default();
+        HttpEntry {
+            id: 3001 + i as u32,
+            timestamp: time((14 * 3600 + 33 * 60 + i as i64) * 1000),
+            method: method.into(),
+            host: host.into(),
+            path: format!("/{path}"),
+            url: format!("https://{place}"),
+            status_code,
+            content_type: kind.into(),
+            length: body.len(),
+            duration_ms: 40,
+            protocol: "HTTP/2".into(),
+            request_headers: format!(
+                "{method} /{path} HTTP/2\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0"
+            ),
+            response_headers: head.clone(),
+            response_body: body.into(),
+            ..Default::default()
+        }
+    });
+    entries.collect()
+}
+
 /// The included extensions and one that the user wrote.
 pub fn installed() -> Vec<Arc<extensions::Extension>> {
     let mut list = extensions::load();
@@ -595,6 +639,8 @@ pub fn sends(tab: &mut RepeaterTab) {
             size: size.unwrap_or(json.len()),
             duration_ms,
             is_error: false,
+            session: None,
+            spread: None,
         }
     };
     let bad = r#"{"error":"amount must be positive"}"#;
@@ -645,6 +691,7 @@ pub fn attack(state: &mut IntruderState) {
     let set = |name: &str, words: &str| PayloadSet {
         name: name.into(),
         payloads_text: words.replace(' ', "\n").replace('_', " "),
+        ..Default::default()
     };
     state.payload_sets = vec![set("Users", USERS), set("Passwords", PASSWORDS)];
     state.position_set_indices = vec![0, 1];
@@ -657,9 +704,10 @@ pub fn attack(state: &mut IntruderState) {
         payloads: state
             .payload_sets
             .iter()
-            .map(|set| Plan::payloads_from_text(&set.payloads_text))
+            .map(|set| Payloads::from_text(&set.payloads_text))
             .collect(),
         url_encode: true,
+        finders: vec![],
     };
     state.total = plan.len();
     for index in 0..295 {
@@ -671,24 +719,14 @@ pub fn attack(state: &mut IntruderState) {
             (21, 6) => (200, 1126, 91),
             _ => (401, 198, 31 + (index as u64 * 7) % 14),
         };
-        state.results.push(AttackResult {
-            id: index + 1,
-            payloads: plan
-                .payloads_of(index)
-                .into_iter()
-                .map(|p| p.map(String::from))
-                .collect(),
-            status_code: status,
-            length,
-            duration_ms,
-            request: plan.request(index),
-            response: Ok(crate::net::Response {
-                head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
-                body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#
-                    .to_vec(),
-            }),
-        });
+        let response = crate::net::Response {
+            head: format!("HTTP/2 {status} \r\ncontent-type: application/json"),
+            body: br#"{"error":"invalid_grant","description":"wrong name or password"}"#.to_vec(),
+        };
+        let result = AttackResult::pretended(index + 1, status, length, duration_ms, response);
+        state.results.push(result);
     }
+    state.results.groups.order();
     state.columns = vec!["username".into(), "password".into()];
     state.set_names = vec!["Users".into(), "Passwords".into()];
     state.plan = Some(Arc::new(plan));
@@ -948,4 +986,137 @@ pub fn conversation() -> Vec<WsRepeaterTab> {
         ..Default::default()
     };
     vec![tab, other]
+}
+
+/// Sessions of two users, of which the first one is logged in.
+pub fn sessions() -> Vec<crate::session::Session> {
+    use crate::extract::{Place, Rule};
+    use crate::session::{Put, Session, Spot, Step};
+
+    let target = Target::from_url("https://auth.acme.test").unwrap();
+    let step = |head: &str, body: &str, answer: &str, rules: Vec<Rule>| {
+        let draft = Draft::new(&head.replace('\n', "\r\n"), body.as_bytes());
+        Step {
+            rules,
+            ..Step::new(target.clone(), draft, Some(answer.replace('\n', "\r\n")))
+        }
+    };
+    let rule = |name: &str, place, what: &str| Rule {
+        name: name.into(),
+        place,
+        what: what.into(),
+    };
+    let form = "HTTP/2 200 OK\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=5f1e; Path=/; Secure\n\n<!DOCTYPE html>\n<title>Sign in</title>\n<form method=\"post\" action=\"/oauth/token\">\n  <input type=\"hidden\" name=\"csrf\" value=\"b1946ac92492d234\">\n  <input name=\"user\">\n  <input name=\"password\" type=\"password\">\n</form>";
+    let token = "HTTP/2 200 OK\ncontent-type: application/json\nset-cookie: session=9f1c2e7ab04d; Path=/; Secure; HttpOnly\n\n{\n  \"access_token\": \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.4Yx0\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 3600\n}";
+    let ada = Session {
+        name: "Ada, support".into(),
+        hosts: "acme.test".into(),
+        in_proxy: false,
+        steps: vec![
+            step(
+                "GET /login HTTP/2\nHost: auth.acme.test\nAccept: text/html",
+                "",
+                form,
+                vec![rule("csrf", Place::Pattern, "name=\"csrf\" value=\"([^\"]+)")],
+            ),
+            step(
+                "POST /oauth/token HTTP/2\nHost: auth.acme.test\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 53",
+                "user=ada%40acme.test&password=Summer2026!&csrf={{csrf}}",
+                token,
+                vec![rule("access_token", Place::Json, "access_token")],
+            ),
+        ],
+        puts: vec![Put {
+            spot: Spot::Header,
+            name: "Authorization".into(),
+            value: "Bearer {{access_token}}".into(),
+        }],
+        ..Default::default()
+    };
+    let bob = Session {
+        id: 2,
+        name: "Bob, admin".into(),
+        ..ada.clone()
+    };
+    vec![ada, bob]
+}
+
+/// Requests of Ada as Bob and as nobody, with one that forgets to look.
+pub fn access(state: &mut AccessState) {
+    use crate::access::{Answer, Row, Verdict};
+    use std::time::Duration;
+
+    let response = |status: &str, json: &str| crate::net::Response {
+        head: format!(
+            "HTTP/2 {status}\r\ncontent-type: application/json\r\ncontent-length: {}",
+            json.len()
+        ),
+        body: json.into(),
+    };
+    let denied = || response("403 Forbidden", r#"{"error":"forbidden"}"#);
+    let nobody = || response("401 Unauthorized", r#"{"error":"unauthorized"}"#);
+    let order = |trace: &str| {
+        response(
+            "200 OK",
+            &format!(
+                r#"{{"id":1042,"customer":"ada@acme.test","street":"Main Street 5","total":"129.95","status":"paid","trace":"{trace}"}}"#
+            ),
+        )
+    };
+    let profile = |name: &str| {
+        let json = format!(r#"{{"name":"{name}","mail":"{name}@acme.test","plan":"free"}}"#);
+        response("200 OK", &json)
+    };
+    let news = || response("200 OK", r#"{"items":[]}"#);
+    let cases = [
+        ("GET /api/products?page=2", Some([news(), news(), news()])),
+        (
+            "GET /api/orders/1042",
+            Some([order("7c1e"), order("b1d2"), nobody()]),
+        ),
+        (
+            "GET /api/invoices/77?expand=lines",
+            Some([news(), denied(), nobody()]),
+        ),
+        (
+            "GET /api/profile",
+            Some([profile("ada"), profile("bob"), nobody()]),
+        ),
+        ("POST /api/orders/1042/refund", None),
+        ("DELETE /api/orders/1042", None),
+    ];
+    let verdicts = [
+        [Verdict::Same, Verdict::Same],
+        [Verdict::Same, Verdict::Refused],
+        [Verdict::Refused, Verdict::Refused],
+        [Verdict::Different(50), Verdict::Refused],
+    ];
+    for (i, (line, answers)) in cases.into_iter().enumerate() {
+        let head = format!("{line} HTTP/2\r\nHost: api.acme.test\r\nAccept: application/json");
+        let target = Target::from_url("https://api.acme.test").unwrap();
+        state.add(target, Draft::new(&head, b""), None);
+        let Some(answers) = answers else {
+            continue;
+        };
+        let given = std::iter::once(None).chain(verdicts[i].clone().map(Some));
+        let answers = answers.into_iter().zip(given).enumerate();
+        let answers = answers.map(|(person, (response, verdict))| Answer {
+            result: Ok(response),
+            verdict,
+            duration: Duration::from_millis([42, 38, 9][person]),
+        });
+        let case = i as u32 + 1;
+        let row = Row {
+            case,
+            answers: answers.collect(),
+            skipped: None,
+        };
+        state.rows.insert(case, row);
+    }
+    state.owner = 1;
+    state.people = vec![Some(1), Some(2), None];
+    state.names = ["Ada, support", "Bob, admin", "No session"]
+        .map(String::from)
+        .into();
+    state.chosen = Some((2, 1));
 }

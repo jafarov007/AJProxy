@@ -31,7 +31,7 @@ const fn item(
     }
 }
 
-const PAGES: [Item; 9] = [
+const PAGES: [Item; 11] = [
     item(Tab::Dashboard, icon::GAUGE, icon_fill::GAUGE, "Dashboard"),
     item(
         Tab::Traffic,
@@ -76,6 +76,8 @@ const PAGES: [Item; 9] = [
         icon_fill::GIT_DIFF,
         "Comparer",
     ),
+    item(Tab::Sessions, icon::KEY, icon_fill::KEY, "Sessions"),
+    item(Tab::Scanner, icon::SCAN, icon_fill::SCAN, "Scanner"),
 ];
 /// The pages after this many are tools.
 const TOOLS: usize = 5;
@@ -98,7 +100,7 @@ pub const RAIL: f32 = 76.0;
 pub const NARROW_RAIL: f32 = 52.0;
 pub const TOP: f32 = 50.0;
 
-/// Pages reachable with Ctrl+1 to Ctrl+9, from top to bottom.
+/// Pages reachable with Ctrl+1 to Ctrl+9 and Ctrl+0, from top to bottom.
 pub fn shortcut_tabs() -> impl Iterator<Item = Tab> {
     PAGES.iter().map(|item| item.tab)
 }
@@ -156,10 +158,13 @@ pub fn rail(
     });
 
     let x = rect.center().x - 0.5 * f32::from(u8::from(pal().gap == 0.0));
+    let count = (PAGES.len() + BOTTOM.len()) as f32;
+    // All pages have to fit into the lowest window, too.
+    let room = (rect.height() - 56.0 - 15.0 - 8.0) / count - 2.0;
     let size = if *narrow {
         vec2(40.0, 38.0)
     } else {
-        vec2(68.0, 47.0)
+        vec2(68.0, room.clamp(40.0, 47.0).floor())
     };
     let logo_size = if *narrow { 26.0 } else { 32.0 };
     logo(
@@ -192,7 +197,8 @@ pub fn rail(
             ui.painter().hline(x - 15.0..=x + 15.0, line_y, line);
             y += 15.0;
         }
-        show(ui, item, y, Some(i + 1));
+        // There are only ten digits.
+        show(ui, item, y, (i < 10).then_some((i + 1) % 10));
         y += size.y + 2.0;
     }
     let mut y = rect.bottom() - 8.0;

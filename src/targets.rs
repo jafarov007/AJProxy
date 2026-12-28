@@ -200,8 +200,14 @@ fn test_key(origin: &str, path: &str) -> String {
 }
 
 pub fn note_test(target: &Target, path: &str) {
+    /// Attacks can try millions of paths that do not exist.
+    const MOST: usize = 20_000;
+
     if let Ok(mut tests) = TESTS.lock() {
-        *tests.entry(test_key(&target.url(), path)).or_default() += 1;
+        let key = test_key(&target.url(), path);
+        if tests.len() < MOST || tests.contains_key(&key) {
+            *tests.entry(key).or_default() += 1;
+        }
     }
 }
 

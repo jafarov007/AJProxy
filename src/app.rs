@@ -10,12 +10,13 @@ use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::noise_kind;
 use crate::proxy::filters::{self, NoiseFilterFlags};
 use crate::proxy::{history, holding};
+use crate::session::Step;
 use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, settings, shell,
-    target_map, traffic, websocket,
+    access, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater, scanner,
+    sessions, settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -29,7 +30,7 @@ pub struct AJProxyApp {
     /// Changes with every change of `visible`.
     pub visible_version: u64,
     /// Numbers for the dashboard, with what they were made from.
-    pub stats: (Stats, (u64, usize)),
+    pub stats: (Stats, (u64, u64)),
     pub selected_entry: Option<u32>,
     pub filter_state: FilterState,
     pub marks: Marks,
@@ -38,9 +39,12 @@ pub struct AJProxyApp {
     pub repeater_tabs: Vec<RepeaterTab>,
     pub active_repeater_tab: usize,
     pub intruder: IntruderState,
+    pub sessions: SessionsState,
+    pub access: AccessState,
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
+    pub scanner: scanner::ScannerState,
     pub extensions: extensions::ExtensionsState,
     pub settings: AppSettings,
     pub ws_sub_tab: WsSubTab,
@@ -107,6 +111,7 @@ impl AJProxyApp {
         history::update_captured_entries(&mut app.history);
         app.marks.keep_only(&app.history.entries);
         app.settings.choose_connections();
+        crate::scanner::start();
         crate::proxy::listener::sync_listeners(&app.settings.listeners);
         app
     }
@@ -140,9 +145,12 @@ impl AJProxyApp {
             repeater_tabs: workspace.repeater_tabs,
             active_repeater_tab: 0,
             intruder: workspace.intruder,
+            sessions: SessionsState::new(workspace.sessions),
+            access: workspace.access,
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
+            scanner: scanner::ScannerState::new(workspace.hidden_findings),
             extensions: extensions::ExtensionsState::new(&settings.enabled_extensions),
             settings,
             ws_sub_tab: WsSubTab::default(),
@@ -203,6 +211,7 @@ impl AJProxyApp {
             }
         }
         crate::extensions::output().findings.clear();
+        crate::session::clear();
         self.settings.project = name.to_string();
 
         let (workspace_file, mut workspace) = open_workspace(ctx, name);
@@ -244,6 +253,9 @@ impl AJProxyApp {
                 "intruder": self.intruder,
                 "tests": crate::targets::tests(),
                 "marks": self.marks,
+                "sessions": self.sessions.list,
+                "access": self.access,
+                "hidden_findings": self.scanner.hidden,
             }))?;
         }
         Ok(())
@@ -257,6 +269,7 @@ impl AJProxyApp {
         );
         filters::update_passthrough_hosts(&self.settings.passthrough_hosts);
         self.settings.choose_connections();
+        crate::session::choose(&self.sessions.list);
 
         let noise = self.settings.noise_flags();
         let has_new = history::update_captured_entries(&mut self.history);
@@ -282,6 +295,7 @@ impl AJProxyApp {
         websocket::repeater::receive(&mut self.ws_repeater_tabs);
         self.ws_connections = history::get_ws_connections();
         history::update_ws_frames(&mut self.ws_frames);
+        self.scanner.update(&self.settings);
     }
 
     /// Groups captured paths by origin, keeping what the user expanded or
@@ -316,6 +330,17 @@ impl AJProxyApp {
                 self.intruder.template = request.draft;
                 self.active_tab = Tab::Intruder;
             }
+            Tool::Session => {
+                let step = Step::new(request.target, request.draft, request.answer);
+                self.sessions.add_step(step);
+                self.active_tab = Tab::Sessions;
+            }
+            Tool::Access => {
+                self.access
+                    .add(request.target, request.draft, request.answer);
+                self.sessions.part = SessionsPart::Access;
+                self.active_tab = Tab::Sessions;
+            }
         }
     }
 
@@ -325,6 +350,7 @@ impl AJProxyApp {
             target: Target::from_url(&entry.url)?,
             draft: Draft::new(&entry.request_head(), &entry.request_body),
             entry: Some(id),
+            answer: (entry.status_code > 0).then(|| entry.raw_response()),
         })
     }
 
@@ -335,7 +361,7 @@ impl AJProxyApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        const DIGITS: [Key; 9] = [
+        const DIGITS: [Key; 10] = [
             Key::Num1,
             Key::Num2,
             Key::Num3,
@@ -345,6 +371,7 @@ impl AJProxyApp {
             Key::Num7,
             Key::Num8,
             Key::Num9,
+            Key::Num0,
         ];
         for (key, tab) in DIGITS.into_iter().zip(shell::shortcut_tabs()) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
@@ -464,28 +491,49 @@ impl AJProxyApp {
                 }
             }
             Tab::TargetMap => self.target_map(ui, rect),
+            Tab::Scanner => {
+                let entries = &self.history.entries;
+                let settings = &mut self.settings;
+                match scanner::render(ui, rect, &mut self.scanner, settings, entries) {
+                    Some(scanner::Action::Show(id)) => self.show_entry(id),
+                    Some(scanner::Action::SendTo(id, tool)) => self.open_entry_in(id, tool),
+                    None => {}
+                }
+            }
             Tab::Repeater => {
                 let tabs = &mut self.repeater_tabs;
-                let request = repeater::render(ui, rect, tabs, &mut self.active_repeater_tab);
-                if let Some(request) = request {
-                    self.open_in(Tool::Intruder, request);
+                let active = &mut self.active_repeater_tab;
+                let scope = &self.settings.scope;
+                let request = repeater::render(ui, rect, tabs, active, scope);
+                if let Some((tool, request)) = request {
+                    self.open_in(tool, request);
                 }
             }
             Tab::Intruder => {
-                let request = intruder::render(ui, rect, &mut self.intruder);
+                let request = intruder::render(ui, rect, &mut self.intruder, &self.settings.scope);
                 if let Some(request) = request {
                     self.open_in(Tool::Repeater, request);
                 }
+            }
+            Tab::Sessions if self.sessions.part == SessionsPart::Access => {
+                let sessions = &mut self.sessions;
+                let scope = &self.settings.scope;
+                let request =
+                    access::render(ui, rect, sessions, &mut self.access, &self.visible, scope);
+                if let Some((tool, request)) = request {
+                    self.open_in(tool, request);
+                }
+            }
+            Tab::Sessions => {
+                sessions::render(ui, rect, &mut self.sessions, &self.history.entries);
             }
             Tab::Decoder => decoder::render(ui, rect, &mut self.decoder_state, &self.visible),
             Tab::Comparer => comparer::render(ui, rect, &mut self.comparer_state, &self.visible),
             Tab::Extensions => {
                 let enabled = &mut self.settings.enabled_extensions;
                 let shown = extensions::render(ui, rect, &mut self.extensions, enabled);
-                if shown.is_some() {
-                    self.selected_entry = shown;
-                    self.filter_state = FilterState::default();
-                    self.active_tab = Tab::Traffic;
+                if let Some(id) = shown {
+                    self.show_entry(id);
                 }
             }
             Tab::Settings => {
@@ -504,17 +552,17 @@ impl AJProxyApp {
                 &mut self.active_ws_repeater_tab,
                 &self.ws_connections,
                 &self.ws_frames,
+                &self.settings.scope,
             ),
         }
     }
 
     fn dashboard(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let output = crate::extensions::output();
-        let made_from = (self.visible_version, output.findings.len());
+        let issues = &self.scanner.issues;
+        let made_from = (self.visible_version, issues.version);
         if self.stats.1 != made_from {
-            self.stats = (Stats::new(&self.visible, &output.findings), made_from);
+            self.stats = (Stats::new(&self.visible, &issues.list), made_from);
         }
-        drop(output);
         let action = dashboard::render(ui, rect, &self.visible, &self.stats.0, &self.settings);
         let Some(action) = action else {
             return;
@@ -547,9 +595,7 @@ impl AJProxyApp {
     }
 
     fn traffic(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.filter_state
-            .out_of_scope
-            .clone_from(&self.settings.out_of_scope);
+        self.filter_state.scope.clone_from(&self.settings.scope);
         let data = traffic::View {
             entries: &self.visible,
             version: self.visible_version,
@@ -588,7 +634,7 @@ impl AJProxyApp {
 
     fn target_map(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let (map, entries) = (&mut self.target_map, &self.visible);
-        let scope = &mut self.settings.out_of_scope;
+        let scope = &mut self.settings.scope;
         match target_map::render(ui, rect, map, entries, self.visible_version, scope) {
             Some(target_map::Action::Requests(name, entries)) => {
                 self.filter_state = FilterState {
@@ -608,6 +654,12 @@ impl AJProxyApp {
             }
             None => {}
         }
+    }
+
+    fn show_entry(&mut self, id: u32) {
+        self.selected_entry = Some(id);
+        self.filter_state = FilterState::default();
+        self.active_tab = Tab::Traffic;
     }
 
     /// Puts a response into the free side of the comparer.

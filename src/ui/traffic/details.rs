@@ -132,9 +132,35 @@ fn copy_menu(ui: &mut Ui, entry: &HttpEntry, raw: &str, what: &str) {
     .on_hover_text("Copy");
 }
 
+/// What somebody marked in a message.
+pub struct Marked {
+    /// The message as it is shown.
+    pub text: String,
+    pub range: std::ops::Range<usize>,
+}
+
+impl Marked {
+    fn new(ui: &Ui, response: &egui::Response, text: &str) -> Option<Self> {
+        let state = egui::TextEdit::load_state(ui.ctx(), response.id)?;
+        let [start, end] = state.cursor.char_range()?.sorted();
+        if start == end {
+            return None;
+        }
+        let mut places = text.char_indices().map(|(at, _)| at);
+        let start_at = places.nth(start.index)?;
+        let end_at = places
+            .nth(end.index - start.index - 1)
+            .unwrap_or(text.len());
+        Some(Self {
+            text: text.to_string(),
+            range: start_at..end_at,
+        })
+    }
+}
+
 /// A captured message. JSON on a single line is shown indented, with a
 /// button to see it as it was sent.
-pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) {
+pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) -> Option<Marked> {
     let key = ui.id().with((id, "indented"));
     let (head, body) = split_text(raw);
     let body = Some(body).filter(|body| !body.is_empty());
@@ -145,21 +171,12 @@ pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) {
         .flatten();
     let is_plain = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let notes = Notes::default();
-    match indented {
-        Some(body) if !is_plain => {
-            code_view(
-                ui,
-                rect,
-                id,
-                &format!("{head}\r\n\r\n{body}"),
-                Language::Http,
-                &notes,
-            );
-        }
-        _ => {
-            code_view(ui, rect, id, raw, Language::Http, &notes);
-        }
-    }
+    let shown = match indented {
+        Some(body) if !is_plain => format!("{head}\r\n\r\n{body}").into(),
+        _ => std::borrow::Cow::from(raw),
+    };
+    let response = code_view(ui, rect, id, &shown, Language::Http, &notes);
+    let marked = Marked::new(ui, &response, &shown);
     if is_compact && cached_indent(ui, key, body.unwrap_or("")).is_some() {
         let place = Rect::from_min_size(
             pos2(rect.left(), rect.top() + 6.0),
@@ -175,6 +192,7 @@ pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) {
             }
         });
     }
+    marked
 }
 
 fn cached_indent(ui: &Ui, key: egui::Id, body: &str) -> Option<Arc<str>> {

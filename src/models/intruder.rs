@@ -2,10 +2,48 @@
 
 use super::SortColumn;
 
+use crate::intruder::{Change, Files, Key, Numbers, Payloads, Results, Source, View};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PayloadSource {
+    #[default]
+    List,
+    File,
+    Numbers,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PayloadSet {
     pub name: String,
+    pub source: PayloadSource,
     pub payloads_text: String,
+    /// The path of the list on the disk. Its content is not saved.
+    pub file: String,
+    pub from: String,
+    pub to: String,
+    pub step: String,
+    /// What is done with every payload before it is sent.
+    pub changes: Vec<Change>,
+}
+
+impl PayloadSet {
+    /// `None` as long as the file is being read, which `wake` ends.
+    pub fn payloads(
+        &self,
+        files: &mut Files,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Option<Result<Payloads, String>> {
+        let source = match self.source {
+            PayloadSource::List => Ok(Source::from_text(&self.payloads_text)),
+            PayloadSource::File if self.file.is_empty() => Err("Choose a file first".into()),
+            PayloadSource::File => files.get(&self.file, wake)?.map(Source::Lines),
+            PayloadSource::Numbers => Numbers::new(&self.from, &self.to, &self.step)
+                .map(Source::Numbers)
+                .map_err(String::from),
+        };
+        Some(source.map(|source| Payloads::new(source, &self.changes)))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -19,6 +57,8 @@ pub struct IntruderState {
     pub position_set_indices: Vec<usize>,
     pub attack_type: crate::intruder::AttackType,
     pub url_encode: bool,
+    /// What to take out of the answers, one column each.
+    pub rules: Vec<crate::extract::Rule>,
     pub delay_seconds: f32,
     pub parallel: usize,
     #[serde(skip)]
@@ -26,10 +66,15 @@ pub struct IntruderState {
     #[serde(skip)]
     pub total: usize,
     #[serde(skip)]
-    pub results: Vec<AttackResult>,
-    /// Bytes held by stored responses.
+    pub results: Results,
     #[serde(skip)]
-    pub stored_bytes: usize,
+    pub view: View,
+    /// The lists on the disk that the sets use.
+    #[serde(skip)]
+    pub files: Files,
+    /// The attack starts as soon as these are read.
+    #[serde(skip)]
+    pub starts_when_read: bool,
     #[serde(skip)]
     pub selected: Option<usize>,
     /// Whether the selected result is shown in full.
@@ -50,7 +95,7 @@ pub struct IntruderState {
     pub took: Option<std::time::Duration>,
     /// Status and size of the answers that are left out.
     #[serde(skip)]
-    pub hidden: std::collections::HashSet<(u16, Option<usize>)>,
+    pub hidden: std::collections::HashSet<Key>,
     #[serde(skip)]
     pub show_request: bool,
     #[serde(skip)]
@@ -78,12 +123,15 @@ impl Default for IntruderState {
             position_set_indices: Vec::new(),
             attack_type: Default::default(),
             url_encode: true,
+            rules: vec![],
             delay_seconds: 0.0,
             parallel: 5,
             attack: None,
             total: 0,
-            results: Vec::new(),
-            stored_bytes: 0,
+            results: Default::default(),
+            view: Default::default(),
+            files: Default::default(),
+            starts_when_read: false,
             selected: None,
             is_open: false,
             scroll_to_selected: false,
@@ -101,16 +149,4 @@ impl Default for IntruderState {
             search_filter: String::new(),
         }
     }
-}
-
-pub struct AttackResult {
-    pub id: usize,
-    /// What each position was filled with.
-    pub payloads: Vec<Option<String>>,
-    /// Zero when no response arrived.
-    pub status_code: u16,
-    pub length: usize,
-    pub duration_ms: u64,
-    pub request: crate::net::Draft,
-    pub response: Result<crate::net::Response, String>,
 }

@@ -195,12 +195,14 @@ pub struct AppSettings {
     /// Hosts whose WebSocket messages may be held. Empty for all.
     pub ws_scope_hosts: Vec<String>,
     pub enabled_extensions: Vec<String>,
+    /// What the scanner does not look for.
+    pub checks_off: std::collections::BTreeSet<String>,
     /// Whether traffic and open tabs are saved for the next start.
     pub keep_traffic: bool,
     pub sidebar_collapsed: bool,
     pub appearance: crate::theme::Appearance,
-    /// Origins that the target map leaves out of the scope.
-    pub out_of_scope: std::collections::BTreeSet<String>,
+    #[serde(flatten)]
+    pub scope: super::Scope,
 }
 
 impl Default for AppSettings {
@@ -221,10 +223,11 @@ impl Default for AppSettings {
             header_injection_rules: vec![],
             ws_scope_hosts: vec![],
             enabled_extensions: vec![],
+            checks_off: Default::default(),
             keep_traffic: true,
             sidebar_collapsed: false,
             appearance: Default::default(),
-            out_of_scope: Default::default(),
+            scope: Default::default(),
         }
     }
 }
@@ -262,4 +265,8 @@ pub struct Workspace {
     pub intruder: IntruderState,
     pub tests: std::collections::BTreeMap<String, usize>,
     pub marks: super::Marks,
+    pub sessions: Vec<crate::session::Session>,
+    pub access: super::AccessState,
+    /// Findings of the scanner that are no problem here.
+    pub hidden_findings: std::collections::BTreeSet<String>,
 }

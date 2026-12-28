@@ -63,6 +63,15 @@ impl<T> Log<T> {
             .collect()
     }
 
+    /// What came after the first `seen` entries, which then counts as seen.
+    /// Entries that had to go before that are left out.
+    pub fn after(&self, seen: &mut usize) -> Vec<Arc<T>> {
+        let start = seen.saturating_sub(self.dropped);
+        *seen = self.dropped + self.entries.len();
+        let new = self.entries.iter().skip(start);
+        new.map(|(entry, _)| entry.clone()).collect()
+    }
+
     /// Brings a copy up to date. Returns whether it had changed.
     pub fn update(&self, copy: &mut Snapshot<T>) -> bool {
         if copy.version == self.version {
@@ -203,6 +212,26 @@ mod tests {
         log.clear();
         assert!(log.update(&mut copy));
         assert!(copy.entries.is_empty());
+    }
+
+    #[test]
+    fn everything_new_is_handed_out_once() {
+        let mut log = Log::new(100, 3);
+        let mut seen = 0;
+        assert!(log.after(&mut seen).is_empty());
+        log.push(Arc::new(1), 1);
+        log.push(Arc::new(2), 1);
+        assert_eq!(log.after(&mut seen), [1, 2].map(Arc::new));
+        assert!(log.after(&mut seen).is_empty());
+        log.push(Arc::new(3), 1);
+        assert_eq!(log.after(&mut seen), [Arc::new(3)]);
+        // The first two of these are gone already.
+        (4..9).for_each(|entry| log.push(Arc::new(entry), 1));
+        assert_eq!(log.after(&mut seen), [6, 7, 8].map(Arc::new));
+        log.clear();
+        assert!(log.after(&mut seen).is_empty());
+        log.push(Arc::new(9), 1);
+        assert_eq!(log.after(&mut seen), [Arc::new(9)]);
     }
 
     #[test]

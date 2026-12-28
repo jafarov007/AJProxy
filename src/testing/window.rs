@@ -499,6 +499,25 @@ impl Window {
         self.settle();
     }
 
+    /// Marks a part of the message that contains it, as the mouse would.
+    #[track_caller]
+    pub fn mark(&mut self, text: &str) {
+        let is_message = |seen: &&Seen| seen.text.contains(text) && seen.text.contains('\n');
+        let Some(seen) = self.texts.iter().find(is_message).cloned() else {
+            self.give_up(&format!("no message contains {text:?}"));
+        };
+        self.click_at(seen.rect.left_top() + vec2(30.0, 9.0));
+        let id = self.ctx.memory(|m| m.focused()).expect("a focus");
+        let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap();
+        let start = seen.text[..seen.text.find(text).unwrap()].chars().count();
+        let end = start + text.chars().count();
+        let range = [start, end].map(egui::text::CCursor::new);
+        let range = egui::text::CCursorRange::two(range[0], range[1]);
+        state.cursor.set_char_range(Some(range));
+        state.store(&self.ctx, id);
+        self.settle();
+    }
+
     /// Changes a part of the text in the editor that contains it.
     #[track_caller]
     pub fn edit(&mut self, old: &str, new: &str) {

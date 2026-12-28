@@ -16,6 +16,7 @@ use crate::net::convert::{as_http1_response, header_lines};
 use crate::net::http2::Upload;
 use crate::net::message::*;
 use crate::net::{Client, Draft};
+use crate::session::{self, Origin, Session};
 
 const CLIENT_IDLE: Duration = Duration::from_secs(120);
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -275,9 +276,27 @@ pub fn forward(
             entry.request_body.extend(copy.take());
         }
     };
-    let exchange = match upload {
-        None => upstream.start(&target, &outgoing),
-        Some(upload) => upstream.start_open(&target, &outgoing, upload, &mut || client.has_left()),
+    let mut upload = upload;
+    let mut start = |outgoing: &Request| match upload.take() {
+        None => upstream.start(&target, outgoing),
+        Some(upload) => upstream.start_open(&target, outgoing, upload, &mut || client.has_left()),
+    };
+    let exchange = match session::for_request(Origin::Proxy, &target) {
+        None => start(&outgoing),
+        Some(session) => {
+            // What the client is still sending cannot be sent twice.
+            let has_ended = |session: &Session, exchange: &mut Exchange| {
+                !is_open && has_ended(session, exchange)
+            };
+            let (exchange, sent, _) =
+                session.send(Origin::Proxy, &target, &outgoing, start, has_ended);
+            if sent != outgoing {
+                let id = entry.id;
+                outgoing = sent;
+                entry = new_entry(id, &target, &outgoing);
+            }
+            exchange
+        }
     };
     let mut exchange = match exchange {
         Ok(exchange) => exchange,
@@ -477,6 +496,26 @@ pub fn is_call(head: &str) -> bool {
         let kind = kind.to_ascii_lowercase();
         kind.starts_with("application/grpc") || kind.starts_with("application/connect+")
     })
+}
+
+/// Whether an answer says that a session is over.
+fn has_ended(session: &Session, exchange: &mut Exchange) -> bool {
+    const MOST: usize = 512 * 1024;
+
+    let head = exchange.head.clone();
+    let kind = header(&head, "content-type").unwrap_or("text/plain");
+    let kind = kind.to_ascii_lowercase();
+    let is_page = ["text/", "json", "xml"].iter().any(|k| kind.contains(k));
+    let is_stream = kind.starts_with("text/event-stream");
+    if session.ended.fits_head(&head) {
+        return true;
+    }
+    session.ended.needs_body() && is_page && !is_stream && {
+        let body = exchange.look_ahead(MOST);
+        let decoded = decode_content(&head, body);
+        let text = String::from_utf8_lossy(decoded.as_deref().unwrap_or(body));
+        session.ended.fits_body(&text)
+    }
 }
 
 /// Reads until the body ends or `limit` is reached. Returns whether it ended.

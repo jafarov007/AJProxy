@@ -156,6 +156,7 @@ pub fn render(
     tabs: &mut Vec<WsRepeaterTab>,
     active: &mut usize,
     connections: &[WsConnection],
+    scope: &Scope,
 ) {
     if tabs.is_empty() {
         tabs.push(WsRepeaterTab::default());
@@ -168,7 +169,7 @@ pub fn render(
         let space = Rect::from_min_max(pos2(end + 2.0, top.top()), top.max - vec2(10.0, 0.0));
         tab_strip(ui, space, tabs, active);
         hline(ui, target.x_range(), target.top());
-        target_bar(ui, target, &mut tabs[*active], connections);
+        target_bar(ui, target, &mut tabs[*active], connections, scope);
     });
     let tab = &mut tabs[*active];
     let [left, right] = draggable(ui, "ws_repeater", parts[1], false, 400.0, 300.0);
@@ -207,7 +208,13 @@ fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<WsRepeaterTab>, active: &mu
     }
 }
 
-fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab, connections: &[WsConnection]) {
+fn target_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    tab: &mut WsRepeaterTab,
+    connections: &[WsConnection],
+    scope: &Scope,
+) {
     let p = pal();
     let is_closed = tab.state == WsState::Closed;
     let ready = !tab.target_url.trim().is_empty();
@@ -253,12 +260,20 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab, connections: &[W
             .enabled(ready);
         let clicked = ui.add(button).on_hover_text("Ctrl+Enter").clicked();
         let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let target = Target::from_url(tab.target_url.trim());
+        let refusal = target.and_then(|target| scope.refusal(&target));
         if (clicked || shortcut) && ready {
-            send(tab, tab.send_opcode.clone(), payload_of(tab));
+            match &refusal {
+                Some(reason) => toast_error(ui.ctx(), reason.as_str()),
+                None => send(tab, tab.send_opcode.clone(), payload_of(tab)),
+            }
         }
         if is_closed {
             if ui.add(btn("Connect").enabled(ready)).clicked() && ready {
-                connect(tab);
+                match refusal {
+                    Some(reason) => toast_error(ui.ctx(), reason),
+                    None => connect(tab),
+                }
             }
         } else if ui.add(btn("Disconnect")).clicked() {
             close(tab, "Disconnected.");

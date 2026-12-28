@@ -16,6 +16,19 @@ pub fn tabs(
     id: &str,
     names: &[String],
     active: usize,
+    list: impl FnMut(&mut Ui, usize),
+) -> TabStrip {
+    marked_tabs(ui, rect, id, names, active, &[], list)
+}
+
+/// The same with a line below those that belong together.
+pub fn marked_tabs(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &str,
+    names: &[String],
+    active: usize,
+    marked: &[bool],
     mut list: impl FnMut(&mut Ui, usize),
 ) -> TabStrip {
     let p = pal();
@@ -43,6 +56,11 @@ pub fn tabs(
                 if is_on {
                     row.painter()
                         .rect_filled(place, Rounding::same(p.radius), p.raise);
+                }
+                if marked.get(i) == Some(&true) {
+                    let line = place.shrink2(vec2(11.0, 0.0)).x_range();
+                    let stroke = Stroke::new(2.0_f32, p.res);
+                    row.painter().hline(line, place.bottom() + 3.0, stroke);
                 }
                 let at = pos2(place.left() + 11.0, place.center().y - text.size().y / 2.0);
                 row.painter()

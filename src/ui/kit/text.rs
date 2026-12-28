@@ -138,9 +138,10 @@ pub fn glyph_fill(ui: &Ui, center: Pos2, glyph: &str, size: f32, color: Color32)
 }
 
 /// An icon as a control in a row.
-pub fn glyph_label(ui: &mut Ui, text: &str, size: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+pub fn glyph_label(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     glyph(ui, rect.center(), text, size, color);
+    response
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {

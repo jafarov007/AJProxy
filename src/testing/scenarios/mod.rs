@@ -8,6 +8,7 @@
 //!
 //! One that fails leaves a picture of its window in `target/scenarios`.
 
+mod access;
 mod capture;
 mod extensions;
 mod history;
@@ -19,6 +20,8 @@ mod problems;
 mod programs;
 mod projects;
 mod repeater;
+mod scanner;
+mod sessions;
 mod settings;
 mod start;
 mod targets;

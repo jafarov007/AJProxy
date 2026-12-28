@@ -6,6 +6,8 @@ pub enum SortColumn {
     Id,
     /// How rarely an answer came.
     Rarity,
+    /// A value that a rule takes out of the answers.
+    Value(usize),
     Method,
     Host,
     Path,
@@ -25,7 +27,8 @@ pub struct FilterCriteria {
     pub method_filters: Vec<String>,
     pub path_filters: Vec<String>,
     pub time: Option<(i64, i64)>,
-    pub out_of_scope: std::collections::BTreeSet<String>,
+    /// Leaves out hosts that are not in it.
+    pub scope: Option<super::Scope>,
     pub only: Option<(String, std::sync::Arc<std::collections::HashSet<u32>>)>,
     /// The ones with the chosen marks, if any are chosen.
     pub marked: Option<std::collections::BTreeSet<u32>>,
@@ -47,7 +50,7 @@ pub struct FilterState {
     pub new_path_filter_input: String,
     /// Leaves out the hosts that the target map has out of scope.
     pub only_in_scope: bool,
-    pub out_of_scope: std::collections::BTreeSet<String>,
+    pub scope: super::Scope,
     /// Requests that started between two times.
     pub time: Option<(i64, i64)>,
     /// Exactly these requests, with a name for them.

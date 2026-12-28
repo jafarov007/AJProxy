@@ -5,6 +5,9 @@
 //! `pages` draws every page and compares it with an earlier picture.
 
 mod client;
+#[cfg(target_os = "linux")]
+mod desktop_bus;
+pub mod members;
 mod other_proxy;
 mod pages;
 mod sample;

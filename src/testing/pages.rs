@@ -225,7 +225,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
     if is_wanted("07-targetmap") {
         let origin = |host: &str| format!("https://{host}.acme.test");
         camera.app.target_map.collapsed = ["shop", "live", "cdn"].map(origin).into();
-        camera.app.settings.out_of_scope = [origin("cdn")].into();
+        camera.app.settings.scope.out_of_scope = [origin("cdn")].into();
         camera.app.target_map.selected = Some((origin("api"), "/api/orders/{id}".into()));
         for (host, path, count) in [
             ("api", "/api/orders", 2),
@@ -238,7 +238,17 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             (0..count).for_each(|_| crate::targets::note_test(&target, path));
         }
         camera.shoot("07-targetmap", Some(pos2(738.0, 340.0)));
-        camera.app.settings.out_of_scope.clear();
+        camera.app.settings.scope = Scope {
+            only_allowed: true,
+            allowed_hosts: "*.acme.test".into(),
+            out_of_scope: [origin("cdn"), origin("live")].into(),
+            ..Default::default()
+        };
+        camera.settle();
+        camera.click("Scope: allowed hosts");
+        camera.shoot("07-targetmap-scope", None);
+        camera.key(egui::Key::Escape);
+        camera.app.settings.scope = Scope::default();
     }
     camera.app.active_tab = Tab::Repeater;
     if is_wanted("08-repeater") {
@@ -249,6 +259,23 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         }
         sample::sends(&mut camera.app.repeater_tabs[0]);
         camera.shoot("08-repeater", None);
+        for (tab, copies) in camera.app.repeater_tabs.iter_mut().zip(["5", "1"]) {
+            (tab.in_group, tab.copies) = (true, copies.into());
+            tab.target_host = "api.acme.test".into();
+        }
+        let tab = &mut camera.app.repeater_tabs[0];
+        let is_shown = |send: &&mut RepeaterSend| Some(send.number) == tab.shown;
+        let shown = tab.sends.iter_mut().find(is_shown).unwrap();
+        shown.answer.as_mut().unwrap().spread = Some(crate::net::together::Spread {
+            count: 6,
+            packets: 1,
+            took: Default::default(),
+        });
+        camera.shoot("08-repeater-group", None);
+        for tab in &mut camera.app.repeater_tabs {
+            tab.in_group = false;
+        }
+        camera.app.repeater_tabs[1].target_host.clear();
         camera.app.active_repeater_tab = 1;
         crate::ui::toast::toast(&camera.ctx, "Request copied");
         camera.shoot("08-repeater-empty", None);
@@ -259,6 +286,24 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("09-intruder-empty", None);
         sample::attack(&mut camera.app.intruder);
         camera.shoot("09-intruder", None);
+        use crate::intruder::Change;
+        let set = &mut camera.app.intruder.payload_sets[0];
+        set.changes = vec![
+            Change::Before("acme\\".into()),
+            Change::Encode(crate::models::EncodingType::Base64),
+        ];
+        camera.shoot("09-intruder-steps", None);
+        camera.app.intruder.payload_sets[0].changes.clear();
+        camera.app.intruder.rules = vec![crate::extract::Rule {
+            name: "error".into(),
+            place: crate::extract::Place::Json,
+            what: "error".into(),
+        }];
+        camera.settle();
+        camera.click("Values, 1");
+        camera.shoot("09-intruder-values", None);
+        camera.key(egui::Key::Escape);
+        camera.app.intruder.rules.clear();
         camera.app.intruder.is_open = true;
         camera.app.intruder.attack = None;
         camera.shoot("09-intruder-detail", Some(pos2(730.0, 280.0)));
@@ -281,6 +326,34 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("11-comparer", None);
         camera.app.comparer_state.diff_mode = DiffMode::Bytes;
         camera.shoot("11-comparer-bytes", None);
+    }
+    camera.app.active_tab = Tab::Sessions;
+    if is_wanted("14-sessions") {
+        camera.shoot("14-sessions-empty", None);
+        camera.app.sessions = SessionsState::new(sample::sessions());
+        camera.app.sessions.chosen = Some(crate::session::StepId {
+            is_fresh: false,
+            index: 1,
+        });
+        let list = &camera.app.sessions.list;
+        crate::session::choose(list);
+        let answers = list[0].steps.iter().zip([38, 214]).map(|(step, time)| {
+            let answer = step.answer.clone().unwrap();
+            let (head, body) = crate::net::message::split_text(&answer);
+            let response = crate::net::Response {
+                head: head.into(),
+                body: body.into(),
+            };
+            (response, time)
+        });
+        crate::session::find(1).unwrap().pretend(answers.collect());
+        camera.shoot("14-sessions", None);
+        camera.app.sessions.part = SessionsPart::Access;
+        camera.shoot("14-sessions-access-empty", None);
+        sample::access(&mut camera.app.access);
+        camera.shoot("14-sessions-access", None);
+        camera.app.access = AccessState::default();
+        camera.app.sessions = SessionsState::default();
     }
     camera.app.active_tab = Tab::Extensions;
     if is_wanted("12-extensions") {
@@ -331,6 +404,24 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("06-websockets-repeater", None);
         camera.app.ws_repeater_tabs[0].shown = Some(5);
         camera.shoot("06-websockets-repeater-message", None);
+    }
+    camera.app.active_tab = Tab::Scanner;
+    if is_wanted("15-scanner") {
+        crate::extensions::output().findings.clear();
+        crate::scanner::restart();
+        camera.shoot("15-scanner-empty", None);
+        let careless = sample::careless();
+        crate::scanner::show(&careless);
+        careless.into_iter().for_each(history::push_captured_entry);
+        camera.settle();
+        let list = camera.app.scanner.issues.list.clone();
+        let chosen = list.iter().find(|i| i.title.starts_with("Database error"));
+        camera.app.scanner.selected = chosen.map(|issue| issue.key.clone());
+        camera.shoot("15-scanner", None);
+        camera.click("Checks");
+        camera.shoot("15-scanner-checks", None);
+        camera.key(egui::Key::Escape);
+        crate::scanner::restart();
     }
     camera.differences
 }

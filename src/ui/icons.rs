@@ -25,6 +25,7 @@ pub mod icon {
     pub const DOWNLOAD_SIMPLE: &str = "\u{e20c}";
     pub const ERASER: &str = "\u{e21e}";
     pub const EXPORT: &str = "\u{eaf0}";
+    pub const EYE_SLASH: &str = "\u{e224}";
     pub const FAST_FORWARD: &str = "\u{e6a6}";
     pub const FILE: &str = "\u{e230}";
     pub const FLOPPY_DISK: &str = "\u{e248}";
@@ -38,6 +39,7 @@ pub mod icon {
     pub const HOURGLASS: &str = "\u{e2b2}";
     pub const INFO: &str = "\u{e2ce}";
     pub const KEY: &str = "\u{e2d6}";
+    pub const LIGHTNING: &str = "\u{e2de}";
     pub const LIST_BULLETS: &str = "\u{e2f2}";
     pub const MAGNIFYING_GLASS: &str = "\u{e30c}";
     pub const MOON: &str = "\u{e330}";
@@ -49,12 +51,14 @@ pub mod icon {
     pub const PLUS: &str = "\u{e3d4}";
     pub const PUZZLE_PIECE: &str = "\u{e596}";
     pub const REPEAT: &str = "\u{e3f6}";
+    pub const SCAN: &str = "\u{ebb6}";
     pub const SIDEBAR_SIMPLE: &str = "\u{ec24}";
     pub const STOP: &str = "\u{e46c}";
     pub const SUN: &str = "\u{e472}";
     pub const TERMINAL_WINDOW: &str = "\u{eae8}";
     pub const TRASH: &str = "\u{e4a6}";
     pub const TREE_STRUCTURE: &str = "\u{e67c}";
+    pub const USERS: &str = "\u{e4d6}";
     pub const WARNING: &str = "\u{e4e0}";
     pub const X: &str = "\u{e4f6}";
 }
@@ -67,10 +71,12 @@ pub mod icon_fill {
     pub const GEAR_SIX: &str = "\u{e272}";
     pub const GIT_DIFF: &str = "\u{e27c}";
     pub const HAND_PALM: &str = "\u{e57e}";
+    pub const KEY: &str = "\u{e2d6}";
     pub const LIST_BULLETS: &str = "\u{e2f2}";
     pub const PLUGS_CONNECTED: &str = "\u{eb5a}";
     pub const PUZZLE_PIECE: &str = "\u{e596}";
     pub const REPEAT: &str = "\u{e3f6}";
+    pub const SCAN: &str = "\u{ebb6}";
     pub const TREE_STRUCTURE: &str = "\u{e67c}";
     pub const WARNING: &str = "\u{e4e0}";
 }

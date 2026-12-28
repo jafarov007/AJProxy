@@ -1,3 +1,4 @@
+mod access;
 mod app;
 mod browser;
 mod capture;
@@ -5,6 +6,7 @@ mod changes;
 mod codec;
 mod comparer;
 mod extensions;
+mod extract;
 mod har;
 mod insight;
 mod intruder;
@@ -13,6 +15,8 @@ mod net;
 mod problems;
 mod proxy;
 mod repeater;
+mod scanner;
+mod session;
 mod storage;
 mod targets;
 #[cfg(test)]

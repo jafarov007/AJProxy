@@ -5,8 +5,8 @@ use std::future::Future;
 use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::task::{ready, Context, Poll};
-use std::time::Duration;
+use std::task::{ready, Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
 use h2::client::SendRequest;
@@ -72,7 +72,64 @@ pub fn to_io(error: h2::Error) -> io::Error {
 }
 
 /// A connection after the handshake, for use by asynchronous code.
-pub struct AsyncStream(Kind);
+pub struct AsyncStream(Kind, Option<Gate>);
+
+/// Holds back what a connection writes, so that it leaves in one piece.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(Mutex<GateState>, Condvar)>);
+
+#[derive(Default)]
+struct GateState {
+    is_closed: bool,
+    waker: Option<Waker>,
+    /// When something was written after it was opened.
+    written: Option<Instant>,
+}
+
+impl Gate {
+    fn state(&self) -> MutexGuard<'_, GateState> {
+        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn close(&self) {
+        let mut state = self.state();
+        (state.is_closed, state.written) = (true, None);
+    }
+
+    pub fn open(&self) {
+        let mut state = self.state();
+        state.is_closed = false;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Waits until something was written after it was opened.
+    pub fn written(&self, timeout: Duration) -> Option<Instant> {
+        let is_missing = |state: &mut GateState| state.written.is_none();
+        let waited = self
+            .0
+             .1
+            .wait_timeout_while(self.state(), timeout, is_missing);
+        waited.map_or(None, |(state, _)| state.written)
+    }
+
+    fn lets_through(&self, cx: &Context<'_>) -> bool {
+        let mut state = self.state();
+        if state.is_closed {
+            state.waker = Some(cx.waker().clone());
+        }
+        !state.is_closed
+    }
+
+    fn note(&self) {
+        let mut state = self.state();
+        if state.written.is_none() {
+            state.written = Some(Instant::now());
+            self.0 .1.notify_all();
+        }
+    }
+}
 
 enum Kind {
     Plain(tokio::net::TcpStream),
@@ -82,16 +139,19 @@ enum Kind {
 impl AsyncStream {
     pub fn new(stream: Stream) -> io::Result<Self> {
         let _context = runtime().enter();
-        Ok(Self(match stream {
-            Stream::Plain(tcp) => {
-                tcp.set_nonblocking(true)?;
-                Kind::Plain(tokio::net::TcpStream::from_std(tcp)?)
-            }
-            Stream::Tls(mut tls) => {
-                tls.get_mut().make_async()?;
-                Kind::Tls(tls)
-            }
-        }))
+        Ok(Self(
+            match stream {
+                Stream::Plain(tcp) => {
+                    tcp.set_nonblocking(true)?;
+                    Kind::Plain(tokio::net::TcpStream::from_std(tcp)?)
+                }
+                Stream::Tls(mut tls) => {
+                    tls.get_mut().make_async()?;
+                    Kind::Tls(tls)
+                }
+            },
+            None,
+        ))
     }
 }
 
@@ -126,13 +186,21 @@ impl AsyncWrite for AsyncStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match &mut self.get_mut().0 {
+        let Self(kind, gate) = self.get_mut();
+        if gate.as_ref().is_some_and(|gate| !gate.lets_through(cx)) {
+            return Poll::Pending;
+        }
+        let result = ready!(match kind {
             Kind::Plain(tcp) => Pin::new(tcp).poll_write(cx, buf),
             Kind::Tls(tls) => {
                 tls.get_mut().set_waker(cx.waker());
                 poll(tls.write(buf))
             }
+        });
+        if let Some(gate) = gate {
+            gate.note();
         }
+        Poll::Ready(result)
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -167,18 +235,31 @@ pub enum Failure {
 
 impl Connection {
     pub fn open(stream: Stream, timeout: Duration) -> io::Result<Self> {
-        let stream = AsyncStream::new(stream)?;
+        Self::open_on(AsyncStream::new(stream)?, timeout).map(|(connection, _)| connection)
+    }
+
+    /// Opens one whose writes can be held back.
+    pub fn open_gated(stream: Stream, timeout: Duration) -> io::Result<(Self, Gate, Pinger)> {
+        let mut stream = AsyncStream::new(stream)?;
+        let gate = Gate::default();
+        stream.1 = Some(gate.clone());
+        let (connection, pinger) = Self::open_on(stream, timeout)?;
+        Ok((connection, gate, pinger))
+    }
+
+    fn open_on(stream: AsyncStream, timeout: Duration) -> io::Result<(Self, Pinger)> {
         wait(timeout, async {
-            let (sender, connection) = h2::client::Builder::new()
+            let (sender, mut connection) = h2::client::Builder::new()
                 .enable_push(false)
                 .initial_window_size(STREAM_WINDOW)
                 .initial_connection_window_size(CONNECTION_WINDOW)
                 .max_header_list_size(MAX_HEADERS)
                 .handshake(stream)
                 .await?;
+            let pinger = Pinger(connection.ping_pong());
             // Ends when nobody uses the connection any more.
             tokio::spawn(connection);
-            Ok(Self(sender))
+            Ok((Self(sender), pinger))
         })
     }
 
@@ -244,6 +325,79 @@ impl Connection {
         };
         let (parts, body) = response.into_parts();
         Ok((convert::response_head("HTTP/2", &parts), Body::new(body)))
+    }
+}
+
+/// Asks whether everything has arrived.
+pub struct Pinger(Option<h2::PingPong>);
+
+impl Pinger {
+    pub fn wait(&mut self, timeout: Duration) -> io::Result<()> {
+        match &mut self.0 {
+            Some(ping) => wait(timeout, ping.ping(h2::Ping::opaque())).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The most bytes that the end of a request takes: a frame with one byte.
+pub const END_LEN: usize = 9 + 1;
+
+/// A request that was sent but for its end.
+pub struct Started {
+    response: h2::client::ResponseFuture,
+    stream: SendStream<Bytes>,
+    last: Bytes,
+}
+
+impl Started {
+    pub fn end(&mut self) -> io::Result<()> {
+        let last = std::mem::take(&mut self.last);
+        self.stream.send_data(last, true).map_err(to_io)
+    }
+
+    pub fn response(self, timeout: Duration) -> io::Result<(String, Body)> {
+        let (parts, body) = wait(timeout, self.response)?.into_parts();
+        Ok((convert::response_head("HTTP/2", &parts), Body::new(body)))
+    }
+}
+
+impl Connection {
+    /// How many requests the server takes at once.
+    pub fn most_streams(&self) -> usize {
+        self.0.current_max_send_streams()
+    }
+
+    /// Sends a request without its end: the last byte of the body, or only
+    /// the note that there is none.
+    pub fn begin(
+        &self,
+        target: &Target,
+        request: &Request,
+        timeout: Duration,
+    ) -> io::Result<Started> {
+        let message = convert::to_request(target, request)?;
+        let sender = self.0.clone();
+        let mut sender = wait(timeout, sender.ready())?;
+        let (response, mut stream) = sender.send_request(message, false).map_err(to_io)?;
+        let mut body = Bytes::copy_from_slice(&request.body);
+        let last = body.split_off(body.len().saturating_sub(1));
+        wait(timeout, async {
+            send_all(&mut stream, body).await?;
+            // The last byte needs room as well.
+            stream.reserve_capacity(last.len());
+            while stream.capacity() < last.len() {
+                std::future::poll_fn(|cx| stream.poll_capacity(cx))
+                    .await
+                    .unwrap_or_else(|| Err(h2::Reason::CANCEL.into()))?;
+            }
+            Ok(())
+        })?;
+        Ok(Started {
+            response,
+            stream,
+            last,
+        })
     }
 }
 

@@ -363,6 +363,7 @@ fn keys_open_the_pages() {
         Key::Num7,
         Key::Num8,
         Key::Num9,
+        Key::Num0,
     ];
     let mut titles = vec![];
     for key in keys {
@@ -379,6 +380,7 @@ fn keys_open_the_pages() {
         "Intruder",
         "Decoder",
         "Comparer",
+        "Sessions",
     ]
     .iter()
     .zip(&titles)

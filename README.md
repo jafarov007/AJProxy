@@ -60,7 +60,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 </p>
 
 - Requests of the last minutes by kind of answer, and how each host behaves
-- Points out server errors, missing answers and findings of extensions
+- Points out server errors, missing answers and serious findings
 - A click on a host, a color or a moment shows those requests in the history
 
 ### HTTP history
@@ -99,6 +99,7 @@ The window has a light and a dark look, and can follow the system. The pictures 
 - Keeps every send with what you changed, and marks the differences to an earlier request and response
 - In HTTP/1.1, sends exactly what you typed, including unusual, duplicate or wrong headers
 - HTTP/1.1, HTTP/2 or HTTP/3, as the request line says
+- Sends the requests of several tabs at once to test for race conditions, and says how close together they left. With HTTP/2 their ends share one packet
 - Copies a request as a `curl` command
 
 ### Intruder
@@ -112,9 +113,59 @@ The window has a light and a dark look, and can follow the system. The pictures 
 
 - Marks parameters in URLs, forms and JSON automatically, or where you want
 - Sniper, Battering ram, Pitchfork and Cluster bomb
+- Payloads from a typed list, a file with millions of lines, or a range of numbers
+- Puts text around payloads, encodes or hashes them before they are sent
 - Parallel requests with an adjustable delay
 - Draws every combination as a cell, and groups answers that look the same, so that the odd ones stand out
+- Takes values such as tokens or ids out of the answers, by pattern, JSON path, header or cookie, and lists them in columns
 - Filters results by status, such as `200,3xx`, or by text, and shows the complete response
+
+### Sessions
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/sessions-dark.png">
+    <img src="docs/sessions-light.png" alt="A session with the two requests that log in and the values taken from their answers" width="100%">
+  </picture>
+</p>
+
+- Logs in with requests from the history or Repeater, one after the other, and keeps the cookies
+- Mark a token in an answer, and AJProxy finds out from the recorded traffic where it belongs
+- Puts the values into the requests of Repeater, Intruder or the browser, only for the hosts you choose
+- Notices by status, redirect or text that the session is over, logs in again and repeats the request once
+- Gets a new value before every request, for forms with CSRF tokens that work only once
+- Stops after a refused login, so that no account gets locked
+
+**Access test** sends the requests of one user as the others, and without a session, to find those who get what is not theirs (IDOR, broken access control).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/access-dark.png">
+    <img src="docs/access-light.png" alt="An order that another user can read, with both answers side by side" width="100%">
+  </picture>
+</p>
+
+- Says for every request and user whether the answer is the same, different or a refusal, and shows both answers side by side
+- Sends the request of the owner twice, so that times and tokens in the answer are no false alarm
+- Requests that may change data or end the session wait until you tick them, and are never sent again as their owner
+- Nothing goes to hosts that are out of scope or do not belong to the sessions
+
+### Scanner
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/scanner-dark.png">
+    <img src="docs/scanner-light.png" alt="Findings sorted by severity, with the line of the response that shows a database error" width="100%">
+  </picture>
+</p>
+
+- Reads the captured traffic and lists known problems: leaked keys, database errors and stack traces, unsafe cookies, missing headers, secrets in addresses, input that comes back in the page and more
+- **Never sends anything.** It also reads traffic that you captured earlier or opened from a file
+- Lists a problem once per host and tells how many messages show it, why it matters, what helps, and which line shows it
+- Copies one finding or the whole list as Markdown for a report. Such a report contains the keys and values that were found
+- Leaves out hosts that are out of scope. Hide what is no problem in your project, or turn a check off for all projects
+- Findings are hints. Check each one yourself before you report it
+- Findings of [extensions](#extensions) are in the same list
 
 ### WebSocket
 
@@ -139,6 +190,8 @@ The window has a light and a dark look, and can follow the system. The pictures 
     <img src="docs/target-map-light.png" alt="Target map with paths, methods, answers and inputs" width="100%">
   </picture>
 </p>
+
+Its **Scope** menu says which hosts may be tested: all but those that you untick, or only those that you tick or write down, such as `*.example.com`. Repeater, Intruder, the WebSocket tool and the access test send nothing to other hosts. Requests that log a session in still reach the server they were recorded for.
 
 **Decoder** undoes Base64, URL, HTML, hex and JWT step by step, and finds the steps on its own. It explains tokens, checks their signature and calculates hashes.
 
@@ -217,6 +270,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 
 - Captured traffic contains passwords and tokens. On Linux and macOS only your user account can read the files. You can turn off saving in **Settings**, which also deletes the files.
 - `settings.json` holds the passwords that you enter for an upstream proxy or a client certificate as plain text, readable only for your user account on Linux and macOS.
+- A session keeps the requests that log in, with their passwords, in `workspace.json` of its project. The same protection applies.
 - `problems.log` in the same folder lists what went wrong, with the names of hosts but without any messages. It helps when you report an error.
 - Anyone who has `ca_key_v2.pem` can impersonate websites to devices that trust your certificate. Never share it, and remove the certificate from devices that you no longer test.
 

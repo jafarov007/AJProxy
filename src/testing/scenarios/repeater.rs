@@ -221,3 +221,114 @@ fn captured_requests_remember_where_they_come_from() {
     send(&mut window);
     window.must_see(&["\"1043\""]);
 }
+
+/// Two tabs that ask the site for different things.
+fn open_two(window: &mut Window, site: &Site) {
+    use crate::models::RepeaterTab;
+    window.go("Repeater");
+    let version = if site.is_tls { "HTTP/2" } else { "HTTP/1.1" };
+    let tabs = ["first", "second"].map(|name| {
+        let mut tab = RepeaterTab::blank(1);
+        tab.name = name.into();
+        tab.target_host = "127.0.0.1".into();
+        tab.target_port = site.port.to_string();
+        tab.is_tls = site.is_tls;
+        let head = format!("GET /echo/{name} {version}\r\nHost: {}", site.host());
+        tab.draft = crate::net::Draft::new(&head, b"");
+        tab
+    });
+    window.app.repeater_tabs = tabs.into();
+    window.app.active_repeater_tab = 0;
+    window.settle();
+}
+
+fn is_answered(window: &mut Window) -> bool {
+    let mut sends = window.app.repeater_tabs.iter().flat_map(|tab| &tab.sends);
+    sends.all(|send| send.answer.is_some())
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn tabs_are_sent_at_once_and_get_their_own_answers() {
+    for site in [Site::http(), Site::http2()] {
+        let mut window = Window::open();
+        open_two(&mut window, &site);
+        window.must_not_see(&["at once"]);
+        for name in ["first", "second"] {
+            window.right_click(name);
+            window.click("Send at once with others");
+        }
+        window.app.repeater_tabs[1].copies = "3".into();
+        window.settle();
+        window.click("Send 4 at once");
+        window.wait("all answers", is_answered);
+        assert_eq!(site.received().len(), 4);
+        for (tab, count) in window.app.repeater_tabs.iter().zip([1, 3]) {
+            assert_eq!(tab.sends.len(), count);
+            for send in &tab.sends {
+                let answer = send.answer.as_ref().unwrap();
+                assert!(answer.text.contains(&format!("/echo/{}", tab.name)));
+                let packets = if site.is_tls { 1 } else { 4 };
+                assert_eq!(answer.spread.unwrap().packets, packets);
+            }
+        }
+        let text = if site.is_tls {
+            "4 ends in one packet"
+        } else {
+            "4 ends within"
+        };
+        window.must_see(&[text, "one of 4 at once"]);
+    }
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn a_group_is_only_sent_when_every_tab_is_ready() {
+    let site = Site::http();
+    let mut window = Window::open();
+    open_two(&mut window, &site);
+    for tab in &mut window.app.repeater_tabs {
+        tab.in_group = true;
+    }
+    let refuse = |window: &mut Window, button: &str| {
+        window.settle();
+        window.click(button);
+        window.settle();
+        assert!(window
+            .app
+            .repeater_tabs
+            .iter()
+            .all(|tab| tab.sends.is_empty()));
+    };
+    window.app.repeater_tabs[1].copies = "101".into();
+    refuse(&mut window, "Send 1 at once");
+    window.app.repeater_tabs[1].copies = "1".into();
+    window.app.settings.scope.out_of_scope.insert(site.url(""));
+    refuse(&mut window, "Send 2 at once");
+    assert!(site.received().is_empty());
+    window.app.settings.scope.out_of_scope.clear();
+
+    // One that cannot connect keeps all of them back.
+    window.app.repeater_tabs[1].target_port = "1".into();
+    window.settle();
+    window.click("Send 2 at once");
+    window.wait("the failure", is_answered);
+    window.must_see(&["nothing was sent"]);
+    assert!(site.received().is_empty());
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn a_group_is_there_after_a_restart() {
+    let site = Site::http();
+    let mut window = Window::open();
+    open_two(&mut window, &site);
+    window.right_click("second");
+    window.click("Send at once with others");
+    window.app.repeater_tabs[1].copies = "5".into();
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Repeater");
+    window.must_see(&["Send 5 at once"]);
+}

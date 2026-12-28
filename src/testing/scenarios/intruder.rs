@@ -2,7 +2,9 @@
 
 use egui::Key;
 
+use crate::net::message::header;
 use crate::testing::*;
+use crate::ui::dialog::pretended::answer_next;
 use crate::ui::kit::{icon, icon_fill};
 
 /// The list is at the bottom left.
@@ -213,4 +215,265 @@ fn many_requests_run_at_once() {
     window.must_see(&["\"id\": \"2999\""]);
     window.click_nth(icon::X, 1);
     window.must_not_see(&["\"id\": \"2999\""]);
+}
+
+/// What the site received in place of `{}` in the path, in any order.
+fn sent(site: &Site, before: usize) -> Vec<String> {
+    let mut sent: Vec<_> = site.received()[before..]
+        .iter()
+        .map(|r| r.target().trim_start_matches("/echo/").to_string())
+        .collect();
+    sent.sort();
+    sent
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn payloads_come_from_files_and_numbers() {
+    let site = Site::http();
+    // Starting creates the folder for the lists.
+    let mut window = Window::open();
+    let list = crate::storage::dir().join("words");
+    std::fs::write(&list, b"one\r\n\r\ntwo\ncaf\xE9\n").unwrap();
+    open(
+        &mut window,
+        &site,
+        "GET /echo/§x§-§1§ HTTP/1.1\r\nHost: {host}\r\n\r\n",
+        &["a", "0"],
+    );
+    window.click_nth("Set 1, 1", 1);
+    window.click_nth("Set 2, 1", 0);
+    window.click("Cluster bomb");
+
+    // Without a file there is nothing to send.
+    window.click_nth("Set 1", 0);
+    window.click("List");
+    window.click("File");
+    window.must_see(&["No file chosen", "Set 1, no file"]);
+    window.click("Start attack");
+    window.must_see(&["Set 1: Choose a file first"]);
+    // Closing the dialog changes nothing.
+    answer_next(None);
+    window.click("Choose file");
+    window.must_see(&["No file chosen"]);
+    answer_next(Some(vec![list.clone()]));
+    window.click("Choose file");
+    window.wait_for("Set 1, 3");
+    window.must_see(&["words", "3 lines, 16 B", "two", "café"]);
+
+    window.click("Set 2");
+    window.click("List");
+    window.click("Numbers");
+    window.must_see(&["Set 2, not usable", "Write 001 to keep the zeros in front."]);
+    window.fill_beside("From", "08");
+    window.fill_beside("To", "x");
+    window.must_see(&["Enter a whole number to end at"]);
+    window.click("Start attack");
+    window.must_see(&["Set 2: Enter a whole number to end at"]);
+    window.fill_beside("To", "10");
+    window.must_see(&["Set 2, 3", "3 numbers", "08", "09"]);
+    window.fill_beside("Step", "2");
+    window.must_see(&["Set 2, 2", "2 numbers"]);
+
+    run(&mut window, 6);
+    let expected = [
+        "caf%C3%A9-08",
+        "caf%C3%A9-10",
+        "one-08",
+        "one-10",
+        "two-08",
+        "two-10",
+    ];
+    assert_eq!(sent(&site, 0), expected);
+    // Every answer still belongs to its request.
+    window.fill("Payload or size", "two");
+    window.click_nth("two", 2);
+    window.click_nth("Request", 0);
+    window.must_see(&["GET /echo/two-08 HTTP/1.1"]);
+    window.click_nth(icon::X, 1);
+
+    // The list is read again when somebody changed it.
+    std::fs::write(&list, "new\n").unwrap();
+    let before = site.received().len();
+    run(&mut window, 2);
+    assert_eq!(sent(&site, before), ["new-08", "new-10"]);
+
+    // Only the path is saved, and a list that is gone does no harm.
+    window.app.close();
+    let saved = std::fs::read_to_string(crate::storage::dir().join("workspace.json")).unwrap();
+    assert!(saved.contains("words") && !saved.contains("new\\n"));
+    drop(window);
+    std::fs::remove_file(&list).unwrap();
+    let mut window = Window::open();
+    window.go("Intruder");
+    window.click("Set 1");
+    window.wait_for("The file cannot be read");
+    window.click("Start attack");
+    window.must_see(&["Set 1: The file cannot be read"]);
+    std::fs::write(&list, "back\n").unwrap();
+    let before = site.received().len();
+    window.click("Start attack");
+    window.wait("the attack", |w| !w.app.intruder.results.is_empty());
+    window.wait("its end", |w| w.app.intruder.attack.is_none());
+    assert_eq!(sent(&site, before), ["back-08", "back-10"]);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn huge_lists_do_not_stop_the_window() {
+    let site = Site::http();
+    // Starting creates the folder for the lists.
+    let mut window = Window::open();
+    let list = crate::storage::dir().join("huge.txt");
+    let text: String = (0..1_000_000).map(|i| format!("word{i}\n")).collect();
+    std::fs::write(&list, text).unwrap();
+    open(
+        &mut window,
+        &site,
+        "GET /echo/§x§ HTTP/1.1\r\nHost: {host}\r\n\r\n",
+        &["a"],
+    );
+    window.click("List");
+    window.click("File");
+    answer_next(Some(vec![list]));
+    window.click("Choose file");
+    // Reading it goes on in the background.
+    window.wait_for("1,000,000 lines, 10.");
+    window.app.intruder.parallel = 32;
+    window.click("Start attack");
+    window.wait("many answers", |w| w.app.intruder.results.len() > 20_000);
+    window.must_see(&["of 1,000,000"]);
+    window.click("Stop");
+    window.fill("Payload or size", "word19999");
+    window.wait("the search", |w| w.app.intruder.view.shown.len() == 1);
+    window.click_nth("word19999", 1);
+    window.must_see(&["GET /echo/word19999"]);
+    let slowest = (0..20)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            window.frame(vec![]);
+            started.elapsed()
+        })
+        .max()
+        .unwrap();
+    assert!(
+        slowest < std::time::Duration::from_millis(400),
+        "a frame took {slowest:?}"
+    );
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn payloads_can_be_changed_before_they_are_sent() {
+    let site = Site::http();
+    let mut window = Window::open();
+    open(
+        &mut window,
+        &site,
+        "GET /echo/§x§ HTTP/1.1\r\nHost: {host}\r\nAuthorization: Basic §x§\r\n\r\n",
+        &["secret\nPa?ss"],
+    );
+    window.click("Battering ram");
+    let add = |window: &mut Window, step: &str| {
+        window.click("Add step");
+        window.click(step);
+    };
+    add(&mut window, "Text before");
+    window.fill("admin:", "admin:");
+    window.must_see(&["secret is sent as admin:secret"]);
+    add(&mut window, "Base64 encode");
+    window.must_see(&["Before", "Base64", "secret is sent as YWRtaW46c2VjcmV0"]);
+    run(&mut window, 2);
+    // The list shows what was typed, the request what was made of it.
+    window.must_see(&["Pa?ss"]);
+    let headers: Vec<_> = site
+        .received()
+        .iter()
+        .map(|r| {
+            (
+                r.target().to_string(),
+                header(&r.head, "authorization").unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("/echo/YWRtaW46c2VjcmV0", "Basic YWRtaW46c2VjcmV0"),
+        ("/echo/YWRtaW46UGE/c3M%3D", "Basic YWRtaW46UGE/c3M="),
+    ];
+    for (path, value) in expected {
+        assert!(
+            headers.iter().any(|(p, v)| p == path && v == value),
+            "{path} is not in {headers:?}"
+        );
+    }
+    // Without the first step, only the second one is left.
+    window.click_near(icon::X, "Before");
+    window.must_not_see(&["Before"]);
+    window.must_see(&["secret is sent as c2VjcmV0"]);
+    add(&mut window, "MD5 hash");
+    add(&mut window, "Uppercase");
+    window.must_see(&["secret is sent as 9E9962D184AC052CD8CC4BAC9633C848"]);
+    // Steps are saved with the tabs.
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Intruder");
+    window.must_see(&["Uppercase", "is sent as 9E9962D184"]);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn parts_of_the_answers_get_columns() {
+    let site = Site::http();
+    let mut window = Window::open();
+    let template = "GET /api/orders/§x§ HTTP/1.1\r\nHost: {host}\r\n\r\n";
+    open(&mut window, &site, template, &["10\n9\n100"]);
+    run(&mut window, 3);
+    window.click_at(window.topmost("9"));
+    window.click("Take value");
+    window.must_see(&["Mark a value in the response first"]);
+
+    // A marked value becomes a rule, which also works for the other answers.
+    window.mark("129.95");
+    window.click("Take value");
+    window.must_see(&["total is a column now", "Values, 1"]);
+    assert_eq!(window.column("total"), ["129.95"; 3]);
+    // Marking only a part of a value makes a pattern of it.
+    window.mark("pen");
+    window.click("Take value");
+    window.must_see(&["Values, 2"]);
+    window.click(icon::X);
+    assert_eq!(window.column("status"), ["pen"; 3]);
+
+    // Rules can be written, and mistakes in them do no harm.
+    window.click("Values, 2");
+    window.click_nth(icon::X, 1);
+    window.must_see(&["Values, 1"]);
+    window.click("Add value");
+    window.fill("Name", "order");
+    window.fill("id=(\\d+)", "(");
+    window.fill("(", "\"id\":\"(\\d+)");
+    window.key(Key::Escape);
+    let mut ids = window.column("order");
+    ids.sort();
+    assert_eq!(ids, ["10", "100", "9"]);
+    window.click("order");
+    assert_eq!(window.column("order"), ["9", "10", "100"], "by number");
+    window.click(icon::COPY);
+    let copied = window.copied.clone();
+    assert!(
+        copied.starts_with(
+            "#\tPosition 1\ttotal\torder\tStatus\tSize\tMilliseconds\n2\t9\t129.95\t9\t200\t"
+        ),
+        "{copied}"
+    );
+
+    // The next attack has them from the start, and so has the next session.
+    run(&mut window, 3);
+    assert_eq!(window.column("total"), ["129.95"; 3]);
+    window.app.close();
+    drop(window);
+    let mut window = Window::open();
+    window.go("Intruder");
+    window.must_see(&["Values, 2"]);
 }
