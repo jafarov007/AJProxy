@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- **Open browser** begins with a page of AJProxy itself, which shows whether HTTPS can be read and what to try first. Before, it opened a website on the internet
+- **Connecting a phone** is easier: the page for the certificate only shows the steps for the device that opens it, and ticks them off. It says at once whether the certificate works
+- The page is at `http://ajproxy` for everybody who uses the proxy. It needs no internet connection
+
 ## 0.1.0
 
 The first version that is ready to download.

@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use crate::proxy::cert;
 
-pub const START_PAGE: &str = "https://jafarov007.github.io/";
+/// Comes from the proxy itself, see `landing.rs`.
+pub const START_PAGE: &str = "http://ajproxy/";
 
 #[cfg(target_os = "linux")]
 const CHROME: &[&str] = &[

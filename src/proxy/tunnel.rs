@@ -5,7 +5,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use super::handler::{self, Tunnel};
-use super::{cert, filters::is_passthrough_domain, http2};
+use super::{cert, filters::is_passthrough_domain, http2, landing};
 use crate::models::{Protocol, Target};
 use crate::net::connection::{connect_by, Offer, Stream, Wire};
 use crate::net::{upstream, Client};
@@ -38,7 +38,9 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool, pro
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         return;
     };
-    if !decrypt || is_passthrough_domain(&target.host) {
+    let local = client.local_addr();
+    let is_own = local.is_ok_and(|local| landing::is_own_tunnel(&target, local));
+    if !decrypt || !is_own && is_passthrough_domain(&target.host) {
         pass_through(client, &target, None, true);
         return;
     }
@@ -46,6 +48,8 @@ pub fn handle_connect(mut client: TcpStream, authority: &str, decrypt: bool, pro
         return;
     }
     match detect(&client) {
+        Content::Tls if is_own => landing::serve_tls(client, &target.host),
+        Content::Http if is_own => landing::serve(Stream::Plain(client)),
         Content::Tls => decrypt_tls(client, target, None, protocol),
         content => serve_plain(client, content, target, None),
     }

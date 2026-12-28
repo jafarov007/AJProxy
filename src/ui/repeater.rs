@@ -11,6 +11,7 @@ use crate::models::*;
 use crate::net::message::{message_text, split_text};
 use crate::net::together::Spread;
 use crate::net::Draft;
+use crate::proxy::landing;
 use crate::repeater::{as_curl, InFlight, Outgoing};
 use crate::session::{self, Origin};
 use crate::targets;
@@ -197,6 +198,7 @@ fn prepare(tab: &mut RepeaterTab) -> Outgoing {
 fn send(ui: &Ui, tab: &mut RepeaterTab) {
     let ctx = ui.ctx().clone();
     let outgoing = prepare(tab);
+    landing::note(landing::Step::Repeater);
     tab.in_flight = Some(InFlight::send(outgoing, move || ctx.request_repaint()));
 }
 

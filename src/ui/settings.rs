@@ -1026,8 +1026,17 @@ fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         );
         muted(ui, "Ctrl+B");
     });
-    let version = concat!("AJProxy ", env!("CARGO_PKG_VERSION"));
+    let version = format!("AJProxy {}", version());
     let inner = Rect::from_min_max(pos2(space.left() + PAD, y), pos2(space.right() - PAD, y));
-    muted_line(ui, inner, y + 2.0, version);
+    muted_line(ui, inner, y + 2.0, &version);
     y + 40.0
+}
+
+/// Pictures must not change with every version.
+fn version() -> &'static str {
+    #[cfg(test)]
+    if crate::testing::draws_pages() {
+        return "0.1.0";
+    }
+    env!("CARGO_PKG_VERSION")
 }

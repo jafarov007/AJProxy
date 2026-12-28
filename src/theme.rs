@@ -9,6 +9,12 @@ use egui::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Also used by the pages of the proxy.
+pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/Archivo-400.ttf");
+pub const SEMI: &[u8] = include_bytes!("../assets/fonts/Archivo-600.ttf");
+pub const WIDE: &[u8] = include_bytes!("../assets/fonts/Archivo-680-122.ttf");
+pub const MONO: &[u8] = include_bytes!("../assets/fonts/CommitMono-400.ttf");
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Appearance {
     Dark,
@@ -241,7 +247,7 @@ const FONTS: [(&str, &[u8]); 9] = [
         "ui-button",
         include_bytes!("../assets/fonts/Archivo-550.ttf"),
     ),
-    ("ui-semi", include_bytes!("../assets/fonts/Archivo-600.ttf")),
+    ("ui-semi", SEMI),
     ("ui-bold", include_bytes!("../assets/fonts/Archivo-650.ttf")),
     (
         "ui-wide",
@@ -255,10 +261,7 @@ const FONTS: [(&str, &[u8]); 9] = [
         "ui-number",
         include_bytes!("../assets/fonts/Archivo-640-118.ttf"),
     ),
-    (
-        "ui-name",
-        include_bytes!("../assets/fonts/Archivo-680-122.ttf"),
-    ),
+    ("ui-name", WIDE),
     (
         "mono-bold",
         include_bytes!("../assets/fonts/CommitMono-700.ttf"),
@@ -291,8 +294,8 @@ fn install_fonts(ctx: &Context) {
             .font_data
             .insert(name.into(), FontData::from_static(bytes));
     };
-    add("ui", include_bytes!("../assets/fonts/Archivo-400.ttf"));
-    add("mono", include_bytes!("../assets/fonts/CommitMono-400.ttf"));
+    add("ui", REGULAR);
+    add("mono", MONO);
     for (name, bytes) in FONTS {
         add(name, bytes);
     }
