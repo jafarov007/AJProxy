@@ -8,10 +8,7 @@
 AJProxy is an HTTP and HTTPS intercepting proxy for web security testing, written in Rust. It captures the traffic of a browser, an app or another device, and lets you search, change, repeat and automate it in one desktop application. It speaks HTTP/1.1, HTTP/2 and WebSocket, and can send requests over HTTP/3.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/history-dark.png">
-    <img src="docs/history-light.png" alt="HTTP history with a request, its response and the time each request took" width="100%">
-  </picture>
+  <img src="docs/history-both.png" alt="HTTP history with a request, its response and the time each request took, half in the light and half in the dark look" width="100%">
 </p>
 
 ## Contents
@@ -49,7 +46,7 @@ To use another program, set its proxy to `127.0.0.1:8080` and trust the certific
 
 ## Features
 
-The window has a light and a dark look, and can follow the system. The pictures here show the one that matches your GitHub theme.
+The window has a light and a dark look, and can follow the system. The first picture shows both, the others the one that matches your GitHub theme.
 
 ### Dashboard
 
