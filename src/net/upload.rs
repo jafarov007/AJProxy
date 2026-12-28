@@ -4,11 +4,11 @@
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use h3::error::Code;
 
 use super::http2::{self, to_io, GLANCE};
-use super::http3;
+use super::http3::{self, Pieces};
 
 /// Where a request comes from.
 pub enum Incoming {
@@ -43,10 +43,7 @@ impl Incoming {
                 }
                 Ok(data)
             }
-            Self::Http3(stream) => {
-                let data = stream.recv_data().await.map_err(http3::to_io)?;
-                Ok(data.map(|mut data| data.copy_to_bytes(data.remaining())))
-            }
+            Self::Http3(stream) => stream.piece().await,
         }
     }
 

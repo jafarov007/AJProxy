@@ -1,5 +1,6 @@
 //! HTTP/3 connections to servers, which use QUIC over UDP.
 
+use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -264,6 +265,12 @@ impl ServerCertVerifier for AcceptAll {
     }
 }
 
+/// What arrives of a body.
+pub trait Pieces {
+    /// Nothing at the end.
+    fn piece(&mut self) -> impl Future<Output = io::Result<Option<Bytes>>> + Send;
+}
+
 /// The body of a message that is being received.
 pub struct Body<S = FromServer> {
     stream: S,
@@ -285,9 +292,25 @@ impl Rest for Body<FromClient> {
     }
 }
 
+/// The most empty pieces in a row. Nobody has a reason to send that many.
+const MOST_EMPTY: usize = 1000;
+
 /// The library has a type for each side, which do the same.
 macro_rules! stream_body {
     ($side:ty) => {
+        impl Pieces for $side {
+            async fn piece(&mut self) -> io::Result<Option<Bytes>> {
+                // Empty pieces are allowed, but the library reports them like the
+                // end. Only the end stays the same however often one asks.
+                for _ in 0..MOST_EMPTY {
+                    if let Some(mut data) = self.recv_data().await.map_err(to_io)? {
+                        return Ok(Some(data.copy_to_bytes(data.remaining())));
+                    }
+                }
+                Ok(None)
+            }
+        }
+
         impl StreamBody for Body<$side> {
             fn is_empty(&self) -> bool {
                 // Only known after trying to read.
@@ -296,9 +319,9 @@ macro_rules! stream_body {
 
             fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
                 while self.current.is_empty() {
-                    let next = wait_for(timeout, self.stream.recv_data())?.map_err(to_io)?;
-                    let Some(mut data) = next else { return Ok(0) };
-                    self.current = data.copy_to_bytes(data.remaining());
+                    let next = wait_for(timeout, self.stream.piece())??;
+                    let Some(data) = next else { return Ok(0) };
+                    self.current = data;
                 }
                 let read = buf.len().min(self.current.len());
                 self.current.copy_to_slice(&mut buf[..read]);
@@ -350,6 +373,23 @@ pub mod tests {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            // Empty ones are allowed, and say nothing.
+            "/special/pieces" => {
+                for piece in ["", "one", "", "", "two", ""] {
+                    stream.send_data(piece.into()).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let mut trailers = http::HeaderMap::new();
+                trailers.insert("x-end", "1".parse().unwrap());
+                stream.send_trailers(trailers).await.unwrap();
+                stream.finish().await.unwrap();
+            }
+            "/special/pause" => {
+                stream.send_data("one".into()).await.unwrap();
+                tokio::time::sleep(GLANCE * 5 / 2).await;
+                stream.send_data("two".into()).await.unwrap();
+                stream.finish().await.unwrap();
             }
             "/special/broken" => {
                 stream.send_data("half of ".into()).await.unwrap();
@@ -568,6 +608,21 @@ pub mod tests {
         let response = client.send(&target, &request).unwrap();
         assert!(response.head.starts_with("HTTP/3 207"));
         assert!(Client::new(TIMEOUT).send(&target, &request).is_err());
+    }
+
+    #[test]
+    fn empty_pieces_are_not_the_end() {
+        let target = origin();
+        let request = Request {
+            head: "GET /special/pieces HTTP/3\r\nHost: a.test".into(),
+            body: vec![],
+        };
+        let client = Client::new(TIMEOUT);
+        for _ in 0..3 {
+            let response = client.send(&target, &request).unwrap();
+            assert_eq!(String::from_utf8_lossy(&response.body), "onetwo");
+            assert!(response.head.ends_with("x-end: 1"), "{}", response.head);
+        }
     }
 
     #[test]
