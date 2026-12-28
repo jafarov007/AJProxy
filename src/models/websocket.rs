@@ -1,4 +1,8 @@
 #![allow(dead_code)]
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::codec::json;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,7 +46,7 @@ impl WsOpcode {
     /// Payload as shown and edited on screen: binary data as hex.
     pub fn payload_text(&self, payload: &[u8]) -> String {
         if *self == WsOpcode::Binary {
-            let hex: Vec<String> = payload.iter().map(|b| format!("{b:02X}")).collect();
+            let hex: Vec<String> = payload.iter().map(|b| format!("{b:02x}")).collect();
             return hex.join(" ");
         }
         String::from_utf8_lossy(payload).to_string()
@@ -130,14 +134,29 @@ pub struct WsConnection {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PayloadView {
-    #[default]
     Text,
+    /// Text for anything that is not JSON.
+    #[default]
     Json,
     Hex,
 }
 
 /// Search text, connection and type a message has to match.
 pub type WsFilter = (String, Option<u32>, Option<WsOpcode>);
+
+/// How a message relates to the others of its connection.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WsFact {
+    /// The position in the list, from one.
+    pub number: usize,
+    /// Milliseconds since the message before it.
+    pub gap: Option<i64>,
+    /// The last message of the other side, with the milliseconds since then.
+    pub cause: Option<(u64, i64)>,
+}
+
+/// Facts by message, with the version and the connection they belong to.
+pub type WsFacts = (u64, Option<u32>, Arc<HashMap<u64, WsFact>>);
 
 #[derive(Default)]
 pub struct WsHistoryState {
@@ -147,14 +166,42 @@ pub struct WsHistoryState {
     pub selected_frame_id: Option<u64>,
     pub payload_view: PayloadView,
     pub shown: crate::capture::Filtered<WsFrameEntry, WsFilter, ()>,
+    pub facts: Option<WsFacts>,
 }
 
-#[derive(Clone, Default)]
+/// A held message while it is edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsDraft {
+    pub opcode: WsOpcode,
+    /// What is sent.
+    pub bytes: Vec<u8>,
+    /// The same to edit, with JSON on several lines.
+    pub text: String,
+}
+
+#[derive(Default)]
 pub struct WsInterceptState {
     pub enabled: bool,
     pub selected_frame_id: Option<u64>,
-    pub edited_payload: String,
-    pub edited_opcode: WsOpcode,
+    /// Only messages that differ from what arrived.
+    pub edits: HashMap<u64, WsDraft>,
+    pub as_hex: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WsState {
+    #[default]
+    Closed,
+    Connecting,
+    Open,
+}
+
+/// A line of the conversation in the Repeater.
+#[derive(Clone, Debug)]
+pub enum WsLogLine {
+    Message(WsFrameEntry),
+    /// Why there is no connection any more.
+    Note(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -166,8 +213,23 @@ pub struct WsRepeaterTab {
     pub target_url: String,
     pub send_opcode: WsOpcode,
     pub payload_input: String,
+    /// JSON is sent without the line breaks that make it easy to edit.
+    #[serde(default = "yes")]
+    pub one_line: bool,
     #[serde(skip)]
-    pub log_messages: Vec<WsFrameEntry>,
+    pub log: Vec<WsLogLine>,
+    #[serde(skip)]
+    pub state: WsState,
+    /// The connection in the history.
+    #[serde(skip)]
+    pub connection_id: u32,
+    /// The line of the conversation that is shown in full.
+    #[serde(skip)]
+    pub shown: Option<usize>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn next_socket_id() -> usize {
@@ -180,7 +242,7 @@ fn next_socket_id() -> usize {
 pub enum WsRecord {
     /// Written when a connection opens and again when it closes.
     Connection(WsConnection),
-    Message(std::sync::Arc<WsFrameEntry>),
+    Message(Arc<WsFrameEntry>),
 }
 
 impl WsRepeaterTab {
@@ -190,9 +252,16 @@ impl WsRepeaterTab {
             id,
             name: format!("Socket {id}"),
             target_url: websocket_url(&target_url),
+            payload_input: match send_opcode {
+                WsOpcode::Text => json::indent(&payload_input).unwrap_or(payload_input),
+                _ => payload_input,
+            },
             send_opcode,
-            payload_input,
-            log_messages: vec![],
+            one_line: true,
+            log: vec![],
+            state: WsState::Closed,
+            connection_id: 0,
+            shown: None,
         }
     }
 }
@@ -208,7 +277,7 @@ pub fn websocket_url(url: &str) -> String {
 impl Default for WsRepeaterTab {
     fn default() -> Self {
         Self::new(
-            "wss://echo.websocket.events".into(),
+            String::new(),
             WsOpcode::Text,
             "{\"event\":\"ping\",\"data\":\"hello_ajproxy\"}".into(),
         )

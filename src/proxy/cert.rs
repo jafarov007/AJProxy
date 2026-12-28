@@ -236,6 +236,19 @@ impl Authority {
         Ok(openssl::base64::encode_block(&digest))
     }
 
+    /// The first and the last day, such as `28 Aug 2026`.
+    pub fn validity(&self) -> [String; 2] {
+        // OpenSSL writes `Aug 28 12:00:00 2026 GMT`.
+        [self.cert.not_before(), self.cert.not_after()].map(|time| {
+            let text = time.to_string();
+            let parts: Vec<_> = text.split_whitespace().collect();
+            match parts[..] {
+                [month, day, _, year, ..] => format!("{day} {month} {year}"),
+                _ => text,
+            }
+        })
+    }
+
     /// SHA-256 fingerprint, to compare with what a trust store shows.
     pub fn fingerprint(&self) -> Result<String> {
         let digest = self.cert.digest(MessageDigest::sha256())?;

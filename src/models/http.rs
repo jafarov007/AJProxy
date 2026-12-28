@@ -63,8 +63,16 @@ fn body_as_text<S: serde::Serializer>(body: &[u8], serializer: S) -> Result<S::O
     }
 }
 
-/// Only used for the history file, exports are not read back.
+/// Undoes `body_as_text` for exports, the history file has plain bytes.
 fn body_as_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    use base64::Engine;
+    if deserializer.is_human_readable() {
+        let text = String::deserialize(deserializer)?;
+        let binary = text
+            .strip_prefix("base64:")
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+        return Ok(binary.unwrap_or_else(|| text.into_bytes()));
+    }
     Vec::deserialize(deserializer)
 }
 
@@ -135,6 +143,8 @@ impl Target {
 pub struct OutgoingRequest {
     pub target: Target,
     pub draft: crate::net::Draft,
+    /// The captured request that this is.
+    pub entry: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +173,8 @@ pub struct InterceptRule {
 #[derive(Default)]
 pub struct InterceptState {
     pub enabled: bool,
-    pub show_rules_modal: bool,
     pub selected_paused_id: Option<u32>,
+    pub as_hex: bool,
     /// Edited messages that are still held, by id.
     pub edits: std::collections::HashMap<u32, crate::net::Draft>,
 }
@@ -185,6 +195,54 @@ pub fn short_time(time: &str) -> &str {
         None => time,
     }
 }
+
+/// Milliseconds of a stored time, only to compare and subtract them.
+pub fn millis(time: &str) -> Option<i64> {
+    let bytes = time.as_bytes();
+    if bytes.len() < 19 {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| {
+        bytes.get(range)?.iter().try_fold(0_i64, |sum, digit| {
+            digit
+                .is_ascii_digit()
+                .then(|| sum * 10 + i64::from(digit - b'0'))
+        })
+    };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    // Days since 1970, counting years from March so that the leap day is last.
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let from_march = (month + 9) % 12;
+    let days = 365 * shifted + shifted / 4 - shifted / 100 + shifted / 400
+        + (from_march * 306 + 5) / 10
+        + day
+        - 719_469;
+    let seconds = number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
+    Some((days * 86_400 + seconds) * 1000 + number(20..23).unwrap_or(0))
+}
+
+/// The time of day of `millis`, with seconds or with minutes only.
+pub fn clock(millis: i64, with_seconds: bool) -> String {
+    let seconds = millis.div_euclid(1000).rem_euclid(86_400);
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    if with_seconds {
+        format!("{hours:02}:{minutes:02}:{:02}", seconds % 60)
+    } else {
+        format!("{hours:02}:{minutes:02}")
+    }
+}
+
+/// The present as `millis` counts it.
+pub fn now_millis() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = *PRETENDED_NOW.lock().unwrap() {
+        return now;
+    }
+    millis(&now()).unwrap_or(0)
+}
+
+#[cfg(test)]
+pub static PRETENDED_NOW: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 mod tests {
@@ -207,6 +265,18 @@ mod tests {
             rewrite("GET /r?u=http://b/ HTTP/1.1"),
             expect("GET /r?u=http://b/ HTTP/1.1")
         );
+    }
+
+    #[test]
+    fn times_can_be_subtracted() {
+        let at = |time: &str| millis(time).unwrap();
+        assert_eq!(at("1970-01-01 00:00:00.000"), 0);
+        assert_eq!(at("2026-12-27 14:32:07.250"), 1_798_381_927_250);
+        assert_eq!(at("2024-03-01 00:00:00") - at("2024-02-29 23:59:59.900"), 100);
+        assert_eq!(clock(at("2026-12-27 14:32:07.250"), true), "14:32:07");
+        assert_eq!(clock(at("2026-12-27 14:32:07.250"), false), "14:32");
+        assert_eq!(millis("yesterday"), None);
+        assert_eq!(millis("2026-xx-27 14:32:07"), None);
     }
 
     #[test]

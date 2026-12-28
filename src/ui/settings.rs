@@ -1,328 +1,256 @@
-use egui::{Margin, RichText, ScrollArea, Ui};
+use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
-use super::widgets::*;
+use super::kit::*;
 use crate::models::*;
 use crate::proxy::listener::{self, State};
-use crate::proxy::{cert, cert_installer};
-use crate::theme::*;
+use crate::proxy::{cert, cert_installer, filters};
+use crate::theme::Appearance;
 
-pub fn render(ui: &mut Ui, settings: &mut AppSettings) {
-    ScrollArea::vertical()
-        .id_source("settings")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_max_width(920.0);
-            ui.spacing_mut().item_spacing.y = 10.0;
-            listener_section(ui, settings);
-            certificate_section(ui, settings);
-            storage_section(ui, settings);
-            noise_section(ui, settings);
-            match_section(ui, &mut settings.match_rules);
-            header_section(ui, &mut settings.header_injection_rules);
-        });
-}
+const PAD: f32 = 20.0;
+const ROW: f32 = 38.0;
 
-fn section(
-    ui: &mut Ui,
-    title: &str,
-    hint: &str,
-    action: impl FnOnce(&mut Ui),
-    body: impl FnOnce(&mut Ui),
-) {
-    surface().inner_margin(Margin::same(16.0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.horizontal(|ui| {
-            ui.label(strong(title).size(14.5));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
+/// `hidden` counts the requests that each noise filter hides.
+pub fn render(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, hidden: [usize; 3]) {
+    let [left, right] = draggable(ui, "settings", rect, false, -512.0, 470.0);
+    pane(ui, left, "traffic", |ui| {
+        scroll(ui, "settings_left", left, |ui, space| {
+            let mut y = listeners(ui, space, space.top(), settings);
+            y = match_rules(ui, space, line(ui, space, y), &mut settings.match_rules);
+            y = headers(ui, space, line(ui, space, y), &mut settings.header_injection_rules);
+            y = noise(ui, space, line(ui, space, y), settings, hidden);
+            saved_data(ui, space, line(ui, space, y), settings)
         });
-        ui.add(egui::Label::new(muted(hint)).wrap(true));
-        ui.add_space(6.0);
-        body(ui);
+    });
+    pane(ui, right, "computer", |ui| {
+        scroll(ui, "settings_right", right, |ui, space| {
+            let mut y = trust(ui, space, space.top(), settings);
+            y = certificate(ui, space, line(ui, space, y), settings);
+            y = devices(ui, space, line(ui, space, y), settings);
+            appearance(ui, space, line(ui, space, y), settings)
+        });
     });
 }
 
-fn listener_section(ui: &mut Ui, settings: &mut AppSettings) {
-    let mut changed = false;
-    let mut add = false;
-    let mut retry = false;
-    section(
-        ui,
-        "Proxy listeners",
-        "Clients send their traffic to these addresses. Use 0.0.0.0 to accept other devices on your network.",
-        |ui| {
-            let button = secondary(with_icon(icon::PLUS, "Add listener"));
-            add = ui.add(button).clicked();
-        },
-        |ui| {
-            let mut index = 0;
-            let is_only = settings.listeners.len() == 1;
-            settings.listeners.retain_mut(|config| {
-                index += 1;
-                let (row_changed, keep) = listener_row(ui, index, config, is_only);
-                changed |= row_changed || !keep;
-                keep
-            });
-            for config in settings.listeners.iter().filter(|l| l.enabled) {
-                let address = config.address();
-                if let State::Failed(error) = listener::state(config) {
-                    ui.horizontal(|ui| {
-                        let text = format!("Not listening on {address}: {error}");
-                        notice(ui, icon::WARNING, &text, ACCENT_RED);
-                        retry |= ui.add(secondary("Try again")).clicked();
-                    });
-                } else if config.bind_address.trim() == "0.0.0.0" {
-                    let own = format!("{}:{}", listener::get_local_ip(), config.bind_port);
-                    ui.label(muted(format!(
-                        "Other devices can use {own}. Opening it in their browser offers the certificate."
-                    )));
-                }
-            }
-        },
+fn line(ui: &Ui, space: Rect, y: f32) -> f32 {
+    hline(ui, space.x_range(), y);
+    y + 1.0
+}
+
+/// Title and explanation. Returns where the content starts, and whether the
+/// button was clicked.
+fn section(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &str) -> (f32, bool) {
+    let p = pal();
+    let mut width = space.width() - 2.0 * PAD;
+    let mut clicked = false;
+    if !button.is_empty() {
+        let place = Rect::from_min_size(pos2(space.left(), y + 21.0), vec2(space.width() - PAD, 26.0));
+        flow_right(ui, place, 0.0, |ui| {
+            clicked = ui.add(btn(button).icon(icon::PLUS).small()).clicked();
+            width = ui.min_rect().left() - space.left() - PAD - 12.0;
+        });
+    }
+    let title_place = Rect::from_min_size(pos2(space.left() + PAD, y + 10.0), vec2(width, 18.0));
+    cell(ui, title_place, Align::Min, title, font(W::Wide, 13.5), p.t0);
+    if hint.is_empty() {
+        return (y + 38.0, clicked);
+    }
+    let at = pos2(space.left() + PAD, y + 30.4);
+    let height = paragraph(ui, at, width, hint, 12.5, p.t2);
+    (y + 30.4 + height + 8.0, clicked)
+}
+
+/// A row of controls with others at its right end. `right` is drawn first,
+/// from the edge.
+fn controls(ui: &mut Ui, space: Rect, y: f32, right: impl FnOnce(&mut Ui), left: impl FnOnce(&mut Ui, f32)) {
+    let place = Rect::from_min_size(
+        pos2(space.left() + PAD, y),
+        vec2(space.width() - 2.0 * PAD, ROW),
     );
+    let mut end = place.right();
+    flow_right(ui, place, 9.0, |ui| {
+        right(ui);
+        end = ui.min_rect().left();
+    });
+    flow(ui, place, 9.0, |ui| left(ui, end - place.left() - 9.0));
+}
+
+fn trash(ui: &mut Ui, hint: &str) -> bool {
+    ui.add(icon_btn(icon::TRASH).ghost()).on_hover_text(hint).clicked()
+}
+
+fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
+    let p = pal();
+    let hint = "Clients send their traffic to these addresses. Use 0.0.0.0 to accept other devices on your network.";
+    let (mut y, add) = section(ui, space, y, "Proxy listeners", hint, "Add listener");
+    let mut changed = false;
+    let is_only = settings.listeners.len() == 1;
+    let mut remove = None;
+    for (index, config) in settings.listeners.iter_mut().enumerate() {
+        let state = listener::state(config);
+        let is_wide = space.width() > 700.0;
+        controls(
+            ui,
+            space,
+            y,
+            |ui| {
+                if is_only {
+                    ui.add_space(30.0);
+                } else if trash(ui, "Delete listener") {
+                    remove = Some(index);
+                }
+                let (text, color) = match &state {
+                    State::Running => ("Running", p.ok),
+                    State::Failed(_) => ("Failed", p.chart[3]),
+                    State::Off => ("Off", p.line2),
+                };
+                if is_wide {
+                    label(ui, text, W::Regular, 13.0, p.t0);
+                    ui.add_space(-2.0);
+                }
+                dot(ui, color);
+                let place = Rect::from_min_size(pos2(ui.min_rect().left(), y), vec2(14.0, ROW));
+                ui.interact(place, ui.id().with(("state", index)), Sense::hover())
+                    .on_hover_text(text);
+            },
+            |ui, _| {
+                let switch = toggle(ui, &mut config.enabled, false);
+                changed |= switch.on_hover_text("Listen on this address").changed();
+                if is_wide {
+                    muted(ui, "Address");
+                }
+                // Applied when done typing, a half-typed address would only fail.
+                let address = field(if is_wide { 130.0 } else { 104.0 })
+                    .mono()
+                    .hint("127.0.0.1")
+                    .show(ui, &mut config.bind_address);
+                changed |= address.lost_focus();
+                if is_wide {
+                    muted(ui, "Port");
+                }
+                changed |= port(ui, index, &mut config.bind_port);
+                let name = Protocol::ALL[config.protocol as usize].1;
+                pick(ui, ("protocol", index), name, None, false, |ui| {
+                    for (protocol, name, _) in Protocol::ALL {
+                        if item(ui, name, config.protocol == protocol) {
+                            config.protocol = protocol;
+                            changed = true;
+                        }
+                    }
+                })
+                .on_hover_text(Protocol::ALL[config.protocol as usize].2);
+                ui.add_space(6.0);
+                let decrypt = check(ui, &mut config.tls_mitm, if is_wide { "Decrypt TLS" } else { "TLS" });
+                changed |= decrypt
+                    .on_hover_text("Decrypt TLS. Without this HTTPS passes through unread")
+                    .changed();
+            },
+        );
+        y += ROW;
+        if let State::Failed(error) = state {
+            let text = format!("Not listening on {}: {error}", config.address());
+            let at = pos2(space.left() + PAD, y + 2.0);
+            let width = space.width() - 2.0 * PAD - 90.0;
+            let height = notice(ui, at, width, icon::WARNING, &text, status_text(500));
+            let place = Rect::from_min_size(pos2(at.x, at.y), vec2(space.width() - 2.0 * PAD, height));
+            flow_right(ui, place, 0.0, |ui| {
+                changed |= ui.add(btn("Try again").small()).clicked();
+            });
+            y += height + 8.0;
+        }
+    }
+    if let Some(index) = remove {
+        settings.listeners.remove(index);
+        changed = true;
+    }
     if add {
-        let port = settings
-            .listeners
-            .iter()
-            .map(|l| l.bind_port)
-            .max()
-            .unwrap_or(8079);
-        let bind_port = port.checked_add(1).unwrap_or(8080);
+        let used = settings.listeners.iter().map(|l| l.bind_port).max().unwrap_or(8079);
         settings.listeners.push(ProxyListenerConfig {
-            bind_port,
+            bind_port: used.checked_add(1).unwrap_or(8080),
             ..Default::default()
         });
     }
-    if changed || add || retry {
+    if changed || add {
         listener::sync_listeners(&settings.listeners);
     }
+    y + 13.0
 }
 
-/// Returns whether the listener changed and whether to keep it.
-fn listener_row(
-    ui: &mut Ui,
-    index: usize,
-    config: &mut ProxyListenerConfig,
-    is_only: bool,
-) -> (bool, bool) {
-    let mut changed = false;
-    let mut keep = true;
-    ui.horizontal(|ui| {
-        changed |= switch(ui, &mut config.enabled, "", ACCENT_BLUE_FILL)
-            .on_hover_text("Enabled")
-            .changed();
-        ui.label("Address");
-        // Applied when done typing, a half-typed address would only fail.
-        let address = mono_field(ui, &mut config.bind_address, "127.0.0.1", 130.0);
-        changed |= address.lost_focus();
-        ui.label("Port");
-        let port = egui::DragValue::new(&mut config.bind_port).clamp_range(1..=65535);
-        let port = ui.add(port.update_while_editing(false));
-        changed |= port.changed();
-        ui.add_space(10.0);
-        ui.label("Protocol");
-        egui::ComboBox::from_id_source(("listener_protocol", index))
-            .selected_text(Protocol::ALL[config.protocol as usize].1)
-            .show_ui(ui, |ui| {
-                for (protocol, name, hint) in Protocol::ALL {
-                    changed |= ui
-                        .selectable_value(&mut config.protocol, protocol, name)
-                        .on_hover_text(hint)
-                        .changed();
-                }
-            });
-        changed |= checkbox(ui, &mut config.tls_mitm, "Decrypt TLS").changed();
-        ui.add_space(10.0);
-        match listener::state(config) {
-            State::Running => badge(ui, "Running", ACCENT_GREEN),
-            State::Failed(_) => badge(ui, "Failed", ACCENT_RED),
-            State::Off => badge(ui, "Off", TEXT_2),
-        };
-        if !is_only {
-            keep = !icon_button(ui, icon::TRASH, "Delete listener").clicked();
-        }
-    });
-    (changed, keep)
-}
-
-fn certificate_section(ui: &mut Ui, settings: &mut AppSettings) {
-    if let Some(outcome) = cert_installer::take_outcome() {
-        settings.cert_message = Some(outcome);
+/// A port as text that is used once it is complete.
+fn port(ui: &mut Ui, index: usize, port: &mut u16) -> bool {
+    let id = ui.id().with(("port", index));
+    let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| port.to_string());
+    let parsed = text.trim().parse::<u16>().ok().filter(|port| *port > 0);
+    let response = field(62.0)
+        .mono()
+        .hint("8080")
+        .wrong(parsed.is_none())
+        .show(ui, &mut text);
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+        return false;
     }
-    let is_busy = cert_installer::is_running();
-    let authority = cert::authority();
-    section(
-        ui,
-        "CA certificate",
-        "Clients must trust this certificate before AJProxy can show their HTTPS traffic. \
-         The browser opened by AJProxy already does.",
-        |ui| {
-            if authority.is_ok() {
-                badge(ui, "Ready", ACCENT_GREEN);
-            } else {
-                badge(ui, "Not usable", ACCENT_RED);
-            }
-        },
-        |ui| {
-            match &authority {
-                Ok(authority) => {
-                    ui.label(mono(cert::get_cert_path().to_string_lossy()).color(TEXT_2));
-                    let fingerprint = authority.fingerprint().unwrap_or_default();
-                    ui.label(
-                        mono(format!("SHA-256 {fingerprint}"))
-                            .color(TEXT_2)
-                            .size(11.0),
-                    );
+    ui.data_mut(|d| d.remove::<String>(id));
+    let parsed = text.trim().parse::<u16>().ok().filter(|port| *port > 0);
+    match parsed {
+        Some(new) if new != *port => {
+            *port = new;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn used(count: u64) -> String {
+    match count {
+        0 => "Never used".into(),
+        1 => "Used once".into(),
+        n => format!("Used {} times", thousands(n as usize)),
+    }
+}
+
+fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>) -> f32 {
+    let p = pal();
+    let hint = "Rewrites requests on their way to the server.";
+    let (mut y, add) = section(ui, space, y, "Match and replace", hint, "Add rule");
+    let mut changed = add;
+    let mut remove = None;
+    for (index, rule) in rules.iter_mut().enumerate() {
+        let uses = used(filters::uses_of_rule(rule));
+        controls(
+            ui,
+            space,
+            y,
+            |ui| {
+                if trash(ui, "Delete rule") {
+                    remove = Some(index);
                 }
-                Err(error) => {
-                    notice(ui, icon::WARNING, &error.to_string(), ACCENT_RED);
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(!is_busy, |ui| {
-                    let trust = primary(with_icon(icon::SHIELD_CHECK, "Trust on this computer"));
-                    if ui.add(trust).clicked() {
-                        settings.cert_message = None;
-                        cert_installer::start(cert_installer::Action::Trust);
-                    }
-                    if ui.add(secondary("Remove trust")).clicked() {
-                        settings.cert_message = None;
-                        cert_installer::start(cert_installer::Action::Distrust);
+                muted(ui, uses).on_hover_text("Since AJProxy was started");
+            },
+            |ui, width| {
+                let field_width = ((width - 212.0) / 2.0).clamp(90.0, 200.0);
+                changed |= toggle(ui, &mut rule.enabled, false).changed();
+                let kind = rule.match_type.clone();
+                pick(ui, ("match_type", index), &kind, Some(112.0), false, |ui| {
+                    for kind in ["Header", "Request Body", "URL / Path", "Anywhere"] {
+                        if item(ui, kind, rule.match_type == kind) {
+                            rule.match_type = kind.into();
+                            changed = true;
+                        }
                     }
                 });
-                certificate_files(ui, settings);
-            });
-            if is_busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Your system may ask for a password.");
-                });
-            }
-            match &settings.cert_message {
-                Some(Ok(message)) => notice(ui, icon::CHECK, message, ACCENT_GREEN),
-                Some(Err(message)) => notice(ui, icon::WARNING, message, ACCENT_RED),
-                None => {}
-            }
-        },
-    );
-}
-
-fn certificate_files(ui: &mut Ui, settings: &mut AppSettings) {
-    let mut finish = |result: Result<(), Box<dyn std::error::Error>>, done: &str| {
-        settings.cert_message = Some(result.map(|_| done.to_string()).map_err(|e| e.to_string()));
-    };
-    if ui
-        .add(secondary(with_icon(icon::DOWNLOAD_SIMPLE, "Export")))
-        .clicked()
-    {
-        let dialog = rfd::FileDialog::new()
-            .set_file_name("ajproxy_ca.crt")
-            .add_filter("Certificate", &["crt", "pem"]);
-        if let Some(path) = dialog.save_file() {
-            finish(cert::export(&path), "Certificate exported");
-        }
+                let find = field(field_width).mono().hint("Find");
+                changed |= find.show(ui, &mut rule.pattern).changed();
+                glyph_label(ui, icon::ARROW_RIGHT, 13.0, p.t1);
+                let replace = field(field_width).mono().hint("Replace with");
+                changed |= replace.show(ui, &mut rule.action).changed();
+            },
+        );
+        y += ROW;
     }
-    let import = ui
-        .add(secondary("Import"))
-        .on_hover_text("Select a CA certificate together with its private key");
-    if import.clicked() {
-        let dialog = rfd::FileDialog::new()
-            .set_title("Select the certificate and its private key")
-            .add_filter("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
-        if let Some(paths) = dialog.pick_files() {
-            finish(
-                cert::import(&paths),
-                "Certificate imported. Clients have to trust it.",
-            );
-        }
+    if let Some(index) = remove {
+        rules.remove(index);
+        changed = true;
     }
-    ui.menu_button("Create new", |ui| {
-        ui.label(muted("Clients that trust the current certificate"));
-        ui.label(muted("will have to trust the new one."));
-        if ui.add(danger("Replace certificate")).clicked() {
-            finish(
-                cert::create_new(),
-                "New certificate created. Clients have to trust it.",
-            );
-            ui.close_menu();
-        }
-    });
-}
-
-fn storage_section(ui: &mut Ui, settings: &mut AppSettings) {
-    section(
-        ui,
-        "Saved data",
-        "Settings are always saved. Traffic can contain passwords, only your user account can read the files.",
-        |_| {},
-        |ui| {
-            checkbox(ui, &mut settings.keep_traffic, "Keep traffic and open tabs between starts")
-                .on_hover_text("Turning this off deletes the saved files");
-            ui.label(mono(crate::storage::dir().to_string_lossy()).color(TEXT_2));
-        },
-    );
-}
-
-fn noise_section(ui: &mut Ui, settings: &mut AppSettings) {
-    section(
-        ui,
-        "Noise filters",
-        "Matching requests still pass through the proxy. They are hidden from the lists and never held.",
-        |_| {},
-        |ui| {
-            checkbox(ui, &mut settings.filter_scripts_styles_fonts, "Scripts, styles and fonts");
-            checkbox(ui, &mut settings.filter_images_media, "Images and media");
-            checkbox(ui, &mut settings.filter_noisy_domains,
-                "Google, Yandex and Cloudflare challenge domains",
-            );
-        },
-    );
-}
-
-fn match_section(ui: &mut Ui, rules: &mut Vec<InterceptRule>) {
-    let before = rules.len();
-    let mut add = false;
-    let mut changed = false;
-    section(
-        ui,
-        "Match and replace",
-        "Rewrites requests on their way to the server.",
-        |ui| {
-            add = ui
-                .add(secondary(with_icon(icon::PLUS, "Add rule")))
-                .clicked()
-        },
-        |ui| {
-            if rules.is_empty() {
-                ui.label(RichText::new("No rules yet.").color(TEXT_2));
-            }
-            let mut index = 0;
-            rules.retain_mut(|rule| {
-                index += 1;
-                let mut keep = true;
-                ui.horizontal(|ui| {
-                    changed |= checkbox(ui, &mut rule.enabled, "")
-                        .on_hover_text("Enabled")
-                        .changed();
-                    egui::ComboBox::from_id_source(("match_type", index))
-                        .width(120.0)
-                        .selected_text(&rule.match_type)
-                        .show_ui(ui, |ui| {
-                            for kind in ["Header", "Request Body", "URL / Path", "Anywhere"] {
-                                changed |= ui
-                                    .selectable_value(&mut rule.match_type, kind.to_string(), kind)
-                                    .changed();
-                            }
-                        });
-                    changed |= mono_field(ui, &mut rule.pattern, "Find", 250.0).changed();
-                    ui.label(muted(icon::ARROW_RIGHT));
-                    changed |= mono_field(ui, &mut rule.action, "Replace with", 250.0).changed();
-                    keep = !icon_button(ui, icon::TRASH, "Delete rule").clicked();
-                });
-                keep
-            });
-        },
-    );
     if add {
         rules.push(InterceptRule {
             enabled: true,
@@ -331,44 +259,49 @@ fn match_section(ui: &mut Ui, rules: &mut Vec<InterceptRule>) {
             action: String::new(),
         });
     }
-    if changed || rules.len() != before {
+    if changed {
         listener::update_match_rules(rules.clone());
     }
+    y + 13.0
 }
 
-fn header_section(ui: &mut Ui, rules: &mut Vec<HeaderInjectionRule>) {
-    let before = rules.len();
-    let mut add = false;
-    let mut changed = false;
-    section(
-        ui,
-        "Added headers",
-        "Sets a header on every request whose host contains the given text. Use * for all hosts.",
-        |ui| {
-            add = ui
-                .add(secondary(with_icon(icon::PLUS, "Add header")))
-                .clicked()
-        },
-        |ui| {
-            if rules.is_empty() {
-                ui.label(RichText::new("No headers yet.").color(TEXT_2));
-            }
-            rules.retain_mut(|rule| {
-                let mut keep = true;
-                ui.horizontal(|ui| {
-                    changed |= checkbox(ui, &mut rule.enabled, "")
-                        .on_hover_text("Enabled")
-                        .changed();
-                    changed |= mono_field(ui, &mut rule.scope, "* or host", 150.0).changed();
-                    changed |= mono_field(ui, &mut rule.header_name, "Header", 190.0).changed();
-                    ui.label(muted(":"));
-                    changed |= mono_field(ui, &mut rule.header_value, "Value", 270.0).changed();
-                    keep = !icon_button(ui, icon::TRASH, "Delete header").clicked();
-                });
-                keep
-            });
-        },
-    );
+fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule>) -> f32 {
+    let p = pal();
+    let hint = "Sets a header on every request whose host contains the given text. Use * for all hosts.";
+    let (mut y, add) = section(ui, space, y, "Added headers", hint, "Add header");
+    let mut changed = add;
+    let mut remove = None;
+    for (index, rule) in rules.iter_mut().enumerate() {
+        let uses = used(filters::uses_of_header(rule));
+        controls(
+            ui,
+            space,
+            y,
+            |ui| {
+                if trash(ui, "Delete header") {
+                    remove = Some(index);
+                }
+                muted(ui, uses).on_hover_text("Since AJProxy was started");
+            },
+            |ui, width| {
+                let field_width = ((width - 212.0) / 2.0).clamp(90.0, 200.0);
+                changed |= toggle(ui, &mut rule.enabled, false).changed();
+                let host = field(112.0).mono().hint("* or host");
+                changed |= host.show(ui, &mut rule.scope).changed();
+                let name = field(field_width).mono().hint("Header");
+                changed |= name.show(ui, &mut rule.header_name).changed();
+                let (place, _) = ui.allocate_exact_size(vec2(13.0, 18.0), Sense::hover());
+                cell(ui, place.translate(vec2(5.0, 0.0)), Align::Min, ":", font(W::Regular, 13.0), p.t1);
+                let value = field(field_width).mono().hint("Value");
+                changed |= value.show(ui, &mut rule.header_value).changed();
+            },
+        );
+        y += ROW;
+    }
+    if let Some(index) = remove {
+        rules.remove(index);
+        changed = true;
+    }
     if add {
         rules.push(HeaderInjectionRule {
             enabled: true,
@@ -376,7 +309,318 @@ fn header_section(ui: &mut Ui, rules: &mut Vec<HeaderInjectionRule>) {
             ..Default::default()
         });
     }
-    if changed || rules.len() != before {
+    if changed {
         listener::update_header_injection_rules(rules.clone());
     }
+    y + 13.0
+}
+
+fn check_row(ui: &mut Ui, space: Rect, y: f32, add: impl FnOnce(&mut Ui)) -> f32 {
+    let place = Rect::from_min_size(
+        pos2(space.left() + PAD, y),
+        vec2(space.width() - 2.0 * PAD, 27.0),
+    );
+    flow(ui, place, 9.0, add);
+    y + 27.0
+}
+
+fn noise(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings, hidden: [usize; 3]) -> f32 {
+    let hint = "Matching requests still pass through the proxy. They are hidden from the lists and never held.";
+    let (mut y, _) = section(ui, space, y, "Noise filters", hint, "");
+    let filters = [
+        (&mut settings.filter_scripts_styles_fonts, "Scripts, styles and fonts"),
+        (&mut settings.filter_images_media, "Images and media"),
+        (&mut settings.filter_noisy_domains, "Google, Yandex and Cloudflare challenge domains"),
+    ];
+    for ((on, text), hidden) in filters.into_iter().zip(hidden) {
+        y = check_row(ui, space, y, |ui| {
+            check(ui, on, text);
+            if *on && hidden > 0 {
+                muted(ui, format!("{} hidden", thousands(hidden)));
+            }
+        });
+    }
+    y + 13.0
+}
+
+fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
+    let hint = "Traffic can contain passwords. Only your user account can read the files.";
+    let (y, _) = section(ui, space, y, "Saved data", hint, "");
+    let y = check_row(ui, space, y, |ui| {
+        check(ui, &mut settings.keep_traffic, "Keep traffic and open tabs between starts")
+            .on_hover_text("Turning this off deletes the saved files");
+        let place = Rect::from_min_size(pos2(space.left(), y), vec2(space.width() - PAD, 27.0));
+        flow_right(ui, place, 0.0, |ui| {
+            let folder = crate::storage::dir().to_string_lossy().into_owned();
+            let text = format!("{} saved", rounded_size(saved_size(ui)));
+            if text_link(ui, &text)
+                .on_hover_text(format!("In {folder}\nClick to copy the path"))
+                .clicked()
+            {
+                copy(ui, folder, "Path");
+            }
+        });
+    });
+    y + 13.0
+}
+
+fn rounded_size(bytes: u64) -> String {
+    match bytes >> 20 {
+        0 => short_size(bytes as usize),
+        megabytes => format!("{} MB", thousands(megabytes as usize)),
+    }
+}
+
+/// Size of the files with traffic, looked up every few seconds.
+fn saved_size(ui: &Ui) -> u64 {
+    if cfg!(test) {
+        return 24 << 20;
+    }
+    let id = egui::Id::new("saved_size");
+    let now = ui.input(|i| i.time);
+    let known: Option<(f64, u64)> = ui.data(|d| d.get_temp(id));
+    if let Some((_, size)) = known.filter(|(at, _)| now - at < 5.0) {
+        return size;
+    }
+    let files = std::fs::read_dir(crate::storage::dir()).into_iter().flatten().flatten();
+    let size = files
+        .filter_map(|file| file.metadata().ok())
+        .filter(|data| data.is_file())
+        .map(|data| data.len())
+        .sum();
+    ui.data_mut(|d| d.insert_temp(id, (now, size)));
+    size
+}
+
+/// Who trusts the certificate already.
+fn trust(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
+    use cert_installer::Kind;
+
+    let p = pal();
+    if let Some(outcome) = cert_installer::take_outcome() {
+        settings.cert_message = Some(outcome);
+    }
+    let hint = "HTTPS can only be read by clients that trust this certificate.";
+    let (y, _) = section(ui, space, y, "CA certificate", hint, "");
+    let mut y = y + 3.5;
+    let inner = Rect::from_min_max(pos2(space.left() + PAD, y), pos2(space.right() - PAD, y));
+    if let Err(error) = cert::authority() {
+        let text = error.to_string();
+        y += notice(ui, inner.min, inner.width(), icon::WARNING, &text, status_text(500));
+        return y + 17.0;
+    }
+    let is_busy = cert_installer::is_running();
+    let Some(stores) = cert_installer::stores() else {
+        muted_line(ui, inner, y, "Looking who trusts it…");
+        return y + ROW;
+    };
+    for store in &stores {
+        hline(ui, inner.x_range(), y);
+        let line = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), ROW));
+        y += ROW;
+        let (icon, color) = match store.is_trusted() {
+            true => (icon_fill::CHECK_CIRCLE, p.ok),
+            false => (icon_fill::WARNING, status_text(400)),
+        };
+        flow(ui, line, 9.0, |ui| {
+            let (place, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            glyph_fill(ui, place.center(), icon, 18.0, color);
+            strong(ui, store.name());
+            muted(ui, match store.kind {
+                Kind::System => "system store".to_string(),
+                _ => plural(store.profiles, "profile"),
+            });
+        });
+        flow_right(ui, line, 9.0, |ui| {
+            if store.is_trusted() {
+                muted(ui, "Trusted");
+            } else if ui.add(btn("Trust").small().primary().enabled(!is_busy)).clicked() && !is_busy {
+                settings.cert_message = None;
+                cert_installer::start(cert_installer::Action::Trust, Some(store.kind));
+            }
+        });
+    }
+    if is_busy {
+        muted_line(ui, inner, y, "Your system may ask for a password.");
+        y += 30.0;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    if let Some(message) = &settings.cert_message {
+        let (icon, text, color) = match message {
+            Ok(text) => (icon::CHECK_CIRCLE, text, p.ok),
+            Err(text) => (icon::WARNING, text, status_text(500)),
+        };
+        y += notice(ui, pos2(inner.left(), y + 4.0), inner.width(), icon, text, color) + 4.0;
+    }
+    y + 17.0
+}
+
+fn muted_line(ui: &Ui, inner: Rect, y: f32, text: &str) {
+    let place = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 30.0));
+    cell(ui, place, Align::Min, text, font(W::Regular, 12.0), pal().t2);
+}
+
+fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
+    let p = pal();
+    let left = space.left() + PAD;
+    let width = space.width() - 2.0 * PAD;
+    let authority = cert::authority().ok();
+    let place = |x: f32, center: f32| Rect::from_min_size(pos2(left + x, y + center - 9.0), vec2(width - x, 18.0));
+    let mut top = 13.0;
+    if let Some(authority) = authority {
+        let small = font(W::Regular, 12.0);
+        cell(ui, place(0.0, 22.0), Align::Min, "SHA-256 fingerprint", small.clone(), p.t2);
+        #[cfg(not(test))]
+        let print = authority.fingerprint().unwrap_or_default().replace(':', "");
+        #[cfg(test)]
+        let print = "4FA17C0E93D822B65D1FE078C439AA068B52F71D609E33CB1485DA47FE2A916C";
+        let mut end = left;
+        for i in 0..print.len() / 8 {
+            let at = place((i % 4) as f32 * 76.5, 47.7 + (i / 4) as f32 * 23.5);
+            let part = &print[i * 8..i * 8 + 8];
+            end = end.max(cell(ui, at, Align::Min, part, font(W::Mono, 13.0), p.t0).right());
+        }
+        let all = Rect::from_min_max(pos2(left, y + 36.0), pos2(end, y + 82.0));
+        let copied = ui
+            .interact(all, ui.id().with("fingerprint"), Sense::click())
+            .on_hover_cursor(CursorIcon::Copy)
+            .on_hover_text("Click to copy");
+        if copied.clicked() {
+            copy(ui, print.to_string(), "Fingerprint");
+        }
+        let [created, until] = authority.validity();
+        let mut x = 0.0;
+        for (name, date) in [("Created", created), ("Valid until", until)] {
+            let a = cell(ui, place(x, 101.5), Align::Min, name, small.clone(), p.t2);
+            let b = cell(ui, place(x, 118.0), Align::Min, &date, font(W::Regular, 13.0), p.t0);
+            x = a.right().max(b.right()) - left + 26.0;
+        }
+        top = 142.5;
+    }
+
+    let mut finish = |result: Result<(), Box<dyn std::error::Error>>, done: &str| {
+        settings.cert_message = Some(result.map(|()| done.to_string()).map_err(|e| e.to_string()));
+        cert_installer::check_again();
+    };
+    let line = Rect::from_min_size(pos2(left, y + top), vec2(width, 30.0));
+    let mut distrust = false;
+    flow(ui, line, 9.0, |ui| {
+        if ui.add(btn("Export").icon(icon::DOWNLOAD_SIMPLE)).clicked() {
+            let dialog = rfd::FileDialog::new()
+                .set_file_name("ajproxy_ca.crt")
+                .add_filter("Certificate", &["crt", "pem"]);
+            if let Some(path) = dialog.save_file() {
+                finish(cert::export(&path), "Certificate exported");
+            }
+        }
+        let import = ui.add(btn("Import"));
+        if import
+            .on_hover_text("Select a CA certificate together with its private key")
+            .clicked()
+        {
+            let dialog = rfd::FileDialog::new()
+                .set_title("Select the certificate and its private key")
+                .add_filter("Certificate and key", &["crt", "pem", "cer", "der", "key"]);
+            if let Some(paths) = dialog.pick_files() {
+                finish(cert::import(&paths), "Certificate imported. Clients have to trust it.");
+            }
+        }
+        menu(ui, "create", btn("Create new").caret(), |ui| {
+            muted(ui, "Clients that trust the current certificate");
+            muted(ui, "will have to trust the new one.");
+            ui.add_space(6.0);
+            if ui.add(btn("Replace certificate").danger()).clicked() {
+                finish(cert::create_new(), "New certificate created. Clients have to trust it.");
+                close_popup(ui);
+            }
+        });
+        let can_run = !cert_installer::is_running();
+        let button = ui.add(btn("Remove trust").ghost().enabled(can_run));
+        distrust = can_run
+            && button
+                .on_hover_text("Takes the certificate out of the stores above")
+                .clicked();
+    });
+    if distrust {
+        settings.cert_message = None;
+        cert_installer::start(cert_installer::Action::Distrust, None);
+    }
+    y + top + 42.5
+}
+
+fn devices(ui: &mut Ui, space: Rect, y: f32, settings: &AppSettings) -> f32 {
+    let is_open = |l: &&ProxyListenerConfig| {
+        l.enabled && l.bind_address.trim() == "0.0.0.0" && matches!(listener::state(l), State::Running)
+    };
+    let hint = match settings.listeners.iter().find(is_open) {
+        Some(open) => format!(
+            "Set its proxy to {}:{} and open that address in its browser to get the certificate.",
+            listener::get_local_ip(),
+            open.bind_port
+        ),
+        None => "Set its proxy to the listener on 0.0.0.0 and open that address in its browser to get the certificate.".into(),
+    };
+    let (y, _) = section(ui, space, y, "Phone or another device", &hint, "");
+    y + 14.0
+}
+
+fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
+    let p = pal();
+    let (y, _) = section(ui, space, y, "Appearance", "", "");
+    let (dark, light) = (Color32::from_rgb(7, 8, 10), Color32::WHITE);
+    let hex = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    let choices = [
+        (Appearance::Dark, "Dark", dark, None, [0xff7d1f, 0x35a9ff, 0xb3bcc9]),
+        (Appearance::Light, "Light", light, None, [0xd9440a, 0x0060df, 0x36425a]),
+        (Appearance::System, "Like the system", dark, Some(light), [0xff7d1f, 0x0060df, 0x828c9b]),
+    ];
+    for (i, (value, name, left, right, [a, b, text])) in choices.into_iter().enumerate() {
+        let at = pos2(space.left() + PAD + i as f32 * 164.0, y);
+        let card = Rect::from_min_size(at, vec2(150.0, 62.0));
+        let is_on = settings.appearance == value;
+        let rounding = Rounding::same(p.radius);
+        let painter = ui.painter();
+        painter.rect_filled(card, rounding, right.unwrap_or(left));
+        if right.is_some() {
+            let round = Rounding { ne: 0.0, se: 0.0, ..rounding };
+            painter.rect_filled(card.with_max_x(at.x + 58.0), round, left);
+            let corner = [vec2(57.5, 0.0), vec2(80.0, 0.0), vec2(58.0, 62.0), vec2(57.5, 62.0)];
+            let points = corner.map(|c| at + c).to_vec();
+            painter.add(Shape::convex_polygon(points, left, Stroke::NONE));
+        }
+        let half = |on: Color32| mix(on, hex(text), 0.5);
+        for (x, y, width, height, color) in [
+            (10.0, 12.0, 44.0, 5.0, hex(a)),
+            (10.0, 24.0, 60.0, 4.0, half(left)),
+            (10.0, 34.0, 50.0, 4.0, half(left)),
+            (92.0, 12.0, 44.0, 5.0, hex(b)),
+            (92.0, 24.0, 48.0, 4.0, half(right.unwrap_or(left))),
+            (92.0, 34.0, 36.0, 4.0, half(right.unwrap_or(left))),
+        ] {
+            let bar = Rect::from_min_size(at + vec2(x, y), vec2(width, height));
+            painter.rect_filled(bar, Rounding::ZERO, color);
+        }
+        if is_on {
+            let ring = Rounding::same(p.radius + 3.0);
+            painter.rect_stroke(card.expand(3.0), ring, Stroke::new(2.0_f32, p.t0));
+        } else {
+            painter.rect_stroke(card.expand(0.5), rounding, Stroke::new(1.0_f32, p.line2));
+        }
+        let response = ui
+            .interact(card, ui.id().with(name), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let place = Rect::from_min_size(at + vec2(0.0, 69.0), vec2(150.0, 20.0));
+        let choice = flow(ui, place, 0.0, |ui| radio(ui, is_on, name));
+        if response.clicked() || choice.clicked() {
+            settings.appearance = value;
+        }
+    }
+    let y = check_row(ui, space, y + 104.0, |ui| {
+        check(ui, &mut settings.sidebar_collapsed, "Only icons in the navigation");
+        muted(ui, "Ctrl+B");
+    });
+    let version = concat!("AJProxy ", env!("CARGO_PKG_VERSION"));
+    let inner = Rect::from_min_max(pos2(space.left() + PAD, y), pos2(space.right() - PAD, y));
+    muted_line(ui, inner, y + 2.0, version);
+    y + 40.0
 }

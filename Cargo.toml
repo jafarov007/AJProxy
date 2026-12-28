@@ -8,7 +8,6 @@ description = "AJProxy — Professional HTTP Intercepting Proxy"
 eframe = { version = "0.27", default-features = true }
 egui = "0.27"
 egui_extras = { version = "0.27", features = ["all_loaders"] }
-egui-phosphor = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -46,8 +45,34 @@ regex = "1.13.2"
 gtk = "0.18"
 webkit2gtk = "2.0"
 
+[dev-dependencies]
+raster = { path = "tools/raster" }
+
+# egui rounds font sizes and places every letter on a whole pixel. This copy
+# does not, see vendor/epaint/README.md.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
+
 [profile.dev]
 opt-level = 0
+
+[profile.dev.package.egui]
+opt-level = 2
+
+[profile.dev.package.epaint]
+opt-level = 2
+
+[profile.dev.package.ab_glyph]
+opt-level = 2
+
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 2
+
+[profile.dev.package.ttf-parser]
+opt-level = 2
+
+[profile.dev.package.raster]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

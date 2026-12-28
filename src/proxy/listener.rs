@@ -38,7 +38,15 @@ pub enum State {
     Failed(String),
 }
 
+/// Lets the screenshot tests show listeners that do not exist.
+#[cfg(test)]
+pub static PRETEND: AtomicBool = AtomicBool::new(false);
+
 pub fn state(config: &ProxyListenerConfig) -> State {
+    #[cfg(test)]
+    if PRETEND.load(Ordering::Relaxed) {
+        return if config.enabled { State::Running } else { State::Off };
+    }
     let Ok(listeners) = LISTENERS.lock() else {
         return State::Off;
     };
@@ -223,7 +231,12 @@ mod tests {
         config.enabled = false;
         sync_listeners(std::slice::from_ref(&config));
         assert_eq!(state(&config), State::Off);
-        assert!(TcpListener::bind(config.address()).is_ok());
+        // A program that another test starts can hold the port for a moment.
+        let is_free = (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            TcpListener::bind(config.address()).is_ok()
+        });
+        assert!(is_free);
 
         config.enabled = true;
         config.bind_address = "256.1.1.1".into();

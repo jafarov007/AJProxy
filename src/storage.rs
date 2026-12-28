@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -111,9 +112,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Archive<T> {
         }
         let mut file =
             private(OpenOptions::new().read(true).write(true).create(true)).open(&path)?;
-        file.try_lock().map_err(|_| {
-            io::Error::new(io::ErrorKind::WouldBlock, "another AJProxy is using it")
-        })?;
+        lock(&file)?;
         let (records, end) = read_records(&file)?;
         if end == 0 {
             // New, or written by another version.
@@ -189,6 +188,19 @@ impl<T> Drop for Archive<T> {
             let _ = writer.join();
         }
     }
+}
+
+/// A program that starts at this moment holds a copy of every open file until
+/// it runs, and with it the lock of an archive that was just closed. So a
+/// lock counts as taken only when it stays.
+fn lock(file: &File) -> io::Result<()> {
+    for _ in 0..30 {
+        if file.try_lock().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::new(io::ErrorKind::WouldBlock, "another AJProxy is using it"))
 }
 
 fn report(result: io::Result<()>) {
@@ -278,6 +290,23 @@ mod tests {
         assert_eq!(records.len(), 3);
         archive.delete();
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn starting_programs_does_not_block_the_archive() {
+        let path = temporary("lock");
+        std::thread::scope(|scope| {
+            let programs = scope.spawn(|| {
+                for _ in 0..200 {
+                    std::process::Command::new("true").status().unwrap();
+                }
+            });
+            while !programs.is_finished() {
+                drop(Archive::<u32>::open(path.clone()).unwrap());
+            }
+        });
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use rhai::{Engine, Scope, AST};
 
@@ -16,12 +17,12 @@ use crate::net::message::Request;
 use api::Message;
 
 const BUILT_IN: [(&str, &str); 3] = [
+    ("no-cache", include_str!("built_in/no-cache.rhai")),
+    ("secrets", include_str!("built_in/secrets.rhai")),
     (
         "security-headers",
         include_str!("built_in/security-headers.rhai"),
     ),
-    ("secrets", include_str!("built_in/secrets.rhai")),
-    ("no-cache", include_str!("built_in/no-cache.rhai")),
 ];
 const TEMPLATE: &str = include_str!("built_in/template.rhai");
 const MAX_FINDINGS: usize = 2_000;
@@ -50,7 +51,7 @@ pub struct Extension {
 }
 
 impl Extension {
-    fn new(id: &str, source: &str, is_built_in: bool) -> Self {
+    pub fn new(id: &str, source: &str, is_built_in: bool) -> Self {
         // `// name: Example` at the top of the file.
         let info = |key: &str| {
             source
@@ -118,6 +119,14 @@ pub struct Output {
     pub log: Vec<(String, String)>,
     /// The last error of each extension while it was running.
     pub errors: HashMap<String, String>,
+    /// How much each extension had to do since the start.
+    pub usage: HashMap<String, Usage>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Usage {
+    pub messages: usize,
+    pub time: Duration,
 }
 
 static ACTIVE: RwLock<Vec<Arc<Extension>>> = RwLock::new(Vec::new());
@@ -216,8 +225,13 @@ fn call(
         return false;
     };
     api::set_context(&extension.name, entry);
+    let started = Instant::now();
     let result = engine().call_fn::<rhai::Dynamic>(&mut Scope::new(), script, function, args);
+    let time = started.elapsed();
     let mut output = output();
+    let usage = output.usage.entry(extension.id.clone()).or_default();
+    usage.messages += 1;
+    usage.time += time;
     match result {
         Ok(_) => {
             output.errors.remove(&extension.id);

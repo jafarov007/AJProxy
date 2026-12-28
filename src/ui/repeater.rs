@@ -1,13 +1,24 @@
-use egui::{Key, Modifiers, Ui};
+use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
+use std::sync::Arc;
 
-use super::widgets::*;
+use super::intercept::draft_edit;
+use super::kit::*;
+use super::syntax::Language;
+use crate::changes::Change;
+use crate::codec::json;
 use crate::models::*;
+use crate::net::message::message_text;
+use crate::net::Draft;
 use crate::repeater::{as_curl, InFlight};
-use crate::theme::*;
+use crate::targets;
+
+/// More would only fill the memory. The first one always stays.
+const MAX_SENDS: usize = 200;
 
 /// Returns a request when the user sends it to Intruder.
 pub fn render(
     ui: &mut Ui,
+    rect: Rect,
     tabs: &mut Vec<RepeaterTab>,
     active: &mut usize,
 ) -> Option<OutgoingRequest> {
@@ -15,49 +26,29 @@ pub fn render(
         tabs.push(RepeaterTab::blank(1));
     }
     *active = (*active).min(tabs.len() - 1);
+    tabs.iter_mut().for_each(receive);
 
-    strip(ui, tabs, active);
-    ui.add_space(4.0);
-
-    for tab in tabs.iter_mut() {
-        receive(tab);
-    }
+    let parts = split_y(rect, &[88.0, 0.0], pal().gap);
+    let (top, rest) = (parts[0], parts[1]);
+    let mut to_intruder = false;
+    pane(ui, top, "target", |ui| {
+        let (strip, bar) = top.split_top_bottom_at_y(top.top() + 42.0);
+        tab_strip(ui, strip, tabs, active);
+        hline(ui, bar.x_range(), bar.top());
+        to_intruder = target_bar(ui, bar, &mut tabs[*active]);
+    });
 
     let tab = &mut tabs[*active];
-    let mut to_intruder = false;
-    target_bar(ui, tab, &mut to_intruder);
-    ui.add_space(2.0);
-
-    let RepeaterTab {
-        draft,
-        fix_content_length,
-        in_flight,
-        answer,
-        ..
-    } = &mut *tab;
-    split(
-        ui,
-        "repeater_split",
-        |ui| {
-            pane_with(
-                ui,
-                "Request",
-                draft,
-                |ui, draft| {
-                    if icon_button(ui, icon::COPY, "Copy request").clicked() {
-                        copy(ui, draft.text.clone(), "Request");
-                    }
-                    checkbox(ui, fix_content_length, "Update Content-Length");
-                },
-                |ui, draft| draft_edit(ui, "repeater_request", draft),
-            );
-        },
-        |ui| response_pane(ui, in_flight, answer),
-    );
+    let [left, rest] = draggable(ui, "repeater_sends", rest, false, 286.0, 220.0);
+    let [middle, right] = draggable(ui, "repeater", rest, false, 0.5, 260.0);
+    pane(ui, left, "sends", |ui| sends(ui, left, tab));
+    pane(ui, middle, "request", |ui| request(ui, middle, tab));
+    pane(ui, right, "response", |ui| response(ui, right, tab));
 
     to_intruder.then(|| OutgoingRequest {
         target: tab.target(),
         draft: tab.draft.clone(),
+        entry: None,
     })
 }
 
@@ -67,108 +58,79 @@ fn receive(tab: &mut RepeaterTab) {
     };
     tab.in_flight = None;
     let duration_ms = reply.duration.as_millis() as u64;
-    tab.answer = Some(match reply.result {
-        Ok(response) => RepeaterAnswer {
-            text: message_text(&response.head, &response.body),
-            status: response.status(),
-            size: response.body.len(),
-            duration_ms,
-            is_error: false,
-        },
-        Err(error) => RepeaterAnswer {
-            text: error,
-            status: 0,
-            size: 0,
-            duration_ms,
-            is_error: true,
-        },
+    let answer = match reply.result {
+        Ok(response) => {
+            let text = message_text(&response.head, &response.body);
+            RepeaterAnswer {
+                indented: json::indent_message(&text),
+                text,
+                status: response.status(),
+                size: response.body.len(),
+                duration_ms,
+                is_error: false,
+            }
+        }
+        Err(error) => RepeaterAnswer::failed(error, duration_ms),
+    };
+    if let Some(send) = tab.sends.last_mut() {
+        send.answer = Some(answer);
+    }
+}
+
+fn send(ui: &Ui, tab: &mut RepeaterTab) {
+    let ctx = ui.ctx().clone();
+    let target = tab.target();
+    let mut draft = tab.draft.clone();
+    let mut request = draft.to_request();
+    if tab.fix_content_length {
+        request.fix_content_length();
+        // The number on screen follows the one that is sent.
+        if draft.binary_body.is_none() {
+            draft = Draft::new(&request.head, &request.body);
+            tab.draft = draft.clone();
+        }
+    }
+    targets::note_test(&target, request.target());
+    let flight = InFlight::send(target, &draft, tab.fix_content_length, move || {
+        ctx.request_repaint()
     });
+    let number = tab.sends.last().map_or(1, |s| s.number + 1);
+    tab.sends.push(RepeaterSend {
+        number,
+        draft,
+        target: tab.target().url(),
+        answer: None,
+    });
+    if tab.sends.len() > MAX_SENDS {
+        tab.sends.remove(1);
+    }
+    tab.shown = Some(number);
+    tab.unsent = None;
+    tab.in_flight = Some(flight);
 }
 
-fn response_pane(ui: &mut Ui, in_flight: &mut Option<InFlight>, answer: &Option<RepeaterAnswer>) {
-    pane(
-        ui,
-        "Response",
-        |ui| {
-            let Some(answer) = answer
-                .as_ref()
-                .filter(|a| !a.is_error && in_flight.is_none())
-            else {
-                return;
-            };
-            if icon_button(ui, icon::COPY, "Copy response").clicked() {
-                copy(ui, answer.text.clone(), "Response");
-            }
-            ui.label(muted(format!("{} ms", answer.duration_ms)));
-            ui.label(muted(format_size(answer.size)));
-            badge(ui, &answer.status.to_string(), status_color(answer.status));
-        },
-        |ui| match (&in_flight, answer) {
-            (Some(flight), _) => {
-                let waited = format!("{} s", flight.started.elapsed().as_secs());
-                empty_state(ui, icon::HOURGLASS, "Waiting for the response", &waited);
-            }
-            (None, Some(answer)) if answer.is_error => {
-                empty_state(ui, icon::WARNING, "The request failed", &answer.text);
-            }
-            (None, Some(answer)) => {
-                code_view(ui, "repeater_response", &answer.text);
-            }
-            (None, None) => empty_state(
-                ui,
-                icon::PAPER_PLANE_TILT,
-                "No response yet",
-                "Set the target and press Send, or Ctrl+Enter.",
-            ),
-        },
-    );
-}
-
-fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
+fn tab_strip(ui: &mut Ui, rect: Rect, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
     let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
     let count = tabs.len();
     let mut swap = None;
     let mut close = None;
-    let result = tab_strip(ui, "repeater_tabs", &names, *active, |ui, i| {
-        ui.set_min_width(200.0);
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            field(ui, &mut tabs[i].name, "", 140.0);
-        });
-        ui.separator();
-        if ui.button(with_icon(icon::COPY, "Copy request")).clicked() {
+    let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(10.0, 0.0));
+    let result = super::kit::tabs(ui, space, "repeater_tabs", &names, *active, |ui, i| {
+        rename(ui, &mut tabs[i].name);
+        if item_icon(ui, icon::COPY, "Copy request", "") {
             copy(ui, tabs[i].draft.text.clone(), "Request");
-            ui.close_menu();
         }
-        if ui
-            .button(with_icon(icon::TERMINAL_WINDOW, "Copy as cURL"))
-            .clicked()
-        {
-            copy(
-                ui,
-                as_curl(&tabs[i].target(), &tabs[i].draft),
-                "cURL command",
-            );
-            ui.close_menu();
+        if item_icon(ui, icon::TERMINAL_WINDOW, "Copy as cURL", "") {
+            copy(ui, as_curl(&tabs[i].target(), &tabs[i].draft), "cURL command");
         }
-        ui.separator();
-        if ui
-            .add_enabled(i > 0, egui::Button::new("Move left"))
-            .clicked()
-        {
+        if i > 0 && item_icon(ui, icon::ARROW_LEFT, "Move left", "") {
             swap = Some((i, i - 1));
-            ui.close_menu();
         }
-        if ui
-            .add_enabled(i + 1 < count, egui::Button::new("Move right"))
-            .clicked()
-        {
+        if i + 1 < count && item_icon(ui, icon::ARROW_RIGHT, "Move right", "") {
             swap = Some((i, i + 1));
-            ui.close_menu();
         }
-        if ui.button("Close").clicked() {
+        if item_icon(ui, icon::X, "Close", "") {
             close = Some(i);
-            ui.close_menu();
         }
     });
 
@@ -176,7 +138,7 @@ fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
         *active = i;
     }
     if result.add {
-        tabs.push(RepeaterTab::blank(tabs.len() + 1));
+        tabs.push(RepeaterTab::blank(free_number(tabs)));
         *active = tabs.len() - 1;
     }
     if let Some((from, to)) = swap {
@@ -199,60 +161,320 @@ fn strip(ui: &mut Ui, tabs: &mut Vec<RepeaterTab>, active: &mut usize) {
     }
 }
 
-fn target_bar(ui: &mut Ui, tab: &mut RepeaterTab, to_intruder: &mut bool) {
-    ui.horizontal(|ui| {
-        if segmented(ui, &mut tab.is_tls, &[(true, "HTTPS"), (false, "HTTP")]) {
+fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
+    let mut to_intruder = false;
+    let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max);
+    flow(ui, left, 7.0, |ui| {
+        if seg(ui, &mut tab.is_tls, &[(true, "HTTPS"), (false, "HTTP")], false) {
             tab.target_port = if tab.is_tls { "443" } else { "80" }.into();
         }
-        mono_field(ui, &mut tab.target_host, "example.com", 280.0);
-        ui.label(muted(":"));
-        mono_field(ui, &mut tab.target_port, "443", 52.0);
+        let width = (rect.width() - 740.0).clamp(150.0, 300.0);
+        field(width)
+            .mono()
+            .hint("example.com")
+            .show(ui, &mut tab.target_host);
+        let is_port = tab.target_port.trim().parse::<u16>().is_ok();
+        field(58.0)
+            .mono()
+            .hint("443")
+            .wrong(!is_port)
+            .show(ui, &mut tab.target_port);
 
         // The request line decides, so that both always say the same.
         let before = protocol(&tab.draft.text).to_string();
-        let mut chosen = before.clone();
-        egui::ComboBox::from_id_source("repeater_protocol")
-            .width(92.0)
-            .selected_text(&before)
-            .show_ui(ui, |ui| {
-                for version in ["HTTP/1.1", "HTTP/2", "HTTP/3"] {
-                    ui.selectable_value(&mut chosen, version.to_string(), version);
+        pick(ui, "protocol", &before, None, false, |ui| {
+            for version in ["HTTP/1.1", "HTTP/2", "HTTP/3"] {
+                if item(ui, version, version == before) {
+                    set_protocol(&mut tab.draft.text, version);
                 }
-            });
-        if chosen != before {
-            set_protocol(&mut tab.draft.text, &chosen);
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if tab.in_flight.is_some() {
-                if ui.add(danger(with_icon(icon::X, "Cancel"))).clicked() {
-                    tab.in_flight = None;
-                }
-            } else {
-                let ready = !tab.target_host.trim().is_empty();
-                let send = ui
-                    .add_enabled(ready, primary(with_icon(icon::PAPER_PLANE_RIGHT, "Send")))
-                    .on_hover_text("Ctrl+Enter")
-                    .on_disabled_hover_text("Enter a host first");
-                let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-                if send.clicked() || (shortcut && ready) {
-                    let ctx = ui.ctx().clone();
-                    tab.in_flight = Some(InFlight::send(
-                        tab.target(),
-                        &tab.draft,
-                        tab.fix_content_length,
-                        move || ctx.request_repaint(),
-                    ));
-                }
-            }
-            if ui
-                .add(secondary(with_icon(icon::CROSSHAIR, "Intruder")))
-                .clicked()
-            {
-                *to_intruder = true;
             }
         });
+        ui.add_space(8.0);
+        check(ui, &mut tab.fix_content_length, "Update Content-Length");
     });
+    let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
+    flow_right(ui, right, 7.0, |ui| {
+        if tab.in_flight.is_some() {
+            if ui.add(btn("Cancel").icon(icon::X).danger()).clicked() {
+                tab.in_flight = None;
+                if let Some(send) = tab.sends.last_mut() {
+                    send.answer = Some(RepeaterAnswer::failed("cancelled".into(), 0));
+                }
+            }
+        } else {
+            let ready = !tab.target_host.trim().is_empty();
+            let button = btn("Send").icon(icon::PAPER_PLANE_RIGHT).primary();
+            let response = ui
+                .add(button.enabled(ready))
+                .on_hover_text(if ready { "Ctrl+Enter" } else { "Enter a host first" });
+            let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+            if ready && (response.clicked() || shortcut) {
+                send(ui, tab);
+            }
+        }
+        to_intruder = ui.add(btn("Intruder").icon(icon::CROSSHAIR)).clicked();
+    });
+    to_intruder
+}
+
+/// What a send differs in from the one that all are compared with.
+struct Line {
+    old: String,
+    new: String,
+    note: String,
+}
+
+fn describe(changes: &[Change]) -> Line {
+    let name = |change: &Change| match change.name.as_str() {
+        "" => "text".to_string(),
+        name => name.to_string(),
+    };
+    let first = &changes[0];
+    let (old, new) = match (first.old.as_str(), first.new.as_str()) {
+        (_, "") => (String::new(), "removed".to_string()),
+        ("", new) => (String::new(), format!("+ {new}")),
+        (old, new) => {
+            let unquoted = |text: &str| text.trim_matches('"').to_string();
+            (unquoted(old), unquoted(new))
+        }
+    };
+    let note = match changes {
+        [one] => name(one),
+        [a, b] => format!("{} and {}", name(a), name(b)),
+        [a, rest @ ..] => format!("{} and {} more", name(a), rest.len()),
+        [] => unreachable!(),
+    };
+    Line { old, new, note }
+}
+
+fn line(ui: &Ui, tab: &RepeaterTab, send: &RepeaterSend) -> Line {
+    let plain = |new: &str, note: String| Line {
+        old: String::new(),
+        new: new.into(),
+        note,
+    };
+    let base = tab.against.and_then(|number| tab.find(number));
+    let base = match base {
+        Some(base) if base.number != send.number => Some((&base.draft.text, Some(&base.target))),
+        // The first one is compared with the traffic it comes from.
+        _ => tab.origin.as_ref().map(|(_, text)| (text, None)),
+    };
+    let Some((base, target)) = base else {
+        let request = send.draft.to_request();
+        return plain(request.method(), request.target().to_string());
+    };
+    if target.is_some_and(|target| *target != send.target) {
+        return plain(&send.target, "target".into());
+    }
+    let changes = compare(ui, base, &send.draft.text, true);
+    match (changes.as_slice(), &tab.origin, tab.against) {
+        ([], Some((id, _)), _) if target.is_none() => plain("as captured", format!("Request {id}")),
+        ([], _, Some(number)) => plain("no change", format!("same as send {number}")),
+        ([], ..) => plain("no change", String::new()),
+        (changes, ..) => describe(changes),
+    }
+}
+
+fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
+    let p = pal();
+    let rest = header(ui, rect, "Sends", Tone::Plain, |ui| {
+        let button = btn("Copy as cURL").icon(icon::TERMINAL_WINDOW).small();
+        if ui.add(button.ghost()).clicked() {
+            copy(ui, as_curl(&tab.target(), &tab.draft), "cURL command");
+        }
+    });
+    if tab.sends.is_empty() {
+        let hint = "Every send is kept here with what you changed, so you can go back to it.";
+        return empty(ui, rest, icon::PAPER_PLANE_TILT, "Nothing sent yet", hint);
+    }
+    let mut show = None;
+    let extra = usize::from(tab.unsent.is_some());
+    rows(ui, "sends", rest, 53.0, tab.sends.len() + extra, |ui, i, at| {
+        let is_unsent = i < extra;
+        let send = (!is_unsent).then(|| &tab.sends[tab.sends.len() - 1 - (i - extra)]);
+        let number = send.map(|s| s.number);
+        let response = row(ui, ("send", number), at, number.is_some() && tab.shown == number);
+        if i > 0 {
+            hline(ui, at.x_range(), at.top());
+        }
+        if response.clicked() {
+            show = Some(number);
+        }
+        let half = |from: f32, to: f32, y: f32| {
+            Rect::from_min_max(pos2(from, at.top() + y), pos2(to, at.top() + y + 18.0))
+        };
+        let (left, right) = (at.left() + 18.0, at.right() - 14.0);
+        let text = number.map_or("•".to_string(), |n| n.to_string());
+        let end = cell(ui, half(left, right, 9.0), Align::Min, &text, font(W::Mono, 12.5), p.t2);
+        let left = end.right().max(left + 7.0) + 11.0;
+        let Some(send) = send else {
+            cell(ui, half(left, right, 9.0), Align::Min, "not sent yet", font(W::Mono, 12.5), p.t0);
+            let note = "your last edits";
+            cell(ui, half(left, right, 27.0), Align::Min, note, font(W::Regular, 12.0), p.t2);
+            return;
+        };
+        let (answer, detail, color) = match &send.answer {
+            None => ("…".to_string(), "waiting".to_string(), p.t2),
+            Some(a) if a.is_error => ("none".into(), short_duration(a.duration_ms), status_text(0)),
+            Some(a) => (
+                status_label(a.status),
+                format!("{}, {}", short_size(a.size), short_duration(a.duration_ms)),
+                status_text(a.status),
+            ),
+        };
+        let a = cell(ui, half(left, right, 9.0), Align::Max, &answer, font(W::MonoBold, 12.5), color);
+        let b = cell(ui, half(left, right, 27.0), Align::Max, &detail, font(W::Regular, 12.0), p.t2);
+        let line = line(ui, tab, send);
+        let mut x = left;
+        if !line.old.is_empty() {
+            let room = half(x, a.left() - 11.0, 9.0);
+            let old = layout_cut(ui, &line.old, font(W::Mono, 12.5), p.t0, room.width() * 0.6);
+            let at = pos2(x, room.center().y - old.size().y / 2.0);
+            x += old.size().x;
+            let y = room.center().y;
+            ui.painter().galley(at, old, p.t0);
+            ui.painter()
+                .hline(at.x..=x, y, Stroke::new(1.0_f32, p.t0));
+            x += 7.5;
+        }
+        cell(ui, half(x, a.left() - 11.0, 9.0), Align::Min, &line.new, font(W::Mono, 12.5), p.t0);
+        cell(ui, half(left, b.left() - 11.0, 27.0), Align::Min, &line.note, font(W::Regular, 12.0), p.t2);
+    });
+    match show {
+        Some(Some(number)) if tab.shown != Some(number) => {
+            // Edits that were not sent are kept.
+            let is_edited = tab
+                .shown
+                .and_then(|shown| tab.find(shown))
+                .is_some_and(|s| s.draft != tab.draft);
+            if is_edited {
+                tab.unsent = Some(tab.draft.clone());
+            }
+            if let Some(send) = tab.find(number) {
+                tab.draft = send.draft.clone();
+                tab.shown = Some(number);
+            }
+        }
+        Some(None) => {
+            if let Some(draft) = tab.unsent.take() {
+                tab.draft = draft;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compare(ui: &Ui, old: &str, new: &str, is_request: bool) -> Arc<Vec<Change>> {
+    changes_between(ui, old, new, if is_request { Compared::Request } else { Compared::Response })
+}
+
+fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
+    let base = tab.against.and_then(|number| tab.find(number));
+    let changes = match base {
+        Some(base) => compare(ui, &base.draft.text, &tab.draft.text, true),
+        None => Default::default(),
+    };
+    let text = base.map(|base| format!("compared with send {}", base.number));
+    let rest = header(ui, rect, "Request", Tone::Request, |ui| {
+        let button = ui.add(icon_btn(icon::COPY).small().ghost());
+        if button.on_hover_text("Copy request").clicked() {
+            copy(ui, tab.draft.text.clone(), "Request");
+        }
+        seg(ui, &mut tab.as_hex, &[(false, "Text"), (true, "Hex")], true);
+        if let (Some(text), false) = (text, changes.is_empty()) {
+            muted(ui, text);
+        }
+    });
+    let notes = Notes::of(&changes, Tone::Request);
+    draft_edit(ui, rest, "repeater_request", &mut tab.draft, tab.as_hex, &notes);
+}
+
+fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
+    let shown = tab.shown.and_then(|number| tab.find(number));
+    let base = tab
+        .against
+        .filter(|number| Some(*number) != tab.shown)
+        .and_then(|number| tab.find(number))
+        .and_then(|send| Some((send.number, send.answer.as_ref()?)))
+        .filter(|(_, answer)| !answer.is_error);
+    let answer = shown.and_then(|s| s.answer.as_ref());
+    let text = |answer: &RepeaterAnswer| match (&answer.indented, tab.is_raw) {
+        (Some(text), false) => text.clone(),
+        _ => answer.text.clone(),
+    };
+    let mut against = tab.against;
+    let mut is_raw = tab.is_raw;
+    let rest = header(ui, rect, "Response", Tone::Response, |ui| {
+        if let Some(answer) = answer.filter(|a| !a.is_error) {
+            let button = ui.add(icon_btn(icon::COPY).small().ghost());
+            if button.on_hover_text("Copy response").clicked() {
+                copy(ui, answer.text.clone(), "Response");
+            }
+            if answer.indented.is_some() {
+                let button = ui.add(icon_btn(icon::BRACKETS_CURLY).small().ghost());
+                let hint = if is_raw { "Indent JSON" } else { "Show JSON as it was sent" };
+                if button.on_hover_text(hint).clicked() {
+                    is_raw = !is_raw;
+                }
+            }
+        }
+        if tab.sends.len() > 1 {
+            let title = match against {
+                Some(number) => format!("Against send {number}"),
+                None => "Compare".to_string(),
+            };
+            menu(ui, "against", btn(title).small().caret(), |ui| {
+                if item(ui, "Nothing", against.is_none()) {
+                    against = None;
+                }
+                for send in tab.sends.iter().rev().take(30) {
+                    let text = format!("Send {}", send.number);
+                    if item(ui, &text, against == Some(send.number)) {
+                        against = Some(send.number);
+                    }
+                }
+            });
+        }
+        if let Some(answer) = answer.filter(|a| !a.is_error) {
+            let text = format!("{}, {}", format_size(answer.size), short_duration(answer.duration_ms));
+            // The status matters more where there is no room for both.
+            if ui.available_width() > 150.0 {
+                muted(ui, text);
+            }
+            status_in_row(ui, answer.status);
+        }
+    });
+    match (shown, answer) {
+        (Some(_), None) => {
+            let waited = tab.in_flight.as_ref().map_or(0, |f| f.started.elapsed().as_secs());
+            empty(ui, rest, icon::HOURGLASS, "Waiting for the response", &format!("{waited} s"));
+        }
+        (_, Some(answer)) if answer.is_error => {
+            empty(ui, rest, icon::WARNING, "The request failed", &answer.text);
+        }
+        (_, Some(answer)) => {
+            let new = text(answer);
+            let notes = match base {
+                Some((_, base)) => {
+                    Notes::of(&compare(ui, &text(base), &new, false), Tone::Response)
+                }
+                None => Notes::default(),
+            };
+            code_view(ui, rest, "repeater_response", &new, Language::Http, &notes);
+        }
+        (None, None) => {
+            let hint = "Set the target and press Send, or Ctrl+Enter.";
+            empty(ui, rest, icon::PAPER_PLANE_TILT, "No response yet", hint);
+        }
+    }
+    tab.against = against;
+    tab.is_raw = is_raw;
+}
+
+/// For the name of a new tab, so that no two are called the same.
+fn free_number(tabs: &[RepeaterTab]) -> usize {
+    let is_free = |number: &usize| tabs.iter().all(|tab| tab.name != format!("Request {number}"));
+    (tabs.len() + 1..).find(is_free).unwrap_or(1)
 }
 
 /// The version at the end of the request line.
@@ -270,6 +492,24 @@ fn set_protocol(request: &mut String, protocol: &str) {
     }
 }
 
+/// A short name for a request, such as `Refund 1042` for
+/// `/api/orders/1042/refund`.
+pub fn tab_name(path: &str, host: &str) -> String {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let is_id = |part: &&&str| crate::insight::is_id(part);
+    let Some(name) = parts.iter().rev().find(|part| !is_id(part)) else {
+        return host.to_string();
+    };
+    let mut letters = name.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    let name = format!("{}{}", first.unwrap_or_default(), letters.as_str());
+    match parts.iter().rev().find(is_id) {
+        Some(id) if id.len() <= 8 => format!("{name} {id}"),
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +520,30 @@ mod tests {
         set_protocol(&mut request, "HTTP/2");
         assert_eq!(request, "GET /a HTTP/2\r\nX: HTTP/1.1\r\n\r\nbody HTTP/1.1");
         assert_eq!(protocol(&request), "HTTP/2");
+    }
+
+    #[test]
+    fn tabs_are_named_after_the_path() {
+        assert_eq!(tab_name("/api/orders/1042/refund?x=1", "a"), "Refund 1042");
+        assert_eq!(tab_name("/oauth/token", "a"), "Token");
+        assert_eq!(tab_name("/", "a.test"), "a.test");
+    }
+
+    #[test]
+    fn a_send_is_described_by_its_changes() {
+        let old = "POST /orders/1 HTTP/2\r\nCookie: a=b\r\n\r\n{\n  \"x\": \"EUR\"\n}";
+        let line = |new: &str| {
+            let line = describe(&crate::changes::of_request(old, new));
+            [line.old, line.new, line.note]
+        };
+        assert_eq!(line(&old.replace("EUR", "USD")), ["EUR", "USD", "x"]);
+        assert_eq!(
+            line(&old.replace("Cookie: a=b\r\n", "")),
+            ["", "removed", "Cookie header"]
+        );
+        assert_eq!(
+            line(&old.replace("EUR", "USD").replace("/1", "/2")),
+            ["1", "2", "order in the path and x"]
+        );
     }
 }

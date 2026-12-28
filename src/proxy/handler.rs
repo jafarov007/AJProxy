@@ -469,6 +469,7 @@ fn hold(entry: &HttpEntry, response_status: Option<u16>, draft: Draft) -> Interc
         response_status,
         draft,
         responder: Arc::new(Mutex::new(Some(sender))),
+        since: std::time::Instant::now(),
     };
     if let Ok(mut queue) = PENDING_INTERCEPTS.lock() {
         queue.push(pending);

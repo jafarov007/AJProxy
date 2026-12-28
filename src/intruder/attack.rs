@@ -57,7 +57,7 @@ impl Plan {
 
     /// The payload of each position in request number `index`. Requests are
     /// computed one by one, since combinations quickly run into millions.
-    fn selection(&self, index: usize) -> Vec<Option<&str>> {
+    pub fn payloads_of(&self, index: usize) -> Vec<Option<&str>> {
         let at = |position: usize, i: usize| self.payloads[position].get(i).map(String::as_str);
         let positions = 0..self.payloads.len();
         match self.kind {
@@ -96,25 +96,8 @@ impl Plan {
         }
     }
 
-    pub fn label(&self, index: usize) -> String {
-        let selection = self.selection(index);
-        match self.kind {
-            AttackType::Sniper => selection
-                .iter()
-                .enumerate()
-                .find_map(|(i, payload)| Some(format!("[{}] {}", i + 1, (*payload)?)))
-                .unwrap_or_default(),
-            AttackType::BatteringRam => selection[0].unwrap_or_default().to_string(),
-            _ => selection
-                .iter()
-                .map(|p| p.unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join(" | "),
-        }
-    }
-
     pub fn request(&self, index: usize) -> Draft {
-        let selection = self.selection(index);
+        let selection = self.payloads_of(index);
         let (head, _) = split_text(&self.template.text);
         let form = header(head, "content-type")
             .is_some_and(|t| t.to_lowercase().contains("x-www-form-urlencoded"));
@@ -154,7 +137,8 @@ fn url_encode(text: &str) -> String {
 
 pub struct Outcome {
     pub index: usize,
-    pub label: String,
+    /// What each position was filled with.
+    pub payloads: Vec<Option<String>>,
     pub request: Draft,
     pub result: Result<Response, String>,
     pub duration: Duration,
@@ -169,13 +153,12 @@ pub struct Attack {
 
 impl Attack {
     pub fn start(
-        plan: Plan,
+        plan: Arc<Plan>,
         workers: usize,
         delay: Duration,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let total = plan.len();
-        let plan = Arc::new(plan);
         let stop = Arc::new(AtomicBool::new(false));
         let next = Arc::new(AtomicUsize::new(0));
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -193,6 +176,18 @@ impl Attack {
             total,
             outcomes,
             stop,
+        }
+    }
+
+    /// One that never sends anything, for the screenshot tests.
+    #[cfg(test)]
+    pub fn idle(total: usize) -> Self {
+        let (sender, outcomes) = channel();
+        std::mem::forget(sender);
+        Self {
+            total,
+            outcomes,
+            stop: Default::default(),
         }
     }
 
@@ -238,7 +233,7 @@ fn work(
             .map_err(|e| e.to_string());
         let outcome = Outcome {
             index,
-            label: plan.label(index),
+            payloads: plan.payloads_of(index).into_iter().map(|p| p.map(String::from)).collect(),
             request: Draft::new(&request.head, &request.body),
             result,
             duration: started.elapsed(),
@@ -323,7 +318,7 @@ mod tests {
                 "/?a=y&b=r"
             ]
         );
-        assert_eq!(bomb.label(4), "y | q");
+        assert_eq!(bomb.payloads_of(4), [Some("y"), Some("q")]);
         assert_eq!(plan(AttackType::ClusterBomb, &[&["x"], &[]]).len(), 0);
     }
 
@@ -348,7 +343,7 @@ mod tests {
         let (target, requests) = serve(vec![vec![OK; 4]]);
         let mut plan = plan(AttackType::ClusterBomb, &[&["x", "y"], &["p", "q"]]);
         plan.target = target;
-        let attack = Attack::start(plan, 1, Duration::ZERO, || {});
+        let attack = Attack::start(Arc::new(plan), 1, Duration::ZERO, || {});
         let mut done = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

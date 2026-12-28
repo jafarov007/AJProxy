@@ -2,8 +2,37 @@
 
 const MARK: char = '§';
 
-pub fn count_positions(template: &str) -> usize {
-    template.matches(MARK).count() / 2
+/// What each position is called: the parameter, JSON key or header before it.
+pub fn position_names(template: &str) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    fill(template, |index, _, before| {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let name = name_before(line).unwrap_or_else(|| format!("Position {}", index + 1));
+        let same = names.iter().filter(|other| **other == name).count();
+        names.push(match same {
+            0 => name,
+            n => format!("{name} {}", n + 1),
+        });
+        String::new()
+    });
+    names
+}
+
+fn name_before(line: &str) -> Option<String> {
+    let line = line.replace(MARK, "");
+    let before = line.trim_end_matches(['"', ' ']);
+    let name = if let Some(rest) = before.strip_suffix('=') {
+        rest.rsplit(['&', '?', ' ', ';', '"']).next()?
+    } else if let Some(rest) = before.strip_suffix(':') {
+        // A JSON key or a header.
+        rest.trim_end_matches(['"', ' ']).rsplit(['"', ' ', ',', '{']).next()?
+    } else {
+        // Somewhere inside of a header.
+        let (name, _) = line.split_once(": ")?;
+        name
+    };
+    let is_name = !name.is_empty() && name.len() <= 40 && !name.contains(['{', '}', '/']);
+    is_name.then(|| name.to_string())
 }
 
 pub fn clear_markers(template: &mut String) {
@@ -124,7 +153,16 @@ mod tests {
     fn positions_are_filled_in_order() {
         let filled = fill("a=§1§&b=§§ x§", |i, old, _| format!("[{i}{old}]"));
         assert_eq!(filled, "a=[01]&b=[1] x§");
-        assert_eq!(count_positions("§a§§b§"), 2);
+    }
+
+    #[test]
+    fn positions_are_named_after_their_parameter() {
+        let template = "POST /§x§/b?user=§1§&page=§2§ HTTP/1.1\nCookie: a=b; session=§3§\nAuthorization: Bearer §4§\n\n{\"name\": \"§5§\", \"n\":§6§, \"name\": \"§7§\"}";
+        assert_eq!(
+            position_names(template),
+            ["Position 1", "user", "page", "session", "Authorization", "name", "n", "name 2"]
+        );
+        assert_eq!(position_names("no § here"), [""; 0]);
     }
 
     #[test]
