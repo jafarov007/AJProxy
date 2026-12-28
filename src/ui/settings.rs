@@ -122,10 +122,13 @@ fn listener_row(
         ui.add_space(10.0);
         ui.label("Protocol");
         egui::ComboBox::from_id_source(("listener_protocol", index))
-            .selected_text(&config.protocol)
+            .selected_text(Protocol::ALL[config.protocol as usize].1)
             .show_ui(ui, |ui| {
-                for name in ["Auto", "HTTP/1.1", "HTTP/2"] {
-                    ui.selectable_value(&mut config.protocol, name.to_string(), name);
+                for (protocol, name, hint) in Protocol::ALL {
+                    changed |= ui
+                        .selectable_value(&mut config.protocol, protocol, name)
+                        .on_hover_text(hint)
+                        .changed();
                 }
             });
         changed |= checkbox(ui, &mut config.tls_mitm, "Decrypt TLS").changed();

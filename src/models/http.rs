@@ -92,7 +92,7 @@ pub fn origin_form(raw: &str) -> String {
 }
 
 /// Host, port and scheme to connect to for a captured URL.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub host: String,
     pub port: String,
@@ -110,15 +110,17 @@ impl Target {
     }
 
     pub fn url(&self) -> String {
-        let (scheme, default_port) = if self.is_tls {
-            ("https", "443")
-        } else {
-            ("http", "80")
-        };
+        let scheme = if self.is_tls { "https" } else { "http" };
+        format!("{scheme}://{}", self.authority())
+    }
+
+    /// The host, and the port unless it is the usual one.
+    pub fn authority(&self) -> String {
+        let default_port = if self.is_tls { "443" } else { "80" };
         if self.port == default_port {
-            format!("{scheme}://{}", self.host)
+            self.host.clone()
         } else {
-            format!("{scheme}://{}:{}", self.host, self.port)
+            format!("{}:{}", self.host, self.port)
         }
     }
 }

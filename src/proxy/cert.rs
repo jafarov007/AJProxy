@@ -11,7 +11,7 @@ use openssl::ec::{EcGroup, EcKey};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::{PKey, Private};
-use openssl::ssl::{SslAcceptor, SslMethod};
+use openssl::ssl::{select_next_proto, AlpnError, SslAcceptor, SslMethod};
 use openssl::x509::extension::{
     AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
     SubjectKeyIdentifier,
@@ -95,7 +95,7 @@ pub struct Authority {
     key: PKey<Private>,
     /// Shared by all host certificates, which only live as long as the app.
     host_key: PKey<Private>,
-    acceptors: Mutex<HashMap<String, SslAcceptor>>,
+    acceptors: Mutex<HashMap<(String, bool), SslAcceptor>>,
 }
 
 impl Authority {
@@ -165,12 +165,12 @@ impl Authority {
     }
 
     /// The server side of a TLS connection that claims to be `host`.
-    pub fn acceptor(&self, host: &str) -> Result<SslAcceptor> {
+    pub fn acceptor(&self, host: &str, http2: bool) -> Result<SslAcceptor> {
         let mut acceptors = self
             .acceptors
             .lock()
             .map_err(|_| "the cache is unavailable")?;
-        if let Some(acceptor) = acceptors.get(host) {
+        if let Some(acceptor) = acceptors.get(&(host.to_string(), http2)) {
             return Ok(acceptor.clone());
         }
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())?;
@@ -179,8 +179,13 @@ impl Authority {
         // Lets clients recognize an imported intermediate certificate, and
         // the browser started by AJProxy its key.
         builder.add_extra_chain_cert(self.cert.clone())?;
+        if http2 {
+            builder.set_alpn_select_callback(|_, offered| {
+                select_next_proto(b"\x02h2\x08http/1.1", offered).ok_or(AlpnError::NOACK)
+            });
+        }
         let acceptor = builder.build();
-        acceptors.insert(host.to_string(), acceptor.clone());
+        acceptors.insert((host.to_string(), http2), acceptor.clone());
         Ok(acceptor)
     }
 
@@ -295,7 +300,7 @@ pub mod tests {
     fn accepts(authority: &Authority, trusted: &Authority, host: &str) -> bool {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let acceptor = authority.acceptor(host).unwrap();
+        let acceptor = authority.acceptor(host, false).unwrap();
         let server = std::thread::spawn(move || {
             let _ = acceptor.accept(listener.accept().unwrap().0);
         });

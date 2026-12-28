@@ -1,44 +1,139 @@
+use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::body::{BodyState, Framing};
-use super::connection::{connect, Stream};
+use super::connection::{connect, Offer, Stream};
+use super::convert;
+use super::http2::{self, Failure};
 use super::message::{header_has_token, read_head, status_of, Request, Response};
 use crate::models::Target;
 
-/// Sends requests one after another and reuses the connection when the
-/// server allows it.
+/// Sends requests and reuses connections when the server allows it. Clones
+/// share the connections. The request line decides about the version.
+#[derive(Clone)]
 pub struct Client {
     timeout: Duration,
-    idle: Option<(Target, BufReader<Stream>)>,
+    pool: Arc<Pool>,
+}
+
+#[derive(Default)]
+struct Pool {
+    idle: Mutex<Vec<(Target, BufReader<Stream>)>>,
+    /// Shared, as each connection takes many requests at once.
+    http2: Mutex<HashMap<Target, http2::Connection>>,
 }
 
 /// A response whose body is still being received.
-pub struct Exchange<'a> {
+pub struct Exchange {
     pub head: String,
-    body: BodyState,
-    reusable: bool,
-    target: Target,
-    connection: Option<BufReader<Stream>>,
-    client: &'a mut Client,
+    body: Body,
+    read_timeout: Duration,
+}
+
+enum Body {
+    Http1 {
+        state: BodyState,
+        connection: Option<BufReader<Stream>>,
+        /// Where the connection goes once the body is complete.
+        reuse: Option<(Target, Arc<Pool>)>,
+        idle_timeout: Duration,
+    },
+    Http2 {
+        framing: Framing,
+        body: http2::Body,
+    },
 }
 
 impl Client {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
-            idle: None,
+            pool: Arc::default(),
         }
     }
 
+    /// Connects and returns whether the server wants to use HTTP/2. The
+    /// connection is kept for the first request.
+    pub fn prefers_http2(&self, target: &Target) -> io::Result<bool> {
+        let connection = connect(target, self.timeout, Offer::Both)?;
+        let is_http2 = connection.get_ref().is_http2();
+        if is_http2 {
+            let connection = http2::Connection::open(connection.into_inner(), self.timeout)?;
+            lock(&self.pool.http2).insert(target.clone(), connection);
+        } else {
+            lock(&self.pool.idle).push((target.clone(), connection));
+        }
+        Ok(is_http2)
+    }
+
     /// Sends a request and waits for the head of the response.
-    pub fn start(&mut self, target: &Target, request: &Request) -> io::Result<Exchange<'_>> {
+    pub fn start(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        match request.version() {
+            "HTTP/2" | "HTTP/2.0" => self.start_http2(target, request),
+            "HTTP/3" => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "HTTP/3 is not available yet",
+            )),
+            _ => self.start_http1(target, request),
+        }
+    }
+
+    fn start_http2(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
+        let mut last_error: Option<io::Error> = None;
+        for _ in 0..3 {
+            let connection = self.http2_connection(target)?;
+            match connection.send(target, request, self.timeout) {
+                Ok((head, body)) => {
+                    let framing = match Framing::of_response(request.method(), &head)? {
+                        _ if body.is_empty() => Framing::Length(0),
+                        // The length is unknown, but the end is not.
+                        Framing::UntilClose => Framing::Chunked,
+                        framing => framing,
+                    };
+                    return Ok(Exchange {
+                        head,
+                        body: Body::Http2 { framing, body },
+                        read_timeout: self.timeout,
+                    });
+                }
+                Err(Failure::Final(error)) => return Err(error),
+                // Servers close idle connections.
+                Err(Failure::Unused(error)) => {
+                    lock(&self.pool.http2).remove(target);
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| io::ErrorKind::ConnectionReset.into()))
+    }
+
+    fn http2_connection(&self, target: &Target) -> io::Result<http2::Connection> {
+        // Requests that come at the same time wait for a single connection.
+        let mut connections = lock(&self.pool.http2);
+        if let Some(connection) = connections.get(target) {
+            return Ok(connection.clone());
+        }
+        let stream = connect(target, self.timeout, Offer::Http2)?.into_inner();
+        if target.is_tls && !stream.is_http2() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the server does not support HTTP/2",
+            ));
+        }
+        let connection = http2::Connection::open(stream, self.timeout)?;
+        connections.insert(target.clone(), connection.clone());
+        Ok(connection)
+    }
+
+    fn start_http1(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
         let bytes = request.to_bytes();
-        let idle = self
-            .idle
-            .take()
-            .filter(|(t, _)| t == target)
-            .map(|(_, connection)| connection);
+        let idle = {
+            let mut idle = lock(&self.pool.idle);
+            let position = idle.iter().rposition(|(t, _)| t == target);
+            position.map(|position| idle.remove(position).1)
+        };
 
         let mut result = None;
         if let Some(mut connection) = idle {
@@ -54,7 +149,7 @@ impl Client {
         let (connection, head) = match result {
             Some(found) => found,
             None => {
-                let mut connection = connect(target, self.timeout)?;
+                let mut connection = connect(target, self.timeout, Offer::Http1)?;
                 let head = round_trip(&mut connection, &bytes)?.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -71,18 +166,23 @@ impl Client {
             && !header_has_token(&head, "connection", "close")
             && !header_has_token(&request.head, "connection", "close");
         Ok(Exchange {
-            body: BodyState::new(framing),
             head,
-            reusable,
-            target: target.clone(),
-            connection: Some(connection),
-            client: self,
+            body: Body::Http1 {
+                state: BodyState::new(framing),
+                connection: Some(connection),
+                reuse: reusable.then(|| (target.clone(), self.pool.clone())),
+                idle_timeout: self.timeout,
+            },
+            read_timeout: self.timeout,
         })
     }
 
-    pub fn send(&mut self, target: &Target, request: &Request) -> io::Result<Response> {
+    pub fn send(&self, target: &Target, request: &Request) -> io::Result<Response> {
         let mut exchange = self.start(target, request)?;
         let body = exchange.read_to_end()?;
+        if let Some(trailers) = exchange.trailers()? {
+            exchange.head += &convert::header_lines(&trailers);
+        }
         Ok(Response {
             head: std::mem::take(&mut exchange.head),
             body,
@@ -90,42 +190,89 @@ impl Client {
     }
 }
 
-impl Exchange<'_> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Exchange {
+    /// `Chunked` means that the length is not known in advance.
     pub fn framing(&self) -> Framing {
-        self.body.framing()
+        match &self.body {
+            Body::Http1 { state, .. } => state.framing(),
+            Body::Http2 { framing, .. } => *framing,
+        }
     }
 
     /// Takes over the connection after the server switched protocols.
     pub fn into_connection(mut self) -> Option<BufReader<Stream>> {
-        self.connection.take()
+        match &mut self.body {
+            Body::Http1 { connection, .. } => connection.take(),
+            Body::Http2 { .. } => None,
+        }
     }
 
-    pub fn set_read_timeout(&self, timeout: Duration) {
-        if let Some(connection) = &self.connection {
+    pub fn set_read_timeout(&mut self, timeout: Duration) {
+        self.read_timeout = timeout;
+        if let Body::Http1 {
+            connection: Some(connection),
+            ..
+        } = &self.body
+        {
             let _ = connection.get_ref().tcp().set_read_timeout(Some(timeout));
         }
     }
 
+    /// Returns zero at the end.
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match &mut self.connection {
-            Some(connection) => self.body.read(connection, buf),
-            None => Ok(0),
+        match &mut self.body {
+            Body::Http1 {
+                state,
+                connection: Some(connection),
+                ..
+            } => state.read(connection, buf),
+            Body::Http1 { .. } => Ok(0),
+            Body::Http2 { body, .. } => body.read(buf, self.read_timeout),
         }
     }
 
     pub fn read_to_end(&mut self) -> io::Result<Vec<u8>> {
-        match &mut self.connection {
-            Some(connection) => self.body.read_to_end(connection),
-            None => Ok(Vec::new()),
+        let mut body = Vec::new();
+        let mut buf = [0; 16 * 1024];
+        loop {
+            match self.read(&mut buf)? {
+                0 => return Ok(body),
+                read => body.extend_from_slice(&buf[..read]),
+            }
+        }
+    }
+
+    /// Headers that came after the body.
+    pub fn trailers(&mut self) -> io::Result<Option<http::HeaderMap>> {
+        match &mut self.body {
+            Body::Http1 { .. } => Ok(None),
+            Body::Http2 { body, .. } => body.trailers(self.read_timeout),
         }
     }
 }
 
-impl Drop for Exchange<'_> {
+impl Drop for Exchange {
     fn drop(&mut self) {
-        if self.reusable && self.body.is_done() {
-            self.set_read_timeout(self.client.timeout);
-            self.client.idle = self.connection.take().map(|c| (self.target.clone(), c));
+        if let Body::Http1 {
+            state,
+            connection,
+            reuse,
+            idle_timeout,
+        } = &mut self.body
+        {
+            if let (true, Some((target, pool)), Some(connection)) =
+                (state.is_done(), reuse.take(), connection.take())
+            {
+                let _ = connection
+                    .get_ref()
+                    .tcp()
+                    .set_read_timeout(Some(*idle_timeout));
+                lock(&pool.idle).push((target, connection));
+            }
         }
     }
 }
@@ -222,7 +369,8 @@ pub mod tests {
             head: "GET / HTTP/1.1\r\nHost: a".into(),
             body: vec![],
         };
-        let mut client = client();
+        let client = client();
+        let mut last_error: Option<io::Error> = None;
         for _ in 0..3 {
             assert_eq!(client.send(&target, &request).unwrap().body, b"ok");
         }

@@ -223,7 +223,7 @@ fn work(
     sender: &Sender<Outcome>,
     wake: &dyn Fn(),
 ) {
-    let mut client = Client::new(TIMEOUT);
+    let client = Client::new(TIMEOUT);
     while !stop.load(Ordering::Relaxed) {
         let index = next.fetch_add(1, Ordering::Relaxed);
         if index >= plan.len() {

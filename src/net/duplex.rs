@@ -126,7 +126,7 @@ fn poisoned() -> io::Error {
 mod tests {
     use super::*;
     use crate::models::Target;
-    use crate::net::connection::connect;
+    use crate::net::connection::{connect, Offer, Wire};
     use std::net::TcpListener;
     use std::thread;
 
@@ -140,15 +140,15 @@ mod tests {
                 return Stream::Plain(tcp);
             }
             let authority = crate::proxy::cert::Authority::create().unwrap();
-            let acceptor = authority.acceptor("127.0.0.1").unwrap();
-            Stream::Tls(Box::new(acceptor.accept(tcp).unwrap()))
+            let acceptor = authority.acceptor("127.0.0.1", false).unwrap();
+            Stream::Tls(Box::new(acceptor.accept(Wire::new(tcp)).unwrap()))
         });
         let target = Target {
             host: "127.0.0.1".into(),
             port,
             is_tls,
         };
-        let client = connect(&target, Duration::from_secs(5)).unwrap();
+        let client = connect(&target, Duration::from_secs(5), Offer::Http1).unwrap();
         (client, BufReader::new(server.join().unwrap()))
     }
 

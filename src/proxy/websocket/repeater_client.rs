@@ -10,7 +10,7 @@ use base64::Engine;
 
 use super::protocol::{read_ws_frame, WsRawFrame};
 use crate::models::{Target, WsDirection, WsFrameEntry, WsOpcode};
-use crate::net::connection::connect;
+use crate::net::connection::{connect, Offer};
 use crate::net::duplex::{split, Reader, Writer};
 use crate::net::message::{read_head, status_of};
 
@@ -91,7 +91,7 @@ fn handshake(url: &str) -> io::Result<(Reader, Arc<Writer>)> {
          Origin: {scheme}://{host}\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
 
-    let mut connection = connect(&target, Duration::from_secs(15))?;
+    let mut connection = connect(&target, Duration::from_secs(15), Offer::Http1)?;
     io::Write::write_all(connection.get_mut(), request.as_bytes())?;
     let head = read_head(&mut connection)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     if status_of(&head) != 101 {

@@ -113,6 +113,19 @@ impl Request {
         self.head.split_whitespace().next().unwrap_or("GET")
     }
 
+    /// The last word of the request line, `HTTP/1.1` for example.
+    pub fn version(&self) -> &str {
+        let line = self.head.lines().next().unwrap_or("");
+        line.split_whitespace().last().unwrap_or("")
+    }
+
+    pub fn set_version(&mut self, version: &str) {
+        let end = self.head.find('\r').unwrap_or(self.head.len());
+        if let Some(start) = self.head[..end].rfind(' ') {
+            self.head.replace_range(start + 1..end, version);
+        }
+    }
+
     /// The request target, usually a path.
     pub fn target(&self) -> &str {
         self.head
