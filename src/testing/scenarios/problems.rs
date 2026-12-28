@@ -64,7 +64,9 @@ fn unused_connections_are_no_problem() {
     for _ in 0..3 {
         let mut client = std::net::TcpStream::connect(("127.0.0.1", window.port())).unwrap();
         write!(client, "CONNECT {} HTTP/1.1\r\n\r\n", site.host()).unwrap();
-        client.read_exact(&mut [0; 10]).unwrap();
+        // All of it, or Windows takes the end for an error and forgets the rest.
+        let answer = "HTTP/1.1 200 Connection Established\r\n\r\n";
+        client.read_exact(&mut vec![0; answer.len()]).unwrap();
         // The start of a TLS message, and then nothing.
         client.write_all(&[22, 3, 1, 1, 0, 1]).unwrap();
     }
