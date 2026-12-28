@@ -357,7 +357,9 @@ Some programs have no setting for a proxy, or ignore it. On Linux, a rule of the
 3. Copy the shown commands into a terminal. AJProxy never changes the rules of your system itself.
 4. When you are done, run the last command. It removes the rule, also when AJProxy is no longer open. A restart of the computer does the same.
 
-The rule only takes what you chose, and only TCP ports 80 and 443. Until you remove it, those programs or devices reach the web only while the listener runs; everything else is not affected.
+The rule only takes what you chose, and only TCP ports 80 and 443. It also refuses UDP port 443, which HTTP/3 uses. Browsers and most programs then use HTTP/2 instead, which AJProxy captures. A program that speaks nothing but HTTP/3 cannot connect.
+
+Until you remove it, those programs or devices reach the web only while the listener runs; everything else is not affected.
 
 - The program or device has to trust the CA certificate. If it refuses, AJProxy says so. It does not try to get around pinned certificates.
 - The name of the host comes from the TLS handshake or the `Host` header. A program that sends no name in TLS is shown with the IP address.
@@ -382,7 +384,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 - Certificates of servers are not verified, as test systems often have none that are valid. Do not use AJProxy for everyday browsing.
 - HTTP/1.1 requests are received completely before they are sent on. HTTP/2 requests, such as gRPC calls, can stream in both directions at once. Of those, rules, extensions and Intercept only see what came before the first pause, and not the response.
 - gRPC without TLS is read if the program opens a tunnel through the proxy, or comes through a transparent listener. Most libraries for gRPC open tunnels.
-- Browsers do not use HTTP/3 with a proxy. It is available in Repeater and Intruder.
+- HTTP/3 of others is not captured. Browsers do not use it with a proxy, and the commands for a transparent listener make programs use HTTP/2. Repeater and Intruder can send it.
 - The history keeps up to 512 MB or 50,000 requests. The oldest go first. Of a single response, 5 MB are kept, and all of it reaches the client.
 
 ## Platforms

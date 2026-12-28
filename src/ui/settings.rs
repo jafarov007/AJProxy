@@ -272,7 +272,12 @@ fn redirection(
         });
     });
     y += 38.0;
-    let commands = rules::commands(&source, &rules::Group::of_this_computer(), config.bind_port);
+    let commands = rules::commands(
+        &source,
+        &rules::Group::of_this_computer(),
+        config.bind_port,
+        config.capture_http3,
+    );
     let is_program = source == rules::Source::Programs;
     let is_here = config
         .bind_address
@@ -299,7 +304,7 @@ fn redirection(
     }
     let end = "This ends it. So does a restart of the computer.";
     step(ui, end, &commands.end);
-    let text = "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken, and HTTP/3 is not, as it uses UDP.";
+    let text = "Whoever is caught has to trust the certificate. Only ports 80 and 443 are taken. HTTP/3 is refused, so that programs use HTTP/2 instead.";
     y += paragraph(ui, pos2(left, y), width, text, 12.5, p.t2) + 6.0;
     ui.data_mut(|d| d.insert_temp(id, source));
     y

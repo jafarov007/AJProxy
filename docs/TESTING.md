@@ -56,6 +56,11 @@ The boxes have no network and do not see your files. The internet is
 - Transparent listeners with a real phone or virtual machine. The rule for
   programs of the slice of systemd was tried by hand, in a network of its own,
   on 28 December 2026. The script uses another rule for programs there.
+- Which programs go on with HTTP/2 when the rule refuses HTTP/3. The tests show
+  that its packets are refused at once, and that other packets pass. Chrome 158
+  was tried by hand on 28 December 2026, behind an interface and in the slice of
+  systemd, also with the rule added while it used HTTP/3. All of its requests
+  were captured.
 
 ## When you change something
 

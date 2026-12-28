@@ -43,6 +43,9 @@ pub struct ProxyListenerConfig {
     /// Takes connections that a rule of the system sends here, from programs
     /// that know nothing of a proxy. Only possible on Linux.
     pub transparent: bool,
+    /// Lets HTTP/3 through to a transparent listener. Until AJProxy can read
+    /// it, the window does not offer this, and HTTP/3 is refused.
+    pub capture_http3: bool,
 }
 
 impl ProxyListenerConfig {
@@ -63,6 +66,7 @@ impl Default for ProxyListenerConfig {
             protocol: Protocol::Auto,
             tls_mitm: true,
             transparent: false,
+            capture_http3: false,
         }
     }
 }
