@@ -16,8 +16,8 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    access, apis, comparer, dashboard, decoder, extensions, intercept, intruder, kit, repeater,
-    scanner, sessions, settings, shell, target_map, traffic, websocket,
+    access, apis, comparer, crawl, dashboard, decoder, extensions, intercept, intruder, kit,
+    repeater, scanner, sessions, settings, shell, target_map, traffic, websocket,
 };
 
 pub struct AJProxyApp {
@@ -45,6 +45,7 @@ pub struct AJProxyApp {
     pub decoder_state: DecoderState,
     pub comparer_state: ComparerState,
     pub target_map: target_map::TargetMap,
+    pub crawl: crawl::CrawlState,
     pub scanner: scanner::ScannerState,
     pub apis: apis::ApisState,
     pub extensions: extensions::ExtensionsState,
@@ -154,6 +155,7 @@ impl AJProxyApp {
             decoder_state: DecoderState::default(),
             comparer_state: ComparerState::default(),
             target_map: Default::default(),
+            crawl: Default::default(),
             scanner: scanner::ScannerState::new(workspace.hidden_findings),
             apis: apis::ApisState::new(vec![]),
             apis_file: JsonFile::new(storage::project_dir(&settings.project).join("apis.json")),
@@ -471,6 +473,7 @@ impl AJProxyApp {
         crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);
         self.sync_live_traffic();
         apis::receive(ctx, &mut self.apis);
+        crawl::follow(ctx, &mut self.crawl, &self.settings.scope);
         self.handle_shortcuts(ctx);
         CentralPanel::default()
             .frame(Frame::none().fill(pal().bg))
@@ -690,7 +693,10 @@ impl AJProxyApp {
             frames: &self.ws_frames.entries,
             version: (self.visible_version << 32) ^ self.ws_frames.version,
         };
-        match target_map::render(ui, rect, map, &traffic, scope, &mut self.apis) {
+        let (apis, crawl) = (&mut self.apis, &mut self.crawl);
+        let sessions = &self.sessions.list;
+        match target_map::render(ui, rect, map, &traffic, scope, apis, crawl, sessions) {
+            Some(target_map::Action::Show(id)) => self.show_entry(id),
             Some(target_map::Action::Open(tool, requests)) => {
                 for request in requests {
                     let asked = graphql::read_draft(&request.draft.text);

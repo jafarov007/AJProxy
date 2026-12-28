@@ -5,7 +5,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use crate::extract::{Place, Rule};
+use crate::models::Target;
 use crate::net::message::{header, Request};
+use crate::net::Draft;
+use crate::session::{Session, Step};
 
 #[derive(Default)]
 pub struct Members {
@@ -134,6 +138,16 @@ impl Members {
             };
         };
         match parts {
+            ["page", "tour", rest @ ..] => {
+                if let ["door", ..] = rest {
+                    self.sessions.remove(&id);
+                }
+                let links = ["a", "door/1", "b", "door/x", "c", "door/y", "d"];
+                let links = links.map(|to| format!("<a href=/members/page/tour/{to}>{to}</a>"));
+                let mut page = reply("200 OK", format!("<p>{user}</p>{}", links.concat()));
+                page.headers.push(("Content-Type", "text/html".into()));
+                page
+            }
             ["boss", ..] => reply("401 Unauthorized", "only for the boss"),
             ["once"] => {
                 let value = format!("once-{count}");
@@ -168,5 +182,36 @@ impl Members {
                 format!("hello {user}, this is {}", parts.join("/")),
             ),
         }
+    }
+}
+
+/// Logs in as Ada, whose pages know her by a cookie or a token.
+pub fn session(site: &super::Site) -> Session {
+    let target = Target::from_url(&site.url("")).unwrap();
+    let step = |head: &str, body: &[u8], rule: Rule| Step {
+        rules: vec![rule],
+        ..Step::new(target.clone(), Draft::new(head, body), None)
+    };
+    let rule = |name: &str, place, what: &str| Rule {
+        name: name.into(),
+        place,
+        what: what.into(),
+    };
+    let form = "POST /members/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3";
+    Session {
+        hosts: site.host(),
+        steps: vec![
+            step(
+                "GET /members/login HTTP/1.1\r\nHost: x",
+                b"",
+                rule("csrf", Place::Pattern, "value=\"([^\"]+)"),
+            ),
+            step(
+                form,
+                b"user=ada&pw=secret&csrf={{csrf}}",
+                rule("token", Place::Json, "data.token"),
+            ),
+        ],
+        ..Default::default()
     }
 }

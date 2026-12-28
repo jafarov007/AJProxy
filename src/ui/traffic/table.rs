@@ -164,6 +164,11 @@ pub(super) fn table(
                 ui.painter().galley(pos2(x, top), note, p.t0);
                 place.max.x = x - 26.0;
             }
+            if entry.is_crawled() {
+                let at = pos2(place.left() + 6.0, place.center().y);
+                glyph(ui, at, icon::TREE_STRUCTURE, 13.0, weak);
+                place.min.x += 20.0;
+            }
             path_cell(ui, place, &entry.path, entry.operations(), text);
             status(ui, table.cell(at, 4), entry.status_code);
             cell(
@@ -205,6 +210,7 @@ pub(super) fn table(
             }
             let response = match entry.error.as_str() {
                 "" if !mark.note.is_empty() => response.on_hover_text(&mark.note),
+                "" if entry.is_crawled() => response.on_hover_text("Sent by the crawler"),
                 "" => response,
                 error => response.on_hover_text(error),
             };

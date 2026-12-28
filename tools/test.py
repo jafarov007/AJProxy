@@ -53,7 +53,17 @@ def tests():
         good = sum(passed for passed, _ in results)
         table.append(f"  {part:<12} {good} of {len(results)}")
         table += [f"    {RED}failed: {what}{PLAIN}" for passed, what in results if not passed]
-    return ok, "\n".join(table) + ("" if ok else "\n" + text[-6000:])
+    if ok:
+        return ok, "\n".join(table)
+    # Every failure says why, however much another one has to say.
+    reasons = []
+    for word, name, _ in lines:
+        own = report.with_name(name.replace("::", "-") + ".txt")
+        if word != "ok" and own.exists():
+            words = own.read_text(errors="replace")
+            start = max(words.find("panicked at"), 0)
+            reasons.append(f"{name}, all of it is in {own}\n{words[start:start + 1500]}")
+    return ok, "\n\n".join(["\n".join(table), *reasons, text[-3000:]])
 
 
 def again():

@@ -60,7 +60,7 @@ The boxes have no network and do not see your files. The internet is
 
 `SCENARIOS=repeater cargo test every_scenario` runs only some of them,
 `tools/live/run.py chrome` only one box. A scenario that fails leaves a picture
-of its window in `target/scenarios`, a box in `target/live`.
+of its window and all that it wrote in `target/scenarios`, a box in `target/live`.
 
 On Ubuntu, the boxes need
 

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use openssl::nid::Nid;
 use openssl::ssl::{Ssl, SslVerifyMode};
 
+use super::maze;
 use super::members::Members;
 use crate::net::body::BodyState;
 use crate::net::body::Framing;
@@ -43,6 +44,8 @@ struct Shared {
     visitors: Arc<Mutex<Vec<String>>>,
     members: Arc<Mutex<Members>>,
     card: Arc<GiftCard>,
+    /// How often the busy page of the maze was asked for.
+    busy: Arc<AtomicUsize>,
     only_members: bool,
 }
 
@@ -117,6 +120,7 @@ impl Site {
             visitors: Arc::default(),
             members: Arc::default(),
             card: Arc::new(GiftCard::new()),
+            busy: Arc::default(),
             only_members,
         };
         let site = Self {
@@ -222,10 +226,19 @@ impl Answer {
     }
 }
 
+impl From<maze::Page> for Answer {
+    fn from(page: maze::Page) -> Self {
+        let mut own = answer(page.kind, page.body).status(page.status);
+        own.headers.extend(page.headers);
+        own
+    }
+}
+
 pub const PAGE: &str = "<!DOCTYPE html><title>Home</title><h1>Hello from the site</h1>";
 
 /// Everything that a server may answer at once.
-fn respond(request: &Request, members: &Mutex<Members>, card: &GiftCard) -> Answer {
+fn respond(shared: &Shared, request: &Request) -> Answer {
+    let (members, card) = (&*shared.members, &*shared.card);
     let target = request.target().to_string();
     let path = target.split('?').next().unwrap_or("/");
     let parts: Vec<&str> = path.split('/').skip(1).collect();
@@ -270,6 +283,12 @@ fn respond(request: &Request, members: &Mutex<Members>, card: &GiftCard) -> Answ
         ["moved"] => answer("text/plain", "")
             .status("302 Found")
             .header("Location", "/"),
+        ["robots.txt"] => maze::robots().into(),
+        ["sitemap.xml"] => maze::site_map(header(&request.head, "host").unwrap_or_default()).into(),
+        ["maze", ref parts @ ..] => {
+            let query = target.split_once('?').map_or("", |(_, query)| query);
+            maze::respond(query, parts, &shared.busy).into()
+        }
         ["login"] => {
             let is_right = request.body.windows(6).any(|part| part == b"secret");
             match is_right {
@@ -405,7 +424,7 @@ impl Shared {
             serve_socket(client, request)?;
             return Ok(false);
         }
-        let answer = respond(request, &self.members, &self.card);
+        let answer = respond(self, request);
         let mut head = format!("HTTP/1.1 {}\r\n", answer.status);
         for (name, value) in &answer.headers {
             head += &format!("{name}: {value}\r\n");
@@ -447,9 +466,7 @@ impl Shared {
                     shared.arrive(&request);
                     shared.received.lock().unwrap().push(request.clone());
                     // Some answers take a while, which would hold up the others.
-                    let answer = tokio::task::spawn_blocking(move || {
-                        respond(&request, &shared.members, &shared.card)
-                    });
+                    let answer = tokio::task::spawn_blocking(move || respond(&shared, &request));
                     let Ok(answer) = answer.await else { return };
                     let code = answer.status.split(' ').next().unwrap();
                     let mut head = format!("HTTP/2 {code}");

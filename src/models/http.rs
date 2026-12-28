@@ -29,6 +29,13 @@ pub struct HttpEntry {
 }
 
 impl HttpEntry {
+    /// The protocol of requests that the crawler has sent.
+    pub const CRAWLER: &'static str = "HTTP, sent by the crawler";
+
+    pub fn is_crawled(&self) -> bool {
+        self.protocol == Self::CRAWLER
+    }
+
     /// The status code, or a word when no response arrived.
     pub fn status_label(&self) -> String {
         match self.status_code {
@@ -241,9 +248,10 @@ pub fn time_from_iso(time: &str) -> Option<String> {
 
 /// The time for traffic of today, and the date for older traffic.
 pub fn short_time(time: &str) -> &str {
-    let today = now();
+    let day = |millis: i64| millis.div_euclid(24 * 60 * 60 * 1000);
+    let is_today = millis(time).map(day) == Some(day(now_millis()));
     match time.split_once(' ') {
-        Some((date, clock)) if today.starts_with(date) => clock.get(..8).unwrap_or(clock),
+        Some((_, clock)) if is_today => clock.get(..8).unwrap_or(clock),
         Some((date, _)) => date,
         None => time,
     }
@@ -347,6 +355,8 @@ mod tests {
             100
         );
         assert_eq!(clock(at("2026-12-27 14:32:07.250"), true), "14:32:07");
+        assert_eq!(short_time("2001-02-03 04:05:06.700"), "2001-02-03");
+        assert!(short_time(&now()).len() == 8, "or it is midnight right now");
         assert_eq!(clock(at("2026-12-27 14:32:07.250"), false), "14:32");
         assert_eq!(millis("yesterday"), None);
         assert_eq!(millis("2026-xx-27 14:32:07"), None);

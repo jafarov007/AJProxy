@@ -250,6 +250,36 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("07-targetmap-scope", None);
         camera.key(egui::Key::Escape);
         camera.app.settings.scope = Scope::default();
+        camera.app.target_map.part = Part::Crawler;
+        camera.shoot("07-targetmap-crawler-empty", None);
+        camera.app.settings.scope = Scope {
+            only_allowed: true,
+            allowed_hosts: "shop.acme.test".into(),
+            ..Default::default()
+        };
+        camera.app.crawl.start = "https://shop.acme.test/".into();
+        camera.app.crawl.crawl = Some(sample::crawl());
+        camera.shoot("07-targetmap-crawler", None);
+        let count = {
+            let crawl = camera.app.crawl.crawl.as_ref().unwrap();
+            let count = crawl.state().frontier.skipped_count;
+            count
+        };
+        camera.click(&format!("Skipped {count}"));
+        camera.shoot("07-targetmap-crawler-skipped", None);
+        camera
+            .app
+            .crawl
+            .crawl
+            .as_ref()
+            .unwrap()
+            .state()
+            .needs_scripts = true;
+        camera.app.crawl.crawl.as_ref().unwrap().stop();
+        camera.click("Pages 14");
+        camera.shoot("07-targetmap-crawler-scripts", None);
+        camera.app.crawl = Default::default();
+        camera.app.settings.scope = Scope::default();
         camera.app.target_map.part = Part::Apis;
         camera.shoot("07-targetmap-api-empty", None);
         let api = crate::openapi::read(sample::API.as_bytes(), None).unwrap();

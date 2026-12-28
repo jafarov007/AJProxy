@@ -60,7 +60,8 @@ pub(super) fn toolbar(
     flow(ui, place, 7.0, |ui| {
         // Nobody needs to filter by marks that do not exist.
         let has_marks = !marks.is_empty() || filter.mark_count() > 0;
-        let others = if has_marks { 585.0 } else { 500.0 };
+        let has_crawled = crate::proxy::history::has_crawled() || filter.crawled.is_some();
+        let others = 500.0 + 85.0 * f32::from(has_marks) + 90.0 * f32::from(has_crawled);
         let width = (place.width() - others).clamp(140.0, 270.0);
         let search = field(width)
             .search()
@@ -135,6 +136,20 @@ pub(super) fn toolbar(
                 check(ui, &mut filter.only_with_note, "With a note");
             });
         }
+        if has_crawled {
+            let count = usize::from(filter.crawled.is_some());
+            menu(ui, "source", title("Source", count), |ui| {
+                for (value, name) in [
+                    (None, "Everything"),
+                    (Some(true), "Only the crawler"),
+                    (Some(false), "All but the crawler"),
+                ] {
+                    if item(ui, name, filter.crawled == value) {
+                        filter.crawled = value;
+                    }
+                }
+            });
+        }
         ui.add_space(6.0);
         check(ui, &mut filter.hide_zero_size, "Hide empty responses");
     });
@@ -202,6 +217,13 @@ pub(super) fn active_filters(ui: &mut Ui, rect: Rect, filter: &mut FilterState) 
         if filter.only_with_note && filter_chip(ui, "With a note") {
             filter.only_with_note = false;
         }
+        let crawled = filter.crawled.map(|only| match only {
+            true => "Only the crawler",
+            false => "All but the crawler",
+        });
+        if crawled.is_some_and(|name| filter_chip(ui, name)) {
+            filter.crawled = None;
+        }
         if filter.only_in_scope && filter_chip(ui, "In scope") {
             filter.only_in_scope = false;
         }
@@ -214,6 +236,7 @@ pub(super) fn active_filters(ui: &mut Ui, rect: Rect, filter: &mut FilterState) 
             filter.only = None;
             filter.mark_filters.clear();
             filter.only_with_note = false;
+            filter.crawled = None;
         }
     });
 }
@@ -232,6 +255,7 @@ impl FilterCriteria {
         };
 
         !(self.hide_zero_size && e.length == 0)
+            && self.crawled.is_none_or(|only| only == e.is_crawled())
             && self.scope.as_ref().is_none_or(|scope| {
                 scope.is_everything()
                     || Target::from_url(&e.url).is_none_or(|target| scope.allows(&target))
@@ -279,6 +303,7 @@ impl FilterState {
             + self.path_filters.len()
             + usize::from(self.only.is_some())
             + usize::from(self.only_in_scope)
+            + usize::from(self.crawled.is_some())
             + self.mark_count()
     }
 
@@ -297,6 +322,7 @@ impl FilterState {
             time: self.time,
             scope: self.only_in_scope.then(|| self.scope.clone()),
             only: self.only.clone(),
+            crawled: self.crawled,
             marked: (self.mark_count() > 0).then(|| {
                 marks.find(|mark| {
                     let has_color = mark.color.is_some_and(|c| self.mark_filters.contains(&c));
