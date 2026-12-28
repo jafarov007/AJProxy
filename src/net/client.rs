@@ -88,9 +88,12 @@ impl Client {
         target: &Target,
         offer: Offer,
     ) -> io::Result<BufReader<Stream>> {
+        connect_by(route, target, self.address_of(target), self.timeout, offer)
+    }
+
+    fn address_of(&self, target: &Target) -> Option<SocketAddr> {
         let place = self.place.as_ref().filter(|(known, _)| known == target);
-        let address = place.map(|(_, address)| *address);
-        connect_by(route, target, address, self.timeout, offer)
+        place.map(|(_, address)| *address)
     }
 
     /// Connects and returns whether the server wants to use HTTP/2. The
@@ -227,6 +230,63 @@ impl Client {
         Err(last_error.unwrap_or_else(|| io::ErrorKind::ConnectionReset.into()))
     }
 
+    /// The best version to reach a server with, for a client that has used
+    /// HTTP/3. That may not get through from here, or not through an upstream
+    /// proxy. Nothing is sent before this is known, so nothing is sent twice.
+    pub fn version_for(&self, target: &Target) -> &'static str {
+        /// Whoever uses HTTP/3 has reached the server already.
+        const PATIENCE: Duration = Duration::from_secs(2);
+        /// How long to leave a server alone that did not answer.
+        const REST: Duration = Duration::from_secs(300);
+        static SILENT: Mutex<Vec<(Target, Option<SocketAddr>, Instant)>> = Mutex::new(vec![]);
+
+        // Problems with the proxy are told by whoever sends.
+        let Ok(route) = upstream::route(target) else {
+            return "HTTP/2";
+        };
+        let address = self.address_of(target);
+        let is_silent = || {
+            let mut silent = lock(&SILENT);
+            silent.retain(|(.., since)| since.elapsed() < REST);
+            silent
+                .iter()
+                .any(|(other, place, _)| other == target && *place == address)
+        };
+        if route == Route::Direct && !is_silent() {
+            match self.http3_connection(target, PATIENCE) {
+                Ok(_) => return "HTTP/3",
+                // It speaks HTTP/3, and says no for another reason.
+                Err(error) if error.kind() != io::ErrorKind::TimedOut => {}
+                Err(_) => lock(&SILENT).push((target.clone(), address, Instant::now())),
+            }
+        }
+        let key = (target.clone(), route, identity::version());
+        if lock(&self.pool.http2).contains_key(&key) {
+            return "HTTP/2";
+        }
+        let is_known = lock(&self.pool.idle).iter().any(|(known, _)| *known == key);
+        match is_known || matches!(self.prefers_http2(target), Ok(false)) {
+            true => "HTTP/1.1",
+            false => "HTTP/2",
+        }
+    }
+
+    fn http3_connection(
+        &self,
+        target: &Target,
+        patience: Duration,
+    ) -> io::Result<http3::Connection> {
+        let key = (target.clone(), Route::Direct, identity::version());
+        // Requests that come at the same time wait for a single connection.
+        let mut connections = lock(&self.pool.http3);
+        if let Some(connection) = connections.get(&key).filter(|own| own.is_open()) {
+            return Ok(connection.clone());
+        }
+        let connection = http3::Connection::open(target, self.address_of(target), patience)?;
+        connections.insert(key, connection.clone());
+        Ok(connection)
+    }
+
     fn start_http3(&self, target: &Target, request: &Request) -> io::Result<Exchange> {
         if upstream::route(target)? != Route::Direct {
             return Err(io::Error::new(
@@ -237,20 +297,7 @@ impl Client {
         let key = (target.clone(), Route::Direct, identity::version());
         let mut last_error: Option<io::Error> = None;
         for _ in 0..2 {
-            let connection = {
-                let mut connections = lock(&self.pool.http3);
-                match connections
-                    .get(&key)
-                    .filter(|connection| connection.is_open())
-                {
-                    Some(connection) => connection.clone(),
-                    None => {
-                        let connection = http3::Connection::open(target)?;
-                        connections.insert(key.clone(), connection.clone());
-                        connection
-                    }
-                }
-            };
+            let connection = self.http3_connection(target, http3::CONNECT_TIMEOUT)?;
             match connection.send(target, request, self.timeout) {
                 Ok((head, body)) => return self.streamed(request, head, Box::new(body)),
                 Err(Failure::Final(error)) => return Err(error),

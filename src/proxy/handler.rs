@@ -266,6 +266,7 @@ pub fn forward(
     let started = Instant::now();
     let is_http2 = |request: &Request| request.version().starts_with("HTTP/2");
     let came_over_http2 = is_http2(&request);
+    let came_over_http3 = request.version() == "HTTP/3";
     let mut target = target.clone();
     let mut request = apply_rules(request, &target.host);
     let url = new_entry(0, &target, &request).url;
@@ -302,6 +303,9 @@ pub fn forward(
     outgoing.head = origin_form(&outgoing.head);
     remove_header(&mut outgoing.head, "Proxy-Connection");
     remove_header(&mut outgoing.head, "Proxy-Authorization");
+    if came_over_http3 && outgoing.version() == "HTTP/3" {
+        outgoing.set_version(upstream.version_for(&target));
+    }
 
     let asked = outgoing.head.clone();
     let opens_socket = asks_for_websocket(&asked);
