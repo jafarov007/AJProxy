@@ -41,13 +41,17 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
-    fn session(&self) -> Option<Arc<Live>> {
+    pub fn session(&self) -> Option<Arc<Live>> {
         let session = || session::for_request(Origin::Repeater, &self.target);
         self.with_session.then(session).flatten()
     }
 }
 
 impl InFlight {
+    pub fn waiting(&self) -> &[usize] {
+        &self.waiting
+    }
+
     /// `wake` runs when the answer is ready, so the screen can repaint.
     pub fn send(outgoing: Outgoing, wake: impl FnOnce() + Send + 'static) -> Self {
         let (sender, receiver) = channel();

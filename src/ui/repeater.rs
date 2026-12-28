@@ -1,13 +1,12 @@
 use egui::{pos2, vec2, Align, Key, Modifiers, Rect, Stroke, Ui};
 use std::sync::Arc;
 
-use super::graphql::{view_switch, Source};
+use super::grpc::{comparable, view_switch, Side};
 use super::intercept::draft_edit;
 use super::kit::*;
 use super::syntax::Language;
 use crate::changes::Change;
 use crate::codec::json;
-use crate::graphql;
 use crate::models::*;
 use crate::net::message::{message_text, split_text};
 use crate::net::together::Spread;
@@ -15,6 +14,7 @@ use crate::net::Draft;
 use crate::repeater::{as_curl, InFlight, Outgoing};
 use crate::session::{self, Origin};
 use crate::targets;
+use crate::{graphql, grpc};
 
 /// More would only fill the memory. The first one always stays.
 const MAX_SENDS: usize = 200;
@@ -25,6 +25,8 @@ pub enum Wish {
     Open(Tool, OutgoingRequest),
     /// The text of a description, and its address.
     Describe(Vec<u8>, String),
+    /// Asks a server of gRPC for its schema, like this request.
+    AskGrpc(Outgoing),
 }
 
 pub fn render(
@@ -61,7 +63,7 @@ pub fn render(
     pane(ui, left, "sends", |ui| sends(ui, left, tab));
     pane(ui, middle, "request", |ui| {
         if request(ui, middle, tab) {
-            to = ask_schema(tab).or(to.take());
+            to = ask_schema(ui, tab, scope).or(to.take());
         }
     });
     pane(ui, right, "response", |ui| {
@@ -76,8 +78,21 @@ pub fn render(
     to
 }
 
-/// A new tab with the question for everything that a server can do.
-fn ask_schema(tab: &RepeaterTab) -> Option<Wish> {
+/// A new tab with the question for everything that a server can do. For gRPC
+/// that takes several requests, which are sent right away.
+fn ask_schema(ui: &Ui, tab: &RepeaterTab, scope: &Scope) -> Option<Wish> {
+    if super::grpc::can_edit(&tab.draft) {
+        if let Some(reason) = scope.refusal(&tab.target()) {
+            toast_error(ui.ctx(), reason);
+            return None;
+        }
+        return Some(Wish::AskGrpc(Outgoing {
+            number: 0,
+            target: tab.target(),
+            request: tab.draft.to_request(),
+            with_session: !tab.without_session,
+        }));
+    }
     let mut request = outgoing(tab);
     request.draft.text = graphql::ask_schema(&request.draft.text)?;
     request.answer = None;
@@ -93,11 +108,17 @@ fn outgoing(tab: &RepeaterTab) -> OutgoingRequest {
         entry: None,
         answer: answer
             .filter(|answer| !answer.is_error)
-            .map(|answer| answer.text.clone()),
+            .map(|answer| answer.numbered.as_ref().unwrap_or(&answer.text).clone()),
     }
 }
 
 fn receive(tab: &mut RepeaterTab) {
+    let path = |number| {
+        let send = tab.sends.iter().find(|send| send.number == number);
+        send.map(|send| send.draft.to_request().target().to_string())
+    };
+    let waiting = tab.in_flight.iter().flat_map(|flight| flight.waiting());
+    let paths: Vec<_> = waiting.map(|number| (*number, path(*number))).collect();
     let Some(flight) = &mut tab.in_flight else {
         return;
     };
@@ -105,8 +126,13 @@ fn receive(tab: &mut RepeaterTab) {
         let duration_ms = reply.duration.as_millis() as u64;
         let answer = match reply.result {
             Ok(response) => {
-                let text = message_text(&response.head, &response.body);
+                let own = paths.iter().find(|(number, _)| *number == reply.number);
+                let path = own.and_then(|(_, path)| path.as_deref()).unwrap_or("/");
+                let text = grpc::message_text(path, false, &response.head, &response.body);
                 RepeaterAnswer {
+                    numbered: grpc::is_one(&response.head)
+                        .then(|| message_text(&response.head, &response.body)),
+                    call: grpc::status(&response.head, &response.body),
                     indented: json::indent_message(&text),
                     text,
                     status: response.status(),
@@ -478,9 +504,17 @@ fn line(ui: &Ui, tab: &RepeaterTab, send: &RepeaterSend) -> Line {
     };
     let base = tab.against.and_then(|number| tab.find(number));
     let base = match base {
-        Some(base) if base.number != send.number => Some((&base.draft.text, Some(&base.target))),
+        Some(base) if base.number != send.number => {
+            Some((comparable(ui, &base.draft), Some(&base.target)))
+        }
         // The first one is compared with the traffic it comes from.
-        _ => tab.origin.as_ref().map(|(_, text)| (text, None)),
+        _ => {
+            let origin = tab.origin.as_ref().map(|(_, text)| Draft {
+                text: text.clone(),
+                binary_body: tab.origin_body.clone(),
+            });
+            origin.map(|draft| (comparable(ui, &draft), None))
+        }
     };
     let Some((base, target)) = base else {
         let request = send.draft.to_request();
@@ -489,7 +523,7 @@ fn line(ui: &Ui, tab: &RepeaterTab, send: &RepeaterSend) -> Line {
     if target.is_some_and(|target| *target != send.target) {
         return plain(&send.target, "target".into());
     }
-    let changes = compare(ui, base, &send.draft.text, true);
+    let changes = compare(ui, &base, &comparable(ui, &send.draft), true);
     match (changes.as_slice(), &tab.origin, tab.against) {
         ([], Some((id, _)), _) if target.is_none() => plain("as captured", format!("Request {id}")),
         ([], _, Some(number)) => plain("no change", format!("same as send {number}")),
@@ -573,11 +607,14 @@ fn sends(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) {
                 Some(a) if a.is_error => {
                     ("none".into(), short_duration(a.duration_ms), status_text(0))
                 }
-                Some(a) => (
-                    status_label(a.status),
-                    format!("{}, {}", short_size(a.size), short_duration(a.duration_ms)),
-                    status_text(a.status),
-                ),
+                Some(a) => {
+                    let detail =
+                        format!("{}, {}", short_size(a.size), short_duration(a.duration_ms));
+                    match a.call.as_ref().filter(|call| !call.is_ok()) {
+                        Some(call) => (call.name(), detail, status_text(call.like_http())),
+                        None => (status_label(a.status), detail, status_text(a.status)),
+                    }
+                }
             };
             let a = cell(
                 ui,
@@ -673,7 +710,10 @@ fn compare(ui: &Ui, old: &str, new: &str, is_request: bool) -> Arc<Vec<Change>> 
 fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let base = tab.against.and_then(|number| tab.find(number));
     let changes = match base {
-        Some(base) => compare(ui, &base.draft.text, &tab.draft.text, true),
+        Some(base) => {
+            let (base, own) = (comparable(ui, &base.draft), comparable(ui, &tab.draft));
+            compare(ui, &base, &own, true)
+        }
         None => Default::default(),
     };
     let text = base.map(|base| format!("compared with send {}", base.number));
@@ -683,9 +723,13 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         if button.on_hover_text("Copy request").clicked() {
             copy(ui, tab.draft.text.clone(), "Request");
         }
-        view_switch(ui, &mut tab.view, &tab.draft.text, Source::Request);
-        if tab.view == MessageView::GraphQl && ui.available_width() > 90.0 {
-            let hint = "Opens a tab with the question for everything that this server can do. It goes out when you send it.";
+        view_switch(ui, &mut tab.view, &tab.draft);
+        let hint = match tab.view {
+            MessageView::GraphQl => "Opens a tab with the question for everything that this server can do. It goes out when you send it.",
+            MessageView::Grpc if super::grpc::can_edit(&tab.draft) => "Asks the server for the names of everything that it can do, with the headers of this request. Many servers do not tell.",
+            _ => "",
+        };
+        if !hint.is_empty() && ui.available_width() > 90.0 {
             let button = btn("Get schema").small().ghost();
             wants_schema = ui.add(button).on_hover_text(hint).clicked();
         }
@@ -699,6 +743,7 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         rest,
         "repeater_request",
         &mut tab.draft,
+        Side::Request,
         tab.view,
         &notes,
     );

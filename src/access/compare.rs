@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::graphql::answer::{outcome, Outcome};
+use crate::grpc;
 use crate::net::body::decode_content;
 use crate::net::message::{header, status_of};
 use crate::net::Response;
@@ -49,10 +50,8 @@ impl Standard {
             return None;
         }
         let texts: Vec<String> = answers.iter().map(|answer| text_of(answer)).collect();
-        let outcomes = texts.iter().map(|text| match is_graphql {
-            true => outcome(text),
-            false => Outcome::Fine,
-        });
+        let outcomes = answers.iter().zip(&texts);
+        let outcomes = outcomes.map(|(answer, text)| outcome_of(answer, text, is_graphql));
         let worst = outcomes.max().unwrap_or(Outcome::Fine);
         if worst > Outcome::Partly {
             return None;
@@ -82,10 +81,7 @@ impl Standard {
             };
         }
         let text = text_of(answer);
-        let outcome = match self.is_graphql {
-            true => outcome(&text),
-            false => Outcome::Fine,
-        };
+        let outcome = outcome_of(answer, &text, self.is_graphql);
         if outcome == Outcome::Refused {
             return Verdict::Refused;
         }
@@ -115,7 +111,19 @@ fn location(answer: &Response) -> String {
     address.split('?').next().unwrap_or("").to_string()
 }
 
+/// What the answer itself says. GraphQL and gRPC have errors with any status.
+fn outcome_of(answer: &Response, text: &str, is_graphql: bool) -> Outcome {
+    match grpc::status(&answer.head, &answer.body) {
+        Some(status) => status.outcome(),
+        None if is_graphql => outcome(text),
+        None => Outcome::Fine,
+    }
+}
+
 fn text_of(answer: &Response) -> String {
+    if let Some(text) = grpc::readable("", false, &answer.head, &answer.body) {
+        return text;
+    }
     let body = decode_content(&answer.head, &answer.body);
     String::from_utf8_lossy(body.as_deref().unwrap_or(&answer.body)).into_owned()
 }

@@ -169,7 +169,7 @@ pub(super) fn table(
                 glyph(ui, at, icon::TREE_STRUCTURE, 13.0, weak);
                 place.min.x += 20.0;
             }
-            path_cell(ui, place, &entry.path, entry.operations(), text);
+            path_cell(ui, place, entry, text);
             status(ui, table.cell(at, 4), entry.status_code);
             cell(
                 ui,

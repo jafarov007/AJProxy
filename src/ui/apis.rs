@@ -3,20 +3,29 @@
 use egui::{pos2, vec2, Align, Rect, Ui};
 use std::collections::BTreeSet;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::dialog;
 use super::kit::*;
 use super::syntax::Language;
 use super::target_map::{page_switch, Action, Part};
 use crate::graphql::{socket, Kind};
+use crate::grpc;
 use crate::models::*;
+use crate::net::message::Request;
+use crate::net::Client;
 use crate::openapi::{self, Api, Operation};
+use crate::repeater::Outgoing;
+use crate::session::{self, Origin};
 use crate::targets::Targets;
 
 const ROW: f32 = 33.0;
 const COLUMNS: [f32; 5] = [30.0, 76.0, 0.0, 164.0, 68.0];
 /// More tabs at once would be of no use.
 const MOST_TABS: usize = 100;
+/// How long a server has for each answer about its schema.
+const ASKING: Duration = Duration::from_secs(20);
 
 pub struct ApisState {
     pub list: Vec<Api>,
@@ -35,6 +44,7 @@ pub struct ApisState {
 
 impl ApisState {
     pub fn new(list: Vec<Api>) -> Self {
+        publish(&list);
         Self {
             list,
             chosen: 0,
@@ -66,6 +76,7 @@ impl ApisState {
                 self.choose(self.list.len() - 1);
             }
         }
+        publish(&self.list);
     }
 
     fn choose(&mut self, at: usize) {
@@ -95,12 +106,40 @@ impl ApisState {
     }
 }
 
+/// Makes the types of the messages known to all pages.
+fn publish(list: &[Api]) {
+    let schemas = list.iter().filter_map(|api| api.grpc.clone());
+    grpc::set_schemas(schemas.map(Arc::new).collect());
+}
+
+/// Asks a server of gRPC for its schema. `request` has the login.
+pub fn ask(ctx: &egui::Context, state: &mut ApisState, request: Outgoing) {
+    start(ctx, state, move || {
+        let session = request.session();
+        let client = Client::new(ASKING);
+        let send = |own: Request| {
+            let target = &request.target;
+            session::send(session.as_deref(), Origin::Repeater, &client, target, &own).0
+        };
+        let schema = grpc::reflection::ask(&request.request.head, send)?;
+        openapi::from_grpc(schema, Some(&request.target.url()))
+    });
+}
+
 /// Reads a description in the background, as some have many megabytes.
 pub fn open(ctx: &egui::Context, state: &mut ApisState, text: Vec<u8>, from: Option<String>) {
+    start(ctx, state, move || openapi::read(&text, from.as_deref()));
+}
+
+fn start(
+    ctx: &egui::Context,
+    state: &mut ApisState,
+    read: impl FnOnce() -> Result<Api, String> + Send + 'static,
+) {
     let (sender, receiver) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = sender.send(openapi::read(&text, from.as_deref()));
+        let _ = sender.send(read());
         ctx.request_repaint();
     });
     state.reading = Some(receiver);
@@ -120,21 +159,40 @@ pub fn receive(ctx: &egui::Context, state: &mut ApisState) {
             if api.left_out > 0 {
                 text += &format!(", {} could not be read", api.left_out);
             }
-            toast(ctx, text);
+            match missing(&api) {
+                Some(missing) => toast_error(ctx, format!("{text}, but {missing}")),
+                None => toast(ctx, text),
+            }
             state.add(api);
         }
         Err(error) => toast_error(ctx, format!("Could not read the description: {error}")),
     }
 }
 
+/// Files that others need but that were not there.
+fn missing(api: &Api) -> Option<String> {
+    let missing = &api.grpc.as_ref()?.missing;
+    let first = missing.first()?;
+    Some(match missing.len() {
+        1 => format!("{first} was not found. Its fields have only numbers"),
+        count => format!(
+            "{first} and {} more were not found. Their fields have only numbers",
+            count - 1
+        ),
+    })
+}
+
 fn open_file(ctx: &egui::Context, state: &mut ApisState) {
-    let kinds = &["json", "yaml", "yml", "graphql", "graphqls", "gql"];
-    let kind: dialog::Kind = ("OpenAPI, Swagger or GraphQL", kinds);
+    let kinds = &[
+        "json", "yaml", "yml", "graphql", "graphqls", "gql", "proto", "pb", "binpb", "desc",
+        "protoset",
+    ];
+    let kind: dialog::Kind = ("OpenAPI, Swagger, GraphQL or gRPC", kinds);
     let Some(path) = dialog::open("Open an API description", kind) else {
         return;
     };
     match std::fs::read(&path) {
-        Ok(text) => open(ctx, state, text, None),
+        Ok(text) => start(ctx, state, move || openapi::read_file(&path, &text)),
         Err(error) => toast_error(ctx, format!("Could not open {}: {error}", path.display())),
     }
 }
@@ -155,7 +213,7 @@ pub fn render(
                 page_switch(ui, part);
                 file_button(ui, state);
             });
-            let hint = "Open a file of OpenAPI, Swagger or GraphQL to see everything that an API can do as ready requests. If you captured one, right-click it in History.";
+            let hint = "Open a file of OpenAPI, Swagger, GraphQL or gRPC to see everything that an API can do as ready requests. If you captured one, right-click it in History.";
             empty(ui, rest, icon::BRACKETS_CURLY, "No API description", hint);
         });
         return None;
@@ -286,6 +344,7 @@ fn second_bar(ui: &mut Ui, rect: Rect, state: &mut ApisState) -> Option<Action> 
     }
     if is_removed {
         state.list.remove(state.chosen);
+        publish(&state.list);
         state.has_changed = true;
         state.choose(0);
     }
@@ -494,7 +553,8 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
             code_view(ui, rest, "described", &text, Language::GraphQl, &notes);
         }
         Some(request) => {
-            super::traffic::message(ui, rest, "described", &request.draft.text);
+            let text = super::grpc::comparable(ui, &request.draft);
+            super::traffic::message(ui, rest, "described", &text);
         }
         None => {
             let hint =

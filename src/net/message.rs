@@ -188,7 +188,7 @@ pub fn status_of(head: &str) -> u16 {
 
 /// A request as it is edited on screen. Text editors cannot hold arbitrary
 /// bytes, so a binary body stays aside and is sent unchanged.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub text: String,
     pub binary_body: Option<Vec<u8>>,
@@ -197,12 +197,15 @@ pub struct Draft {
 impl Draft {
     pub fn new(head: &str, body: &[u8]) -> Self {
         let head = head.trim_end_matches(['\r', '\n']);
+        // Short messages of gRPC can look like a text, with invisible letters.
+        let is_control = |b: &u8| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r');
+        let is_binary = body.iter().any(is_control) && crate::grpc::is_one(head);
         match std::str::from_utf8(body) {
-            Ok(body) => Self {
+            Ok(body) if !is_binary => Self {
                 text: format!("{head}\r\n\r\n{body}"),
                 binary_body: None,
             },
-            Err(_) => Self {
+            _ => Self {
                 text: format!("{head}\r\n\r\n"),
                 binary_body: Some(body.to_vec()),
             },
@@ -238,7 +241,11 @@ pub fn split_text(text: &str) -> (&str, &str) {
 }
 
 /// A message ready to be shown: content encodings undone, binary as hex.
+/// Messages of gRPC only have names where the path is known, too.
 pub fn message_text(head: &str, body: &[u8]) -> String {
+    if let Some(text) = crate::grpc::readable("", false, head, body) {
+        return format!("{head}\r\n\r\n{text}");
+    }
     let decoded = super::body::decode_content(head, body);
     let body = decoded.as_deref().unwrap_or(body);
     match std::str::from_utf8(body) {

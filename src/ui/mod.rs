@@ -7,6 +7,7 @@ pub mod decoder;
 pub mod dialog;
 pub mod extensions;
 pub mod graphql;
+pub mod grpc;
 mod hex;
 mod icons;
 pub mod intercept;

@@ -13,7 +13,7 @@ use egui::{
 };
 
 use super::dashboard::kind_of;
-use super::graphql::path_cell;
+use super::grpc::path_cell;
 use super::kit::*;
 use super::syntax::Language;
 use crate::capture::contains;

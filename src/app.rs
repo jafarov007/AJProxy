@@ -7,6 +7,7 @@ use crate::capture::Snapshot;
 use crate::graphql;
 use crate::insight::Stats;
 use crate::models::*;
+use crate::net::message::message_text;
 use crate::net::{message::split_text, Draft};
 use crate::proxy::filters::noise_kind;
 use crate::proxy::filters::{self, NoiseFilterFlags};
@@ -16,7 +17,7 @@ use crate::storage::{self, JsonFile};
 use crate::theme::*;
 use crate::ui::toast::{show_toasts, toast_error};
 use crate::ui::{
-    access, apis, comparer, crawl, dashboard, decoder, extensions, intercept, intruder, kit,
+    access, apis, comparer, crawl, dashboard, decoder, extensions, grpc, intercept, intruder, kit,
     repeater, scanner, sessions, settings, shell, target_map, traffic, websocket,
 };
 
@@ -346,6 +347,7 @@ impl AJProxyApp {
                     _ => repeater::tab_name(path, &request.target.host),
                 };
                 tab.origin = request.entry.map(|id| (id, text.clone()));
+                tab.origin_body.clone_from(&request.draft.binary_body);
                 tab.target_host = request.target.host;
                 tab.target_port = request.target.port;
                 tab.is_tls = request.target.is_tls;
@@ -355,6 +357,8 @@ impl AJProxyApp {
                 };
                 if is_graphql {
                     tab.view = MessageView::GraphQl;
+                } else if grpc::can_edit(&tab.draft) {
+                    tab.view = MessageView::Grpc;
                 }
                 self.repeater_tabs.push(tab);
                 self.active_repeater_tab = self.repeater_tabs.len() - 1;
@@ -385,7 +389,10 @@ impl AJProxyApp {
             target: Target::from_url(&entry.url)?,
             draft: Draft::new(&entry.request_head(), &entry.request_body),
             entry: Some(id),
-            answer: (entry.status_code > 0).then(|| entry.raw_response()),
+            // Without the names that messages of gRPC may have by now, as these
+            // change with the files that are open.
+            answer: (entry.status_code > 0)
+                .then(|| message_text(&entry.response_headers, &entry.response_body)),
         })
     }
 
@@ -545,6 +552,9 @@ impl AJProxyApp {
                 let request = repeater::render(ui, rect, tabs, active, scope);
                 match request {
                     Some(repeater::Wish::Open(tool, request)) => self.open_in(tool, request),
+                    Some(repeater::Wish::AskGrpc(request)) => {
+                        apis::ask(ui.ctx(), &mut self.apis, request);
+                    }
                     Some(repeater::Wish::Describe(text, from)) => {
                         apis::open(ui.ctx(), &mut self.apis, text, Some(from));
                         self.target_map.part = target_map::Part::Apis;

@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package common;
+
+message Money {
+  string currency = 1;
+  double amount = 2;
+}

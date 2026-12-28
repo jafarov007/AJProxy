@@ -11,8 +11,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::graphql::{self, Operation};
+use crate::grpc;
 use crate::models::{Scope, Target};
-use crate::net::message::{remove_header, split_text, Request};
+use crate::net::message::{remove_header, set_header, split_text, Request};
 use crate::net::{Client, Draft, Response};
 use crate::session::{self, Live, Origin, Put, Session, Spot};
 
@@ -272,11 +273,19 @@ fn test(client: &Client, plan: &Plan, case: &Case) -> Row {
         return row;
     };
     let owner_session = owner.session();
-    let recorded = case.answer.as_deref().map(|text| {
+    // Calls that went wrong are nothing to compare with.
+    let recorded = case
+        .answer
+        .as_deref()
+        .filter(|text| !grpc::tells_of_error(text));
+    let recorded = recorded.map(|text| {
         let (head, body) = split_text(text);
         // As shown, so without the encodings of its transfer.
         let mut head = head.to_string();
         remove_header(&mut head, "Content-Encoding");
+        if grpc::is_one(&head) {
+            set_header(&mut head, "Content-Type", "text/plain");
+        }
         Response {
             head,
             body: body.as_bytes().to_vec(),

@@ -39,7 +39,7 @@ pub struct TargetMap {
     pub part: Part,
     targets: Arc<Targets>,
     /// Version of the traffic that the targets were made from.
-    made_from: Option<(u64, Instant)>,
+    pub made_from: Option<(u64, Instant)>,
     query: String,
     only_untested: bool,
     only_errors: bool,

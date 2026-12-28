@@ -356,6 +356,15 @@ fn respond(shared: &Shared, request: &Request) -> Answer {
             true => json(r#"{"redeemed":"50.00"}"#),
             false => json(r#"{"error":"already redeemed"}"#).status("409 Conflict"),
         },
+        ["shop.v1.Orders", _] | ["grpc.reflection.v1alpha.ServerReflection", _] => {
+            let (body, status, message) = super::orders_grpc::respond(request);
+            answer("application/grpc", body)
+                .header("grpc-status", status.to_string())
+                .header("grpc-message", message)
+        }
+        [service, _] if service.starts_with("grpc.reflection.") => {
+            answer("application/grpc", "").header("grpc-status", "12")
+        }
         ["style.css"] => answer("text/css", "h1 { color: red }"),
         ["logo.png"] => answer("image/png", b"\x89PNG\r\n\x1a\n\0\0".to_vec()),
         ["slow", ms] => {
@@ -517,12 +526,24 @@ impl Shared {
                     let Ok(answer) = answer.await else { return };
                     let code = answer.status.split(' ').next().unwrap();
                     let mut head = format!("HTTP/2 {code}");
-                    for (name, value) in &answer.headers {
+                    // How a call of gRPC ended comes after its messages.
+                    let (last, first): (Vec<_>, Vec<_>) = answer
+                        .headers
+                        .iter()
+                        .partition(|(name, _)| name.starts_with("grpc-"));
+                    for (name, value) in first {
                         head += &format!("\r\n{}: {value}", name.to_lowercase());
+                    }
+                    let mut trailers = http::HeaderMap::new();
+                    for (name, value) in last {
+                        trailers.insert(*name, value.parse().unwrap());
                     }
                     let head = convert::to_response(&head).unwrap();
                     if let Ok(mut stream) = response.send_response(head, false) {
-                        let _ = stream.send_data(answer.body.into(), true);
+                        let _ = stream.send_data(answer.body.into(), trailers.is_empty());
+                        if !trailers.is_empty() {
+                            let _ = stream.send_trailers(trailers);
+                        }
                     }
                 });
             }

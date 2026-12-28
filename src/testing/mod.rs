@@ -10,6 +10,7 @@ mod desktop_bus;
 mod maze;
 pub mod members;
 mod orders_graphql;
+pub mod orders_grpc;
 mod other_proxy;
 mod pages;
 mod sample;

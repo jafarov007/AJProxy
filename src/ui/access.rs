@@ -9,8 +9,8 @@ use super::kit::*;
 use super::syntax::Language;
 use crate::access::{Answer, Case, Row, Verdict};
 use crate::codec::json;
+use crate::grpc::message_text;
 use crate::models::*;
-use crate::net::message::message_text;
 use crate::targets;
 
 const ROW: f32 = 30.0;
@@ -369,9 +369,15 @@ fn answers(ui: &mut Ui, left: Rect, right: Rect, state: &mut AccessState) {
         return;
     };
     let person = person.clamp(1, row.answers.len() - 1);
+    let own = state.cases.iter().find(|own| own.id == case);
+    let path = own.map_or("/".to_string(), |case| match case.may_change() {
+        // Recorded answers of gRPC have only the numbers of the fields.
+        true => String::new(),
+        false => case.path().to_string(),
+    });
     let text = |answer: &Answer| match &answer.result {
         Ok(response) => {
-            let text = message_text(&response.head, &response.body);
+            let text = message_text(&path, false, &response.head, &response.body);
             Ok(json::indent_message(&text).unwrap_or(text))
         }
         Err(reason) => Err(reason.clone()),
