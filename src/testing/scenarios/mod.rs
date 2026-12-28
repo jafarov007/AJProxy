@@ -10,6 +10,7 @@
 
 mod access;
 mod capture;
+mod crawler;
 mod extensions;
 mod graphql;
 mod history;

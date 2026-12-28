@@ -13,6 +13,7 @@ use crate::wake::wake_ui;
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 /// Requests with lower numbers belong to traffic that was put aside.
 static FIRST_ID: AtomicU32 = AtomicU32::new(1);
+static HAS_CRAWLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEXT_WS_CONN_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_WS_FRAME_ID: AtomicU32 = AtomicU32::new(1);
 static CAPTURES_FRAMES: AtomicBool = AtomicBool::new(true);
@@ -124,6 +125,7 @@ impl Opened {
             let current = log.entries();
             for entry in entries {
                 NEXT_ID.fetch_max(entry.id + 1, Ordering::SeqCst);
+                note_crawled(&entry);
                 let size = entry_size(&entry);
                 log.push(Arc::new(entry), size);
             }
@@ -363,7 +365,19 @@ pub fn push_ws_connection(conn: WsConnection) {
     });
 }
 
+/// Whether there may be requests of the crawler.
+pub fn has_crawled() -> bool {
+    HAS_CRAWLED.load(Ordering::Relaxed)
+}
+
+fn note_crawled(entry: &HttpEntry) {
+    if entry.is_crawled() {
+        HAS_CRAWLED.store(true, Ordering::Relaxed);
+    }
+}
+
 pub fn push_captured_entry(mut entry: HttpEntry) {
+    note_crawled(&entry);
     // It was already on its way when other traffic was put in place, which
     // may have the same number.
     if entry.id < FIRST_ID.load(Ordering::SeqCst) {
@@ -404,6 +418,7 @@ pub fn import_entries(entries: Vec<HttpEntry>) -> Vec<Arc<HttpEntry>> {
     if let Ok(mut traffic) = TRAFFIC.lock() {
         for mut entry in entries {
             entry.id = next_entry_id();
+            note_crawled(&entry);
             let size = entry_size(&entry);
             let entry = Arc::new(entry);
             if let Some(archive) = archives.as_ref().ok().and_then(|a| a.traffic.as_ref()) {

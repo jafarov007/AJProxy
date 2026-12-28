@@ -29,6 +29,13 @@ pub struct HttpEntry {
 }
 
 impl HttpEntry {
+    /// The protocol of requests that the crawler has sent.
+    pub const CRAWLER: &'static str = "HTTP, sent by the crawler";
+
+    pub fn is_crawled(&self) -> bool {
+        self.protocol == Self::CRAWLER
+    }
+
     /// The status code, or a word when no response arrived.
     pub fn status_label(&self) -> String {
         match self.status_code {

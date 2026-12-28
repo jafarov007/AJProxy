@@ -95,7 +95,12 @@ impl Case {
 
 /// Whether a request could change data, or end the session of its sender.
 pub fn may_change(method: &str, path: &str) -> bool {
-    const ACTIONS: [&str; 12] = [
+    !matches!(method, "GET" | "HEAD" | "OPTIONS") || word_of_change(path).is_some()
+}
+
+/// A word in an address or on a link that stands for a change.
+pub fn word_of_change(text: &str) -> Option<String> {
+    const STARTS: [&str; 16] = [
         "logout",
         "logoff",
         "signout",
@@ -108,13 +113,37 @@ pub fn may_change(method: &str, path: &str) -> bool {
         "disable",
         "unsubscribe",
         "terminate",
+        "cikis",
+        "iptal",
+        "kaldir",
+        "sifirla",
     ];
-    if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
-        return true;
-    }
-    let path = path.to_lowercase().replace(['-', '_'], "");
-    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
-    words.any(|word| ACTIONS.iter().any(|action| word.starts_with(action)))
+    // Too short to be only the start of a word.
+    const WORDS: [&str; 4] = ["sil", "silme", "trash", "oturumukapat"];
+
+    let text = plain(text).replace(['-', '_'], "");
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let is_change =
+        |word: &&str| WORDS.contains(word) || STARTS.iter().any(|start| word.starts_with(start));
+    words.find(is_change).map(String::from)
+}
+
+/// Small letters without the marks of Turkish, and without `%20` and the like.
+pub fn plain(text: &str) -> String {
+    let text = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
+    let letters = text.to_lowercase();
+    let letters = letters.chars().filter(|c| *c != '\u{307}');
+    letters
+        .map(|c| match c {
+            'ç' => 'c',
+            'ğ' => 'g',
+            'ı' => 'i',
+            'ö' => 'o',
+            'ş' => 's',
+            'ü' => 'u',
+            other => other,
+        })
+        .collect()
 }
 
 /// Somebody who sends requests.
@@ -368,6 +397,8 @@ mod tests {
             ("GET", "/users/7/delete?x=1"),
             ("GET", "/index.php?action=remove_user"),
             ("GET", "/log-out"),
+            ("GET", "/uye/%C3%A7%C4%B1k%C4%B1%C5%9F"),
+            ("GET", "/sepet?islem=sil"),
             ("PATCH", "/"),
         ] {
             assert!(may_change(method, path), "{method} {path}");
@@ -376,6 +407,7 @@ mod tests {
             "/",
             "/orders/7",
             "/undeleted-items",
+            "/silver",
             "/api/presets?x=preset",
         ] {
             assert!(!may_change("GET", path), "{path}");

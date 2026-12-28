@@ -10,6 +10,7 @@ mod live;
 mod plan;
 mod values;
 
+pub use cookies::Cookies;
 pub use linking::{value_in, Linked, StepId};
 pub use live::{has_ended, Live, Note, Run, Shown};
 pub use plan::{Origin, Session, Step};

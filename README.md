@@ -219,7 +219,16 @@ News that a page listens to come over a **WebSocket**. The messages have the nam
 
 Its **Scope** menu says which hosts may be tested: all but those that you untick, or only those that you tick or write down, such as `*.example.com`. Repeater, Intruder, the WebSocket tool and the access test send nothing to other hosts. Requests that log a session in still reach the server they were recorded for.
 
-**API files**, next to it, opens OpenAPI 3 and Swagger 2 descriptions in JSON or YAML and lists every request that the API knows, filled with fitting values. You see which ones never came up in your traffic. Tick some to open them in Repeater, where you send them yourself. If you captured a description, right-click it in History to open it.
+**Crawler**, next to it, follows the links of a site that you have allowed, and adds its pages to the map and to History. It also reads `robots.txt`, site maps, redirects, and paths in scripts and JSON. It is careful: it sends nothing but `GET`, fills in no forms, and leaves out links that look like “delete”, “log out” or “add to cart”, also by their text and in Turkish. You see everything that it left out with the reason, and can open it in Repeater yourself. It is slow on purpose, waits when the server asks for that, has limits for pages, depth and time, and stops at once. With a session it visits the pages behind the login. It does not run scripts, so of a site that is drawn by them it finds little.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/crawler-dark.png">
+    <img src="docs/crawler-light.png" alt="Links that the crawler left out, each with the reason" width="100%">
+  </picture>
+</p>
+
+**API files** opens OpenAPI 3 and Swagger 2 descriptions in JSON or YAML and lists every request that the API knows, filled with fitting values. You see which ones never came up in your traffic. Tick some to open them in Repeater, where you send them yourself. If you captured a description, right-click it in History to open it.
 
 <p align="center">
   <picture>

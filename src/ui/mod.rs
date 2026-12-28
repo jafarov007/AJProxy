@@ -1,6 +1,7 @@
 pub mod access;
 pub mod apis;
 pub mod comparer;
+pub mod crawl;
 pub mod dashboard;
 pub mod decoder;
 pub mod dialog;

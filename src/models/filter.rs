@@ -32,6 +32,8 @@ pub struct FilterCriteria {
     pub only: Option<(String, std::sync::Arc<std::collections::HashSet<u32>>)>,
     /// The ones with the chosen marks, if any are chosen.
     pub marked: Option<std::collections::BTreeSet<u32>>,
+    /// Only those of the crawler, or only the others.
+    pub crawled: Option<bool>,
     /// The ones whose note contains the search text.
     pub noted: std::collections::BTreeSet<u32>,
 }
@@ -57,6 +59,7 @@ pub struct FilterState {
     pub only: Option<(String, std::sync::Arc<std::collections::HashSet<u32>>)>,
     pub mark_filters: Vec<super::MarkColor>,
     pub only_with_note: bool,
+    pub crawled: Option<bool>,
     pub sort: SortColumn,
     pub sort_ascending: bool,
     pub shown: crate::capture::Filtered<super::HttpEntry, FilterCriteria, (SortColumn, bool)>,

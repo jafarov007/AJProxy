@@ -737,6 +737,103 @@ pub fn cable() -> u64 {
     question
 }
 
+/// A crawl in the middle of its work, which sends nothing.
+pub fn crawl() -> crate::crawler::Crawl {
+    use crate::crawler::{Crawl, Kind, Link, Plan, Visited};
+    let start = url::Url::parse("https://shop.acme.test/").unwrap();
+    let scope = crate::models::Scope {
+        only_allowed: true,
+        allowed_hosts: "shop.acme.test".into(),
+        ..Default::default()
+    };
+    let plan = Plan {
+        start: start.clone(),
+        session: None,
+        most_pages: 500,
+        per_second: 2.0,
+        deepest: 10,
+        longest: std::time::Duration::from_secs(3600),
+    };
+    let crawl = Crawl::prepare(plan, &scope);
+    let mut state = crawl.state();
+    while state.frontier.next().is_some() {}
+    for (i, (path, status, found)) in [
+        ("/", 200, 24),
+        ("/robots.txt", 200, 3),
+        ("/sitemap.xml", 200, 118),
+        ("/products?category=rings", 200, 41),
+        ("/products/1042", 200, 6),
+        ("/products/1043", 200, 2),
+        ("/account", 302, 1),
+        ("/login?back=/account", 200, 1),
+        ("/blog", 200, 12),
+        ("/blog/how-to-measure-your-ring-size", 200, 0),
+        ("/assets/app.js", 200, 17),
+        ("/old-shop/", 404, 0),
+        ("/partners", 500, 0),
+        ("/help/delivery", 200, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        state.visited.push(Visited {
+            entry: i as u32,
+            url: start.join(path).unwrap(),
+            status,
+            found,
+            error: String::new(),
+        });
+    }
+    let link = |to: &str, text: &str| Link {
+        url: start.join(to).unwrap(),
+        kind: Kind::Link,
+        text: text.into(),
+        looks: String::new(),
+        is_action: false,
+    };
+    let form = |to: &str, text: &str, method: &str| Link {
+        kind: Kind::Form(crate::crawler::Form {
+            method: method.into(),
+            fields: vec![],
+        }),
+        ..link(to, text)
+    };
+    let mention = |to: &str| Link {
+        kind: Kind::Mention,
+        ..link(to, "")
+    };
+    for (i, link) in [
+        link("/help/returns", "Returns"),
+        form("/search", "Search", "GET"),
+        link("/help/contact", "Write to us"),
+        link("https://www.instagram.example/acme", "Instagram"),
+        link("/logout", "Log out"),
+        link("/cart?item=1042&do=7", "Add to cart"),
+        link("/account/addresses?x=3", "Sil"),
+        form("/newsletter", "Subscribe", "POST"),
+        link("/prices-2026.pdf", "All prices"),
+        mention("/api/cart"),
+        mention("/api/products?limit=20"),
+        mention("/api/orders/delete"),
+        link("/help/warranty", "Warranty"),
+        link("/products/1", ""),
+        link("/products/2", ""),
+        link("/products/3", "Ring “Ada”"),
+        link("/products/4", "Ring “Moss”"),
+        Link {
+            is_action: true,
+            ..link("/account/plan?to=free", "Change plan")
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        state.frontier.add(link, 1 + i / 9, 10, &scope);
+    }
+    drop(state);
+    crawl
+}
+
 pub const SCHEMA: &str = r#"
 type Query {
   "Who is logged in"

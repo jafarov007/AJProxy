@@ -5,6 +5,7 @@ mod capture;
 mod changes;
 mod codec;
 mod comparer;
+mod crawler;
 mod extensions;
 mod extract;
 mod graphql;

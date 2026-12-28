@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use egui::{pos2, vec2, Align, Align2, CursorIcon, Rect, Rounding, Sense, Stroke, Ui};
 
 use super::apis::ApisState;
+use super::crawl::CrawlState;
 use super::kit::*;
 use crate::models::*;
+use crate::session::Session;
 use crate::targets::{self, Endpoint, Host, Targets};
 
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -19,11 +21,16 @@ const NARROW: [f32; 10] = [0.0, 74.0, 68.0, 68.0, 68.0, 68.0, 66.0, 54.0, 76.0, 
 pub enum Part {
     #[default]
     Visited,
+    Crawler,
     Apis,
 }
 
 pub fn page_switch(ui: &mut Ui, part: &mut Part) {
-    let parts = [(Part::Visited, "Visited"), (Part::Apis, "API files")];
+    let parts = [
+        (Part::Visited, "Visited"),
+        (Part::Crawler, "Crawler"),
+        (Part::Apis, "API files"),
+    ];
     seg(ui, part, &parts, false);
 }
 
@@ -60,8 +67,11 @@ pub enum Action {
     OpenMessage(u64),
     /// Requests that nobody has sent yet.
     Open(Tool, Vec<OutgoingRequest>),
+    /// A request in the history.
+    Show(u32),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     ui: &mut Ui,
     rect: Rect,
@@ -69,6 +79,8 @@ pub fn render(
     traffic: &Traffic,
     scope: &mut Scope,
     apis: &mut ApisState,
+    crawl: &mut CrawlState,
+    sessions: &[Session],
 ) -> Option<Action> {
     // Bodies are read for this, so not after every single request.
     let is_old = map.made_from.is_none_or(|(made_from, at)| {
@@ -86,6 +98,16 @@ pub fn render(
     if map.part == Part::Apis {
         let version = map.made_from.map_or(0, |(version, _)| version);
         return super::apis::render(ui, rect, &mut map.part, apis, &targets, version);
+    }
+    if map.part == Part::Crawler {
+        // The site that somebody looks at, or the first one.
+        let selected = map.selected.as_ref().map(|(origin, _)| origin);
+        let allowed = scope.allowed_origins.first().cloned();
+        let first = targets.hosts.iter().find(|host| is_in_scope(scope, host));
+        let origin = selected.or(allowed.as_ref()).or(first.map(|h| &h.origin));
+        let origin = origin.cloned();
+        let part = &mut map.part;
+        return super::crawl::render(ui, rect, part, crawl, scope, sessions, origin.as_deref());
     }
     if targets.hosts.is_empty() {
         pane(ui, rect, "map", |ui| {
@@ -213,9 +235,9 @@ fn toolbar(
     let space = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max);
     flow(ui, space, 7.0, |ui| {
         page_switch(ui, &mut map.part);
-        let width = (rect.width() - 700.0).clamp(96.0, 260.0);
+        let width = (rect.width() - 830.0).clamp(96.0, 260.0);
         let hint = match width {
-            200.0.. => "Search hosts and paths",
+            190.0.. => "Search hosts and paths",
             _ => "Search",
         };
         field(width).search().hint(hint).show(ui, &mut map.query);
