@@ -210,6 +210,12 @@ impl Http2 {
         }
     }
 
+    /// The same, but only what the client has heard so far, like a page that
+    /// opens a WebSocket at once.
+    pub fn has_heard_of_sockets(&self) -> bool {
+        self.connection.takes_sockets()
+    }
+
     /// Whether a browser would open WebSockets in here.
     pub fn takes_sockets(&self) -> bool {
         self.connection.asks_for_sockets(PATIENCE)

@@ -4,7 +4,7 @@ use std::future::{poll_fn, Future};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,7 @@ pub fn serve(
     let server = Arc::new(Server {
         peer: client.tcp().peer_addr().ok(),
         takes_sockets: Notify::new(),
+        has_told: Default::default(),
         target,
         upstream,
         address,
@@ -56,6 +57,7 @@ pub fn serve(
         let mut takes_sockets = server.is_known_to_take_sockets();
         if takes_sockets {
             settings.enable_connect_protocol();
+            server.note_told();
         }
         let mut connection = settings
             .max_concurrent_streams(100)
@@ -79,6 +81,10 @@ pub fn serve(
                     // Fails while the client has not confirmed the settings
                     // before. The next answer brings us here again.
                     takes_sockets = connection.enable_connect_protocol().is_ok();
+                    if takes_sockets {
+                        // Goes out before what the requests send from now on.
+                        server.note_told();
+                    }
                     continue;
                 }
                 Err(_) => {
@@ -113,11 +119,35 @@ struct Server {
     address: Option<SocketAddr>,
     /// Told when it turns out that WebSockets are possible over HTTP/2.
     takes_sockets: Notify,
+    /// Whether the client was told as well.
+    has_told: (Mutex<bool>, Condvar),
 }
 
 impl Server {
     fn is_known_to_take_sockets(&self) -> bool {
         self.upstream.is_known_to_take_sockets(&self.target)
+    }
+
+    fn note_told(&self) {
+        let told = self.has_told.0.lock();
+        *told.unwrap_or_else(PoisonError::into_inner) = true;
+        self.has_told.1.notify_all();
+    }
+
+    /// Tells the client about WebSockets. A page may open one as soon as it is
+    /// there, so its answer waits a moment for this.
+    fn tell_about_sockets(&self) {
+        let (told, change) = &self.has_told;
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        for _ in 0..20 {
+            if *told {
+                return;
+            }
+            // Not possible before the client has confirmed the settings.
+            self.takes_sockets.notify_one();
+            let waited = change.wait_timeout(told, Duration::from_millis(5));
+            told = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     /// The server of a request, and how to reach it.
@@ -234,7 +264,7 @@ struct Http2<'a> {
 impl ClientSide for Http2<'_> {
     fn send_head(&mut self, head: &str, framing: Framing) -> io::Result<()> {
         if self.server.is_known_to_take_sockets() {
-            self.server.takes_sockets.notify_one();
+            self.server.tell_about_sockets();
         }
         let is_empty = framing == Framing::Length(0);
         let head = convert::to_response(head)?;
