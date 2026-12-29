@@ -158,7 +158,7 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
     flow_right(ui, right, 9.0, |ui| {
         let ready = !session.steps.is_empty() && !shown.is_logging_in;
         let button = btn("Log in").icon(icon::KEY).primary();
-        let response = ui.add(button.enabled(ready)).on_hover_text(if ready {
+        let response = ui.add(button.enabled(ready)).hint(if ready {
             "Ctrl+Enter. Requests also log in by themselves when they have to."
         } else {
             "Add the request that logs in first"
@@ -184,7 +184,7 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
                 held.extend(shown.cookies.iter().map(String::as_str));
                 let detail = match held.is_empty() {
                     true => "No value and no cookie was found".into(),
-                    false => format!("Holds {}", held.join(", ")),
+                    false => say("Holds {}", &[&held.join(", ")]),
                 };
                 (icon::CHECK_CIRCLE, "Logged in", p.ok, detail)
             }
@@ -204,7 +204,7 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
         let mut text = muted(ui, text);
         glyph_label(ui, glyph_name, 16.0, color);
         if !detail.is_empty() {
-            text = text.on_hover_text(detail);
+            text = text.hint(detail);
         }
         if text.clicked() {
             text.request_focus();
@@ -213,7 +213,7 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
     });
     let left = Rect::from_min_max(rect.min + vec2(12.0, 0.0), pos2(end - 10.0, rect.bottom()));
     flow(ui, left, 9.0, |ui| {
-        toggle(ui, &mut session.is_on, false).on_hover_text("Use this session");
+        toggle(ui, &mut session.is_on, false).hint("Use this session");
         muted(ui, "for");
         // Those that it already talks to are the likely ones.
         let mut used: Vec<String> = session
@@ -234,13 +234,12 @@ fn settings_bar(ui: &mut Ui, rect: Rect, session: &mut Session, shown: &Shown) {
             &mut session.hosts,
             Some(offer),
         )
-        .on_hover_text("Only these hosts get the values");
+        .hint("Only these hosts get the values");
         ui.add_space(3.0);
         muted(ui, "in");
         check(ui, &mut session.in_repeater, "Repeater");
         check(ui, &mut session.in_intruder, "Intruder");
-        check(ui, &mut session.in_proxy, "Proxy")
-            .on_hover_text("Also changes the requests of the browser");
+        check(ui, &mut session.in_proxy, "Proxy").hint("Also changes the requests of the browser");
     });
 }
 
@@ -256,7 +255,7 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut SessionsState, shown: &Shown) {
     let rest = header(ui, rect, "Requests", Tone::Plain, |ui| {
         let button = btn("Add").icon(icon::PLUS).small();
         let hint = "An empty request. Those from History and Repeater are easier.";
-        add = ui.add(button).on_hover_text(hint).clicked();
+        add = ui.add(button).hint(hint).clicked();
     });
     let mut lines = vec![Line::Title("To log in", "one after the other")];
     let ids = |is_fresh, count: usize| {
@@ -440,7 +439,7 @@ fn step_row(ui: &Ui, at: Rect, id: StepId, step: &Step, run: Option<&Run>) {
     let (text, color) = match missing {
         Some((name, _)) => (format!("{name} was not found"), status_text(500)),
         None if names.is_empty() => (step.target.host.clone(), p.t2),
-        None => (format!("gives {}", names.join(", ")), p.t2),
+        None => (say("gives {}", &[&names.join(", ")]), p.t2),
     };
     let place = half(left, time.left() - 11.0, 27.0);
     cell(ui, place, Align::Min, &text, small(), color);
@@ -457,7 +456,7 @@ fn part(ui: &mut Ui, space: Rect, y: f32, title: &str, hint: &str, button: &str)
         flow_right(ui, place, 0.0, |ui| {
             clicked = ui
                 .add(btn(button).icon(icon::PLUS).small())
-                .on_hover_text(hint)
+                .hint(hint)
                 .clicked();
         });
     }
@@ -481,7 +480,7 @@ fn puts(ui: &mut Ui, space: Rect, session: &mut Session, shown: &Shown) -> f32 {
     };
     flow(ui, line(y), 0.0, |ui| {
         check(ui, &mut session.keeps_cookies, "The cookies of the login")
-            .on_hover_text("Each one only where the server wants it");
+            .hint("Each one only where the server wants it");
     });
     y += 32.0;
     let rules = session
@@ -498,7 +497,7 @@ fn puts(ui: &mut Ui, space: Rect, session: &mut Session, shown: &Shown) -> f32 {
             y,
             |ui| {
                 let button = ui.add(icon_btn(icon::TRASH).small().ghost());
-                if button.on_hover_text("Remove").clicked() {
+                if button.hint("Remove").clicked() {
                     removed = Some(i);
                 }
             },
@@ -513,7 +512,7 @@ fn puts(ui: &mut Ui, space: Rect, session: &mut Session, shown: &Shown) -> f32 {
                         }
                     }
                 })
-                .on_hover_text("Parameters are only replaced where a request has them, in the URL, a form or JSON");
+                .hint("Parameters are only replaced where a request has them, in the URL, a form or JSON");
                 field(width - 100.0 - 9.0)
                     .mono()
                     .hint("Name")
@@ -539,12 +538,12 @@ fn puts(ui: &mut Ui, space: Rect, session: &mut Session, shown: &Shown) -> f32 {
                     .wrong(unknown.is_some())
                     .show(ui, &mut put.value);
                 if let Some(unknown) = unknown {
-                    response.on_hover_text(format!("No request gives a value called {unknown}"));
+                    response.hint(format!("No request gives a value called {unknown}"));
                 } else if let Some(value) = names_in(&put.value)
                     .first()
                     .and_then(|n| shown.values.get(*n))
                 {
-                    response.on_hover_text(format!("Now {}", start_of(value)));
+                    response.hint(say("Now {}", &[&start_of(value)]));
                 }
             },
         );
@@ -688,7 +687,7 @@ fn answer(
         }
         let button = ui.add(btn("Take value").small().primary());
         let hint = "Mark a value in the response first. It is then taken out of every new answer, and goes where the recorded traffic had it.";
-        takes_value = button.on_hover_text(hint).clicked();
+        takes_value = button.hint(hint).clicked();
         match run {
             None => drop(muted(ui, "as recorded")),
             Some(run) => {
@@ -781,7 +780,7 @@ fn values(ui: &mut Ui, rect: Rect, session: &mut Session, id: StepId, run: Optio
                 y,
                 |ui| {
                     let button = ui.add(icon_btn(icon::TRASH).small().ghost());
-                    if button.on_hover_text("Remove").clicked() {
+                    if button.hint("Remove").clicked() {
                         removed = Some(i);
                     }
                 },
@@ -804,13 +803,13 @@ fn values(ui: &mut Ui, rect: Rect, session: &mut Session, id: StepId, run: Optio
                         .wrong(problem.is_some() && !rule.what.is_empty())
                         .show(ui, &mut rule.what);
                     if let Some(problem) = &problem {
-                        what.on_hover_text(problem);
+                        what.hint(problem);
                     }
                     let (at, response) =
                         ui.allocate_exact_size(vec2((rest * 0.5).floor(), 26.0), Sense::hover());
                     let (text, color) = match found.get(i).cloned().flatten() {
                         Some(value) => {
-                            response.on_hover_text(start_of(&value));
+                            response.hint(start_of(&value));
                             (value, p.t0)
                         }
                         None if has_answer && problem.is_none() => {

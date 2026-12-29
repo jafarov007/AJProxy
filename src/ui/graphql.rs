@@ -148,7 +148,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source
             let button = btn("Indent").icon(icon::BRACKETS_CURLY).small();
             if ui
                 .add(button)
-                .on_hover_text("Spread the query over several lines")
+                .hint("Spread the query over several lines")
                 .clicked()
             {
                 indented = spread;
@@ -156,7 +156,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source
         }
         if part.query.is_some() && part.operation.kind.is_none() {
             let hint = "It is sent as it is, but the server will not understand it";
-            label(ui, "Not complete", W::Semi, 12.5, status_text(400)).on_hover_text(hint);
+            label(ui, "Not complete", W::Semi, 12.5, status_text(400)).hint(hint);
         }
         end = ui.min_rect().left();
     });
@@ -175,7 +175,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source
             galley_label(ui, text);
             return;
         }
-        let title = format!("{} of {count}", fields.at + 1);
+        let title = say("{} of {}", &[&(fields.at + 1), &count]);
         menu(ui, "operation", btn(title).caret().small(), |ui| {
             for (i, part) in fields.parts.iter().enumerate() {
                 if item(ui, &part.operation.label(), i == fields.at) {
@@ -183,7 +183,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source
                 }
             }
         })
-        .on_hover_text("This request asks for several things at once");
+        .hint("This request asks for several things at once");
         let space = ui.available_width();
         let text = part.operation.label();
         let text = layout_cut(ui, &text, font(W::Mono, 12.5), pal().t2, space);
@@ -207,7 +207,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, text: &mut String, source: Source
                     12.5,
                     status_text(500),
                 )
-                .on_hover_text(hint);
+                .hint(hint);
             }
         });
         let id = format!("{id}_variables");

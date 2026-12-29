@@ -32,16 +32,16 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
     let rest = header(ui, rect, "Payloads", Tone::Plain, |ui| {
         if ui.add(btn("New set").icon(icon::PLUS).small()).clicked() {
             let is_free =
-                |number: &usize| sets.iter().all(|set| set.name != format!("Set {number}"));
+                |number: &usize| sets.iter().all(|set| set.name != say("Set {}", &[&number]));
             let number = (sets.len() + 1..).find(is_free).unwrap_or(1);
             sets.push(PayloadSet {
-                name: format!("Set {number}"),
+                name: say("Set {}", &[&number]),
                 ..Default::default()
             });
             *active = sets.len() - 1;
         }
         let trash = icon_btn(icon::TRASH).small().ghost();
-        if !sets.is_empty() && ui.add(trash).on_hover_text("Delete this set").clicked() {
+        if !sets.is_empty() && ui.add(trash).hint("Delete this set").clicked() {
             sets.remove(*active);
             *active = (*active).min(sets.len().saturating_sub(1));
             let last = sets.len().saturating_sub(1);
@@ -75,7 +75,7 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
                 glyph_label(ui, icon::ARROW_RIGHT, 13.0, p.t1);
                 let chosen = assigned[position].min(sets.len() - 1);
                 let text =
-                    |i: usize| format!("{}, {}", sets[i].name, amount(&sets[i], &contents[i]));
+                    |i: usize| format!("{}, {}", sets[i].name, t(&amount(&sets[i], &contents[i])));
                 pick(ui, ("set", position), &text(chosen), None, true, |ui| {
                     for i in 0..sets.len() {
                         if item(ui, &text(i), i == chosen) {
@@ -109,7 +109,7 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
                 }
             }
         })
-        .on_hover_text("Where the payloads of this set come from");
+        .hint("Where the payloads of this set come from");
         end = ui.min_rect().left();
     });
     let strip = strip.with_max_x(end - 8.0);
@@ -144,7 +144,7 @@ pub(super) fn payloads(ui: &mut Ui, rect: Rect, state: &mut IntruderState, posit
         menu(ui, "add_change", btn("Add step").small().caret(), |ui| {
             add_change(ui, &mut set.changes)
         })
-        .on_hover_text("Changes every payload of this set before it is sent");
+        .hint("Changes every payload of this set before it is sent");
     });
     flow(ui, line, 0.0, |ui| {
         check(ui, url_encode, "URL-encode in URLs and forms")
@@ -169,8 +169,8 @@ fn add_change(ui: &mut Ui, changes: &mut Vec<Change>) {
     // Tokens need more than a payload.
     for kind in EncodingType::ALL {
         let name = match kind.is_hash() {
-            true => format!("{} hash", kind.name()),
-            false => format!("{} encode", kind.name()),
+            true => say("{} hash", &[&kind.name()]),
+            false => say("{} encode", &[&kind.name()]),
         };
         if kind != EncodingType::JWT && item(ui, &name, false) {
             changes.push(Change::Encode(kind));
@@ -206,7 +206,7 @@ fn changes(ui: &mut Ui, line: Rect, changes: &mut Vec<Change>, content: &Content
                         Change::Encode(kind) => drop(strong(&mut row, kind.name())),
                     }
                     let button = icon_btn(icon::X).small().ghost();
-                    if row.add(button).on_hover_text("Remove this step").clicked() {
+                    if row.add(button).hint("Remove this step").clicked() {
                         removed = Some(i);
                     }
                 }
@@ -222,7 +222,7 @@ fn changes(ui: &mut Ui, line: Rect, changes: &mut Vec<Change>, content: &Content
             let changed = payloads.changed(first.clone());
             let example = line.translate(vec2(0.0, 26.0));
             let first: String = first.chars().take(24).collect();
-            let text = format!("{first} is sent as {changed}");
+            let text = say("{} is sent as {}", &[&first, &changed]);
             cell(ui, example, Align::Min, &text, font(W::Mono, 12.0), p.t1);
         }
     }
@@ -253,8 +253,7 @@ fn file(
         cell(ui, place, Align::Min, &name, font(W::Semi, 13.0), color);
         if !set.file.is_empty() {
             let id = ui.id().with("file");
-            ui.interact(place, id, Sense::hover())
-                .on_hover_text(&set.file);
+            ui.interact(place, id, Sense::hover()).hint(&set.file);
         }
     });
     let below = Rect::from_min_max(pos2(rect.left(), line.bottom() + 2.0), rect.max);
@@ -401,7 +400,7 @@ fn payload_list(ui: &mut Ui, rect: Rect, index: usize, set: &mut PayloadSet) -> 
     let response = ui
         .interact(area, id, Sense::click())
         .on_hover_cursor(CursorIcon::Text)
-        .on_hover_text("Click to edit");
+        .hint("Click to edit");
     if response.clicked() {
         ui.data_mut(|d| {
             d.insert_temp(id, true);

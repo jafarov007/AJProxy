@@ -138,9 +138,9 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, side: Side<'_>
             let text = format!("Not taken over. {error}");
             let text = layout_cut(ui, &text, font(W::Semi, 12.5), status_text(500), space);
             let hint = format!("{error}. The request keeps the last message that was right.");
-            galley_label(ui, text).on_hover_text(hint);
+            galley_label(ui, text).hint(hint);
         } else if let Some(ways) = text::other_ways(&fields.text, fields.line) {
-            let title = format!("Field {}", ways.number);
+            let title = say("Field {}", &[&ways.number]);
             menu(ui, "read_as", btn(title).caret().small(), |ui| {
                 for (way, text) in &ways.ways {
                     if item(ui, way.title(), *text == fields.text) {
@@ -148,9 +148,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, side: Side<'_>
                     }
                 }
             })
-            .on_hover_text(
-                "Without a schema, nobody knows what a field means. Read it in another way",
-            );
+            .hint("Without a schema, nobody knows what a field means. Read it in another way");
         }
         end = ui.min_rect().left();
     });
@@ -158,15 +156,15 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, side: Side<'_>
     flow(ui, left, 8.0, |ui| {
         let count = fields.all.messages.len();
         if count > 1 {
-            let title = format!("{} of {count}", fields.at + 1);
+            let title = say("{} of {}", &[&(fields.at + 1), &count]);
             menu(ui, "message", btn(title).caret().small(), |ui| {
                 for at in 0..count {
-                    if item(ui, &format!("Message {}", at + 1), at == fields.at) {
+                    if item(ui, &say("Message {}", &[&(at + 1)]), at == fields.at) {
                         chosen = Some(at);
                     }
                 }
             })
-            .on_hover_text("Several messages are sent one after the other");
+            .hint("Several messages are sent one after the other");
         }
         let (title, family) = match &fields.all.name {
             Some(name) => (name.as_str(), W::Mono),
@@ -177,7 +175,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, id: &str, draft: &mut Draft, side: Side<'_>
         let label = galley_label(ui, text);
         if fields.all.name.is_none() {
             let hint = "Fields have only their numbers. Open the .proto files in the target map, or ask the server with Get schema in Repeater.";
-            label.on_hover_text(hint);
+            label.hint(hint);
         }
     });
 

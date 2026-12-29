@@ -69,9 +69,7 @@ fn show(ui: &mut Ui, index: usize, problem: &Problem, settings: &mut AppSettings
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 let button = ui.add(btn("Pass it on undecrypted").small());
                 if button
-                    .on_hover_text(
-                        "The program works again, but its traffic to this host is not shown",
-                    )
+                    .hint("The program works again, but its traffic to this host is not shown")
                     .clicked()
                 {
                     let host = host.unwrap_or_default();
@@ -88,7 +86,7 @@ fn show(ui: &mut Ui, index: usize, problem: &Problem, settings: &mut AppSettings
 }
 
 fn times(count: usize) -> String {
-    format!("{} times", thousands(count))
+    say("{} times", &[&thousands(count)])
 }
 
 fn passes(settings: &AppSettings, host: &str) -> bool {

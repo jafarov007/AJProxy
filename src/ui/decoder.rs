@@ -100,7 +100,7 @@ fn describe(
         return "failed".into();
     };
     let Ok(text) = std::str::from_utf8(bytes) else {
-        return format!("binary, {}", short_size(bytes.len()));
+        return say("binary, {}", &[&short_size(bytes.len())]);
     };
     if kind == EncodingType::JWT && !is_encoding {
         return "3 parts".into();
@@ -121,7 +121,7 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
     let right = Rect::from_min_max(rect.min, pos2(end, rect.bottom()));
     flow_right(ui, right, 9.0, |ui| {
         let clear = ui.add(icon_btn(icon::ERASER).ghost());
-        if clear.on_hover_text("Clear").clicked() {
+        if clear.hint("Clear").clicked() {
             *state = DecoderState {
                 is_encoding: state.is_encoding,
                 steps: std::mem::take(&mut state.steps),
@@ -170,12 +170,12 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
                 };
                 let name = match kind.is_hash() {
                     true => kind.name().to_string(),
-                    false => format!("{} {way}", kind.name()),
+                    false => format!("{} {}", kind.name(), t(way)),
                 };
                 let info = describe(*kind, result, state.is_encoding);
                 let failed = result.is_some_and(Result::is_err);
                 let response = step(&mut row, &name, &info, shown == i + 1, failed)
-                    .on_hover_text("Click to see this result. Right-click to remove the step.");
+                    .hint("Click to see this result. Right-click to remove the step.");
                 if response.clicked() {
                     state.selected = Some(i + 1);
                 }
@@ -193,9 +193,9 @@ fn steps(ui: &mut Ui, rect: Rect, state: &mut DecoderState, results: &[Result<Ve
                 |ui| {
                     for kind in EncodingType::ALL {
                         let name = match (kind.is_hash(), state.is_encoding) {
-                            (true, _) => format!("{} hash", kind.name()),
-                            (false, true) => format!("{} encode", kind.name()),
-                            (false, false) => format!("{} decode", kind.name()),
+                            (true, _) => say("{} hash", &[&kind.name()]),
+                            (false, true) => say("{} encode", &[&kind.name()]),
+                            (false, false) => say("{} decode", &[&kind.name()]),
                         };
                         if item(ui, &name, false) {
                             state.steps.push(kind);
@@ -269,7 +269,7 @@ fn input(
     let mut swap = false;
     let rest = header(ui, rect, "Input", Tone::Request, |ui| {
         let button = ui.add(icon_btn(icon::ARROWS_LEFT_RIGHT).small().ghost());
-        swap = button.on_hover_text("Use the output as input").clicked();
+        swap = button.hint("Use the output as input").clicked();
         muted(
             ui,
             format!("{} characters", thousands(state.input.chars().count())),
@@ -387,7 +387,7 @@ fn output(
     let rest = header(ui, rect, "Output", Tone::Response, |ui| {
         if ui
             .add(icon_btn(icon::COPY).small().ghost())
-            .on_hover_text("Copy output")
+            .hint("Copy output")
             .clicked()
         {
             copy(ui, text.clone(), "Output");
@@ -400,7 +400,7 @@ fn output(
                         .icon(icon::PENCIL_SIMPLE)
                         .small(),
                 )
-                .on_hover_text("Turns the steps around, so that you get it back in the same form")
+                .hint("Turns the steps around, so that you get it back in the same form")
                 .clicked();
         }
     });
@@ -490,7 +490,7 @@ fn table(ui: &mut Ui, space: Rect, facts: &[Fact]) -> f32 {
         if ui
             .interact(shown, ui.id().with((name, y as i32)), Sense::click())
             .on_hover_cursor(CursorIcon::Copy)
-            .on_hover_text(format!("{value}\nClick to copy"))
+            .hint(format!("{value}\nClick to copy"))
             .clicked()
         {
             copy(ui, value.clone(), name);
@@ -530,9 +530,9 @@ fn distance(time: &str) -> String {
     };
     let text = plural(count as usize, unit);
     if seconds < 0 {
-        format!("{text} ago")
+        say("{} ago", &[&text])
     } else {
-        format!("in {text}")
+        say("in {}", &[&text])
     }
 }
 

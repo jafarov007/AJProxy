@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- **Turkish:** the whole program and its start page can be read in Turkish. It is chosen by the language of the system, and under **Settings**, **Appearance**. Captured data, reports and exported files stay as they are
+- **A missing `certutil` is named** as the reason why Firefox and Chrome do not trust the certificate, with the command that installs it on your system. This is shown on the start page, in Settings and under problems
+
 ## 0.1.1
 
 - **Open browser** begins with a page of AJProxy itself, which shows whether HTTPS can be read and what to try first. Before, it opened a website on the internet

@@ -114,9 +114,9 @@ fn queue(ui: &mut Ui, rect: Rect, pending: &[HeldMessage], state: &mut Intercept
             status.is_none(),
             &[(first, W::MonoBold), (&item.path, W::Mono)],
             &format!("{place} {}", item.host),
-            &format!("{} s", time_since(item.since).as_secs()),
+            &say("{} s", &[&time_since(item.since).as_secs()]),
         );
-        if response.on_hover_text(&item.url).clicked() {
+        if response.hint(&item.url).clicked() {
             state.selected_paused_id = Some(item.id);
         }
     });
@@ -142,6 +142,7 @@ fn rules(ui: &mut Ui, rect: Rect, settings: &mut AppSettings, noise: usize) {
     });
     let mut text = "Answers without an end or above 10 MB are never held.".to_string();
     if noise > 0 {
+        // Together they are one text for the translation.
         text += &format!(" {} passed as noise.", plural(noise, "request"));
     }
     paragraph(ui, line(74.0, 0.0).min, width, &text, 12.0, pal().t2);
@@ -188,8 +189,8 @@ fn message(ui: &mut Ui, rect: Rect, item: &HeldMessage, state: &mut InterceptSta
         )
     };
     let title = match item.response_status {
-        Some(status) => format!("{} from {}", status_label(status), item.host),
-        None => format!("{} to {}", item.method, item.host),
+        Some(status) => say("{} from {}", &[&status_label(status), &item.host]),
+        None => say("{} to {}", &[&item.method, &item.host]),
     };
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
     let waiting = time_since(item.since).as_secs();

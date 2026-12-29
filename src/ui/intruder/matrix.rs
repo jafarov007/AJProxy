@@ -124,15 +124,14 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let title = match plan.kind {
         AttackType::ClusterBomb | AttackType::Sniper if !grid.wraps => {
             let name = match state.set_names.last() {
-                Some(name) if plan.kind == AttackType::ClusterBomb => name.as_str(),
-                _ => "Payloads",
+                Some(name) if plan.kind == AttackType::ClusterBomb => own(name),
+                _ => "Payloads".to_string(),
             };
-            let note = if fit < grid.columns {
-                ", more to the right"
-            } else {
-                ""
+            let text = match fit < grid.columns {
+                true => "{} 1 to {}, more to the right",
+                false => "{} 1 to {}",
             };
-            format!("{name} 1 to {}{note}", thousands(grid.columns))
+            say(text, &[&t(&name), &thousands(grid.columns)])
         }
         _ => format!(
             "{} in the order they are sent",
@@ -142,7 +141,7 @@ pub(super) fn matrix(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     ui.painter().text(
         pos2(left, rest.top() + 9.0),
         Align2::LEFT_CENTER,
-        title,
+        t(&title),
         small.clone(),
         p.t2,
     );

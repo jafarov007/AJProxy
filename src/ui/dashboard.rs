@@ -107,7 +107,7 @@ fn numbers(ui: &mut Ui, rect: Rect, stats: &Stats, action: &mut Option<Action>) 
     );
     let mut x = legend.left();
     for (class, name) in CLASSES.iter().enumerate() {
-        let name = layout(ui, format!("{name} "), font(W::Regular, 13.0), p.t1);
+        let name = layout(ui, format!("{} ", t(name)), font(W::Regular, 13.0), p.t1);
         let count = layout(
             ui,
             thousands(stats.totals[class] as usize),
@@ -316,7 +316,7 @@ fn hosts(ui: &mut Ui, rect: Rect, stats: &Stats, action: &mut Option<Action>) {
                 let part = ui
                     .interact(part, ui.id().with((i, class)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}: {}", CLASSES[class], host.counts[class]));
+                    .hint(format!("{}: {}", t(CLASSES[class]), host.counts[class]));
                 if part.clicked() {
                     picked = Some(class);
                 }
@@ -721,7 +721,7 @@ fn start(ui: &mut Ui, rect: Rect, settings: &AppSettings) -> Option<Action> {
         let response = if hint.is_empty() {
             response
         } else {
-            response.on_hover_text(hint)
+            response.hint(hint)
         };
         if response.clicked() {
             action = Some(if i == 0 {

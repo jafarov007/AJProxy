@@ -83,7 +83,7 @@ pub fn severity_menu(
     count: impl Fn(&str) -> usize,
 ) {
     let title = match chosen {
-        Some(severity) => format!("Only {severity}"),
+        Some(severity) => say("Only {}", &[&severity]),
         None => "All severities".to_string(),
     };
     menu(ui, "severity", btn(title).caret(), |ui| {
@@ -91,7 +91,7 @@ pub fn severity_menu(
             *chosen = None;
         }
         for severity in SEVERITIES {
-            let text = format!("Only {severity}, {}", count(severity));
+            let text = say("Only {}, {}", &[&severity, &count(severity)]);
             if item(ui, &text, *chosen == Some(severity)) {
                 *chosen = Some(severity);
             }
@@ -123,11 +123,11 @@ pub fn line(ui: &mut Ui, at: Rect, finding: &Line) -> bool {
     let mut end = at.right() - 14.0;
     flow_right(ui, at.with_max_x(end), 11.0, |ui| {
         let button = ui.add(btn(finding.entry_id.to_string()).small());
-        let button = button.on_hover_text("Show the request in History");
+        let button = button.hint("Show the request in History");
         is_clicked = button.clicked();
         let times = match finding.count {
             1 => "once".to_string(),
-            n => format!("{} times", thousands(n)),
+            n => say("{} times", &[&thousands(n)]),
         };
         muted(ui, times);
         end = ui.min_rect().left();
@@ -213,7 +213,7 @@ fn toolbar(
         let button = btn("Copy report").icon(icon::COPY);
         let button = ui.add(button.enabled(!shown.is_empty()));
         let hint = "Copies the findings of this list as Markdown";
-        if button.on_hover_text(hint).clicked() {
+        if button.hint(hint).clicked() {
             let issues: Vec<Issue> = shown.iter().map(|issue| (*issue).clone()).collect();
             copy(ui, report::all(&issues), "Report");
         }
@@ -238,7 +238,7 @@ fn toolbar(
                 true => "Leave out what you have hidden".to_string(),
                 false => format!("Show {} that you have hidden", state.issues.hidden),
             };
-            if ui.add(button).on_hover_text(hint).clicked() {
+            if ui.add(button).hint(hint).clicked() {
                 state.shows_hidden = !state.shows_hidden;
             }
         }
@@ -266,7 +266,7 @@ fn checks_menu(ui: &mut Ui, settings: &mut AppSettings) {
                     ui.horizontal(|ui| {
                         ui.add_space(9.0);
                         let choice = super::kit::check(ui, &mut is_on, check.title);
-                        if choice.on_hover_text(check.why).changed() {
+                        if choice.hint(check.why).changed() {
                             match is_on {
                                 true => settings.checks_off.remove(check.id),
                                 false => settings.checks_off.insert(check.id.to_string()),
@@ -277,7 +277,7 @@ fn checks_menu(ui: &mut Ui, settings: &mut AppSettings) {
                 }
             });
     })
-    .on_hover_text("What the scanner looks for. It only reads, and never sends anything");
+    .hint("What the scanner looks for. It only reads, and never sends anything");
 }
 
 fn list(
@@ -321,7 +321,7 @@ fn list(
         let title = match issue.detail.as_str() {
             "" => issue.title.clone(),
             detail if detail.chars().count() > 60 => issue.title.clone(),
-            detail => format!("{}: {detail}", issue.title),
+            detail => format!("{}: {detail}", t(&issue.title)),
         };
         let finding = Line {
             severity: &issue.severity,
@@ -387,7 +387,7 @@ fn details(
     };
     y += heading(ui, y, &issue.title, 15.0) + 5.0;
     let place = match issue.count {
-        1 => format!("{}, once", issue.severity),
+        1 => say("{}, once", &[&issue.severity]),
         n => format!("{}, in {} messages", issue.severity, thousands(n)),
     };
     let dot = pos2(left + 4.0, y + 8.5);
@@ -400,27 +400,24 @@ fn details(
         let is_there = entry.is_some();
         let button = btn("Repeater").icon(icon::REPEAT).small();
         let button = ui.add(button.enabled(is_there));
-        if button.on_hover_text("Try the request yourself").clicked() {
+        if button.hint("Try the request yourself").clicked() {
             action = Some(Action::SendTo(issue.entry_id, Tool::Repeater));
         }
         let button = btn("History").icon(icon::LIST_BULLETS).small();
         let button = ui.add(button.enabled(is_there));
-        if button
-            .on_hover_text("Show the request in History")
-            .clicked()
-        {
+        if button.hint("Show the request in History").clicked() {
             action = Some(Action::Show(issue.entry_id));
         }
         let button = ui.add(btn("Copy").icon(icon::COPY).small());
         let hint = "Copies the finding as Markdown for a report";
-        if button.on_hover_text(hint).clicked() {
+        if button.hint(hint).clicked() {
             copy(ui, report::one(issue), "Finding");
         }
         let is_hidden = state.hidden.contains(&issue.key);
         let title = if is_hidden { "Do not hide" } else { "Hide" };
         let button = ui.add(btn(title).icon(icon::EYE_SLASH).small());
         let hint = "For what is no problem here. Only in this project";
-        if button.on_hover_text(hint).clicked() {
+        if button.hint(hint).clicked() {
             hide(state, &issue.key);
         }
     });
@@ -445,7 +442,7 @@ fn details(
     };
     let rest = rect.with_min_y(y);
     let rest = header(ui, rest, title, tone, |ui| {
-        muted(ui, format!("number {}", issue.entry_id));
+        muted(ui, say("number {}", &[&issue.entry_id]));
     });
     let Some(entry) = entry else {
         let at = rest.min + vec2(18.0, 14.0);

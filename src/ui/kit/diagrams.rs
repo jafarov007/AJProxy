@@ -60,6 +60,7 @@ pub fn tip(ui: &Ui, at: Pos2, pivot: Align2, lines: &[&str]) {
     let mut job = egui::text::LayoutJob::default();
     let last = lines.len() - 1;
     for (i, line) in lines.iter().enumerate() {
+        let line = t(line);
         // Text between stars is strong.
         for (part, text) in line.split('*').enumerate() {
             let weight = if part % 2 == 1 { W::Bold } else { W::Regular };
@@ -104,7 +105,8 @@ pub fn tip(ui: &Ui, at: Pos2, pivot: Align2, lines: &[&str]) {
 pub fn empty(ui: &mut Ui, rect: Rect, glyph_name: &str, title: &str, hint: &str) {
     let p = pal();
     let width = (rect.width() - 40.0).clamp(80.0, 380.0);
-    let mut job = egui::text::LayoutJob::simple(hint.into(), font(W::Regular, 13.0), p.t2, width);
+    let mut job =
+        egui::text::LayoutJob::simple(t(hint).into(), font(W::Regular, 13.0), p.t2, width);
     job.halign = Align::Center;
     job.sections
         .iter_mut()
@@ -131,7 +133,7 @@ pub fn notice(
 ) -> f32 {
     let p = pal();
     let mut job =
-        egui::text::LayoutJob::simple(text.into(), font(W::Regular, 13.0), p.t0, width - 50.0);
+        egui::text::LayoutJob::simple(t(text).into(), font(W::Regular, 13.0), p.t0, width - 50.0);
     job.sections
         .iter_mut()
         .for_each(|s| s.format.line_height = Some(17.5));

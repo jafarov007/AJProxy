@@ -61,6 +61,8 @@ impl Store {
 
 struct Known {
     stores: Option<Vec<Store>>,
+    /// See `missing_tool`.
+    tool: Option<String>,
     checked_at: Option<Instant>,
     is_checking: bool,
     /// Counts the changes, so that a check which started before the last one
@@ -70,6 +72,7 @@ struct Known {
 
 static KNOWN: Mutex<Known> = Mutex::new(Known {
     stores: None,
+    tool: None,
     checked_at: None,
     is_checking: false,
     changes: 0,
@@ -89,7 +92,9 @@ pub fn stores() -> Option<Vec<Store>> {
         let changes = known.changes;
         std::thread::spawn(move || {
             let stores = platform::stores(&super::cert::get_cert_path());
+            let tool = how_to_install_the_tool();
             if let Ok(mut known) = KNOWN.lock() {
+                known.tool = tool;
                 known.stores = Some(stores);
                 known.checked_at = (known.changes == changes).then(Instant::now);
                 known.is_checking = false;
@@ -98,6 +103,37 @@ pub fn stores() -> Option<Vec<Store>> {
         });
     }
     known.stores.clone()
+}
+
+/// The command that installs `certutil`, if browsers on this computer need it
+/// and it is missing. As old as `stores`.
+pub fn missing_tool() -> Option<String> {
+    KNOWN.lock().ok()?.tool.clone()
+}
+
+/// The same, asked right now. Firefox and Chrome keep their certificates in
+/// stores that only this program can change. Not every Linux has it, and an
+/// AppImage cannot bring it along like a package.
+pub fn how_to_install_the_tool() -> Option<String> {
+    if !cfg!(target_os = "linux") || is_in_path("certutil") {
+        return None;
+    }
+    let commands = [
+        ("apt", "sudo apt install libnss3-tools"),
+        ("dnf", "sudo dnf install nss-tools"),
+        ("zypper", "sudo zypper install mozilla-nss-tools"),
+        ("pacman", "sudo pacman -S nss"),
+        ("apk", "sudo apk add nss-tools"),
+    ];
+    let known = commands.iter().find(|(manager, _)| is_in_path(manager));
+    // The usual name, for whoever has to look for it.
+    Some(known.map_or("libnss3-tools", |(_, command)| command).into())
+}
+
+fn is_in_path(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).any(|dir| dir.join(program).is_file());
+    found
 }
 
 /// Asks the stores again, after the certificate or a store changed.
@@ -168,7 +204,12 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => format!("{program} is not installed"),
+            std::io::ErrorKind::NotFound => match how_to_install_the_tool() {
+                Some(command) if program == "certutil" => {
+                    format!("certutil is not installed. Run this in a terminal: {command}")
+                }
+                _ => format!("{program} is not installed"),
+            },
             _ => format!("{program}: {error}"),
         })?;
     if output.status.success() {

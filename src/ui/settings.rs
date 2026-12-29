@@ -1,6 +1,7 @@
 use egui::{pos2, vec2, Align, Color32, CursorIcon, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
 use super::{dialog, kit::*, projects};
+use crate::lang::Language;
 use crate::models::*;
 use crate::proxy::listener::{self, State};
 use crate::proxy::{cert, cert_installer, filters, transparent::rules};
@@ -121,9 +122,7 @@ pub(super) fn controls(
 }
 
 fn trash(ui: &mut Ui, hint: &str) -> bool {
-    ui.add(icon_btn(icon::TRASH).ghost())
-        .on_hover_text(hint)
-        .clicked()
+    ui.add(icon_btn(icon::TRASH).ghost()).hint(hint).clicked()
 }
 
 fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
@@ -159,18 +158,18 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                 dot(ui, color);
                 let place = Rect::from_min_size(pos2(ui.min_rect().left(), y), vec2(14.0, ROW));
                 ui.interact(place, ui.id().with(("state", index)), Sense::hover())
-                    .on_hover_text(text);
+                    .hint(text);
             },
             |ui, _| {
                 let switch = toggle(ui, &mut config.enabled, false);
-                changed |= switch.on_hover_text("Listen on this address").changed();
+                changed |= switch.hint("Listen on this address").changed();
                 // Applied when done typing, a half-typed address would only fail.
                 let address = field(if is_wide { 130.0 } else { 104.0 })
                     .mono()
                     .hint("127.0.0.1")
                     .show(ui, &mut config.bind_address);
                 changed |= address.lost_focus();
-                address.on_hover_text("The address that others connect to");
+                address.hint("The address that others connect to");
                 if is_wide {
                     muted(ui, "Port");
                 }
@@ -184,7 +183,7 @@ fn listeners(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f3
                         }
                     }
                 })
-                .on_hover_text(Protocol::ALL[config.protocol as usize].2);
+                .hint(Protocol::ALL[config.protocol as usize].2);
                 if is_wide {
                     ui.add_space(6.0);
                     changed |= choices(ui, config);
@@ -265,13 +264,13 @@ fn undecrypted(ui: &mut Ui, space: Rect, y: f32, hosts: &mut String) -> f32 {
 /// Returns whether something was changed.
 fn choices(ui: &mut Ui, config: &mut ProxyListenerConfig) -> bool {
     let mut changed = check(ui, &mut config.tls_mitm, "Decrypt TLS")
-        .on_hover_text("Without this HTTPS passes through unread")
+        .hint("Without this HTTPS passes through unread")
         .changed();
     // Only Linux can say where a connection wanted to go.
     if crate::looks_like_linux() {
         let hint = "Also takes programs and devices that know nothing of a proxy. A rule of the system has to send them here";
         changed |= check(ui, &mut config.transparent, "Transparent")
-            .on_hover_text(hint)
+            .hint(hint)
             .changed();
     }
     changed
@@ -305,7 +304,7 @@ fn redirection(
         });
         ui.add_space(6.0);
         let hint = "Reads HTTP/3 instead of refusing it. For programs that use nothing else, or behave differently with it";
-        check(ui, &mut config.capture_http3, "HTTP/3").on_hover_text(hint);
+        check(ui, &mut config.capture_http3, "HTTP/3").hint(hint);
     });
     y += 38.0;
     let commands = rules::commands(
@@ -363,7 +362,7 @@ fn command_box(ui: &mut Ui, at: egui::Pos2, width: f32, text: &str) -> f32 {
     let corner = Rect::from_min_size(at, vec2(width - 5.0, 34.0));
     flow_right(ui, corner, 0.0, |ui| {
         let button = ui.add(icon_btn(icon::COPY).ghost());
-        if button.on_hover_text("Copy").clicked() {
+        if button.hint("Copy").clicked() {
             copy(ui, text.to_string(), "Command");
         }
     });
@@ -401,7 +400,7 @@ fn used(count: u64) -> String {
     match count {
         0 => "Never used".into(),
         1 => "Used once".into(),
-        n => format!("Used {} times", thousands(n as usize)),
+        n => say("Used {} times", &[&thousands(n as usize)]),
     }
 }
 
@@ -421,7 +420,7 @@ fn match_rules(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<InterceptRule>)
                 if trash(ui, "Delete rule") {
                     remove = Some(index);
                 }
-                muted(ui, uses).on_hover_text("Since AJProxy was started");
+                muted(ui, uses).hint("Since AJProxy was started");
             },
             |ui, width| {
                 let field_width = ((width - 212.0) / 2.0).clamp(90.0, 200.0);
@@ -479,15 +478,15 @@ fn headers(ui: &mut Ui, space: Rect, y: f32, rules: &mut Vec<HeaderInjectionRule
                 if trash(ui, "Delete header") {
                     remove = Some(index);
                 }
-                muted(ui, uses).on_hover_text("Since AJProxy was started");
+                muted(ui, uses).hint("Since AJProxy was started");
             },
             |ui, width| {
                 let field_width = ((width - 212.0) / 2.0).clamp(90.0, 200.0);
                 changed |= toggle(ui, &mut rule.enabled, false).changed();
                 let host = field(112.0).mono().hint("* or host");
-                let host = host.show(ui, &mut rule.scope).on_hover_text(
-                    "example.com also stands for everything below it, * for all hosts",
-                );
+                let host = host
+                    .show(ui, &mut rule.scope)
+                    .hint("example.com also stands for everything below it, * for all hosts");
                 changed |= host.changed();
                 let name = field(field_width).mono().hint("Header");
                 changed |= name.show(ui, &mut rule.header_name).changed();
@@ -578,7 +577,7 @@ fn upstream_proxy(ui: &mut Ui, space: Rect, y: f32, proxy: &mut UpstreamProxy) -
         |ui, _| {
             muted(ui, "Not for");
             hosts_menu(ui, "direct", "no exceptions", &mut proxy.direct_hosts, None)
-                .on_hover_text("These hosts are reached directly");
+                .hint("These hosts are reached directly");
         },
     );
     y + ROW + 13.0
@@ -611,7 +610,7 @@ fn noise(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings, hidden: [
         y = check_row(ui, space, y, |ui| {
             check(ui, on, text);
             if *on && hidden > 0 {
-                muted(ui, format!("{} hidden", thousands(hidden)));
+                muted(ui, say("{} hidden", &[&thousands(hidden)]));
             }
         });
     }
@@ -627,14 +626,17 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
             &mut settings.keep_traffic,
             "Keep traffic and open tabs between starts",
         )
-        .on_hover_text("Turning this off deletes the saved files of the open project");
+        .hint("Turning this off deletes the saved files of the open project");
         let place = Rect::from_min_size(pos2(space.left(), y), vec2(space.width() - PAD, 27.0));
         flow_right(ui, place, 0.0, |ui| {
             let folder = crate::storage::project_dir(&settings.project);
-            let text = format!("{} saved", projects::saved_size(ui, &settings.project));
+            let text = say(
+                "{} saved",
+                &[&(projects::saved_size(ui, &settings.project))],
+            );
             let folder = folder.to_string_lossy().into_owned();
             if text_link(ui, &text)
-                .on_hover_text(format!("In {folder}\nClick to copy the path"))
+                .hint(say("In {}\nClick to copy the path", &[&folder]))
                 .clicked()
             {
                 copy(ui, folder, "Path");
@@ -642,6 +644,12 @@ fn saved_data(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         });
     });
     y + 13.0
+}
+
+/// `26 Dec 2026` with the name of the month in the language of the user.
+fn in_this_language(date: &str) -> String {
+    let words: Vec<_> = date.split(' ').map(|word| t(word)).collect();
+    words.join(" ")
 }
 
 /// Who trusts the certificate already.
@@ -712,7 +720,22 @@ fn trust(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f32 {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(200));
     }
-    if let Some(message) = &settings.cert_message {
+    let is_open = |store: &cert_installer::Store| store.kind != Kind::System && !store.is_trusted();
+    let missing = cert_installer::missing_tool().filter(|_| stores.iter().any(is_open));
+    if let Some(command) = &missing {
+        let text = "certutil is not installed, so browsers cannot be made to trust the certificate. Run this in a terminal:";
+        let at = pos2(inner.left(), y + 4.0);
+        let color = status_text(400);
+        y += notice(ui, at, inner.width(), icon::WARNING, text, color) + 10.0;
+        y += command_box(ui, pos2(inner.left(), y), inner.width(), command) + 8.0;
+    }
+    // The same is not said twice.
+    let is_said = |message: &&Result<String, String>| match (message, &missing) {
+        (Err(text), Some(command)) => text.contains(command.as_str()),
+        _ => false,
+    };
+    let message = settings.cert_message.as_ref();
+    if let Some(message) = message.filter(|message| !is_said(message)) {
         let (icon, text, color) = match message {
             Ok(text) => (icon::CHECK_CIRCLE, text, p.ok),
             Err(text) => (icon::WARNING, text, status_text(500)),
@@ -776,7 +799,7 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
         let copied = ui
             .interact(all, ui.id().with("fingerprint"), Sense::click())
             .on_hover_cursor(CursorIcon::Copy)
-            .on_hover_text("Click to copy");
+            .hint("Click to copy");
         if copied.clicked() {
             copy(ui, print.to_string(), "Fingerprint");
         }
@@ -793,7 +816,7 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
                 ui,
                 place(x, 118.0),
                 Align::Min,
-                &date,
+                &in_this_language(&date),
                 font(W::Regular, 13.0),
                 p.t0,
             );
@@ -816,7 +839,7 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
         }
         let import = ui.add(btn("Import"));
         if import
-            .on_hover_text("Select a CA certificate together with its private key")
+            .hint("Select a CA certificate together with its private key")
             .clicked()
         {
             let title = "Select the certificate and its private key";
@@ -844,7 +867,7 @@ fn certificate(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> 
         let button = ui.add(btn("Remove trust").ghost().enabled(can_run));
         distrust = can_run
             && button
-                .on_hover_text("Takes the certificate out of the stores above")
+                .hint("Takes the certificate out of the stores above")
                 .clicked();
     });
     if distrust {
@@ -917,7 +940,7 @@ fn client_certificates(
             let place = Rect::from_min_size(pos2(left, y), vec2(space.right() - PAD - left, 18.0));
             cell(ui, place, Align::Min, text, font(W::Regular, 12.5), color);
             ui.interact(place, ui.id().with(("client", index)), Sense::hover())
-                .on_hover_text(certificate.files.join("\n"));
+                .hint(certificate.files.join("\n"));
         }
         y += 25.0;
     }
@@ -1026,6 +1049,18 @@ fn appearance(ui: &mut Ui, space: Rect, y: f32, settings: &mut AppSettings) -> f
         );
         muted(ui, "Ctrl+B");
     });
+    let mut y = y;
+    controls(
+        ui,
+        space,
+        y,
+        |_| {},
+        |ui, _| {
+            muted(ui, "Language");
+            seg(ui, &mut settings.language, &Language::ALL, true);
+        },
+    );
+    y += ROW;
     let version = format!("AJProxy {}", version());
     let inner = Rect::from_min_max(pos2(space.left() + PAD, y), pos2(space.right() - PAD, y));
     muted_line(ui, inner, y + 2.0, &version);

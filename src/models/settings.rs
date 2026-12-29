@@ -209,6 +209,7 @@ pub struct AppSettings {
     pub keep_traffic: bool,
     pub sidebar_collapsed: bool,
     pub appearance: crate::theme::Appearance,
+    pub language: crate::lang::Language,
     #[serde(flatten)]
     pub scope: super::Scope,
 }
@@ -235,6 +236,7 @@ impl Default for AppSettings {
             keep_traffic: true,
             sidebar_collapsed: false,
             appearance: Default::default(),
+            language: Default::default(),
             scope: Default::default(),
         }
     }

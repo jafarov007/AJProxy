@@ -89,7 +89,7 @@ fn bar(
             if ui.add(btn("Stop").icon(icon::STOP).danger()).clicked() {
                 state.run = None;
             }
-            strong(ui, format!("{} of {total}", state.rows.len()));
+            strong(ui, say("{} of {}", &[&state.rows.len(), &total]));
         } else {
             let hint = match (sessions.list.is_empty(), count, people.len()) {
                 (true, ..) => "Make a session for the owner of the requests first",
@@ -99,11 +99,7 @@ fn bar(
             };
             let is_ready = count > 0 && people.len() > 1 && !sessions.list.is_empty();
             let button = btn("Start test").icon(icon::PLAY).primary();
-            if ui
-                .add(button.enabled(is_ready))
-                .on_hover_text(hint)
-                .clicked()
-            {
+            if ui.add(button.enabled(is_ready)).hint(hint).clicked() {
                 let ctx = ui.ctx().clone();
                 state.start(sessions, scope, move || ctx.request_repaint());
             }
@@ -113,7 +109,7 @@ fn bar(
             if item_icon(ui, icon::LIST_BULLETS, "One for every path in History", "") {
                 let text = match state.add_from_history(entries, sessions, scope) {
                     0 => "History has nothing new from the hosts of this session".to_string(),
-                    count => format!("{} added", plural(count, "request")),
+                    count => say("{} added", &[&plural(count, "request")]),
                 };
                 toast(ui.ctx(), text);
                 close_popup(ui);
@@ -136,10 +132,10 @@ fn bar(
         ui.add_space(6.0);
         muted(ui, "Requests of");
         let owner = sessions.list.iter().find(|s| s.id == state.owner);
-        let name = owner.map_or("", |session| &session.name).to_string();
+        let name = owner.map_or(String::new(), |session| own(&session.name));
         pick(ui, "owner", &name, Some(170.0), false, |ui| {
             for session in &sessions.list {
-                if item(ui, &session.name, session.id == state.owner) {
+                if item(ui, &own(&session.name), session.id == state.owner) {
                     state.owner = session.id;
                     close_popup(ui);
                 }
@@ -149,16 +145,16 @@ fn bar(
         let title = match people.len() - 1 {
             0 => "nobody else".to_string(),
             1 => "one other".to_string(),
-            count => format!("{count} others"),
+            count => say("{} others", &[&count]),
         };
         menu(ui, "others", btn(title).caret(), |ui| {
-            let others = sessions.list.iter().map(|s| (Some(s.id), s.name.as_str()));
-            for (who, name) in others.chain([(None, "No session")]) {
+            let others = sessions.list.iter().map(|s| (Some(s.id), own(&s.name)));
+            for (who, name) in others.chain([(None, "No session".to_string())]) {
                 if who == Some(state.owner) {
                     continue;
                 }
                 let is_in = !state.left_out.contains(&who);
-                if item(ui, name, is_in) {
+                if item(ui, &name, is_in) {
                     match is_in {
                         true => state.left_out.insert(who),
                         false => state.left_out.remove(&who),
@@ -188,7 +184,7 @@ fn describe(row: &Row, people: &[Who], answer: &Answer) -> (String, W, egui::Col
             p.ok,
             match status {
                 200..=299 => format!("Status {status}, but with errors in the answer"),
-                _ => format!("Status {status}"),
+                _ => say("Status {}", &[&status]),
             },
         ),
         Some(Verdict::Same) if row.is_public(people) => {
@@ -233,7 +229,7 @@ fn cases(ui: &mut Ui, rect: Rect, state: &mut AccessState) -> Option<(Tool, Outg
                     plural(waiting, "request")
                 ),
             )
-            .on_hover_text(hint);
+            .hint(hint);
         } else {
             state.only_open = false;
         }
@@ -280,7 +276,7 @@ fn cases(ui: &mut Ui, rect: Rect, state: &mut AccessState) -> Option<(Tool, Outg
         place(ui, tick, ("tick", case.id), |ui| {
             let place = tick.shrink2(vec2(3.0, 0.0));
             flow(ui, place, 0.0, |ui| {
-                check(ui, &mut case.is_on, "").on_hover_text(match case.may_change() {
+                check(ui, &mut case.is_on, "").hint(match case.may_change() {
                     true => "It may change data or end the session",
                     false => "Send this request",
                 });
@@ -301,7 +297,7 @@ fn cases(ui: &mut Ui, rect: Rect, state: &mut AccessState) -> Option<(Tool, Outg
         path_cell(ui, path, case.path(), case.operations(), color);
         if let Some(reason) = result.and_then(|row| row.skipped.as_ref()) {
             let place = table.cell(at, 3).with_max_x(at.right() - 14.0);
-            let text = format!("not sent, {reason}");
+            let text = say("not sent, {}", &[&reason]);
             cell(ui, place, Align::Min, &text, font(W::Regular, 12.5), p.t2);
         }
         let answers = result.map_or(&[][..], |row| &row.answers);
@@ -333,7 +329,7 @@ fn cases(ui: &mut Ui, rect: Rect, state: &mut AccessState) -> Option<(Tool, Outg
                 hint = meaning;
             }
         }
-        response.clone().on_hover_text(hint);
+        response.clone().hint(hint);
         response.context_menu(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if item_icon(ui, icon::REPEAT, "Send to Repeater", "") {
@@ -396,7 +392,7 @@ fn answers(ui: &mut Ui, left: Rect, right: Rect, state: &mut AccessState) {
             let rest = header(ui, place, &title, Tone::Response, |ui| {
                 if i == 1 {
                     let button = ui.add(icon_btn(icon::X).small().ghost());
-                    close = button.on_hover_text("Close").clicked();
+                    close = button.hint("Close").clicked();
                 }
                 if answer.result.is_ok() {
                     match answer.duration.is_zero() {

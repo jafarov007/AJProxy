@@ -232,7 +232,7 @@ fn config_bar(
             let elapsed = state.started.map_or(0.0, |s| time_since(s).as_secs_f32());
             if done > 0 {
                 let left = elapsed / done as f32 * (state.total - done.min(state.total)) as f32;
-                muted(ui, format!("{} left", span(left)));
+                muted(ui, say("{} left", &[&span(left)]));
             }
         } else {
             if ui
@@ -246,11 +246,11 @@ fn config_bar(
             if state.starts_when_read {
                 muted(ui, "Reading the list");
             } else if let (Some(took), true) = (state.took, state.total > 0) {
-                muted(ui, format!("in {}", span(took.as_secs_f32())));
+                muted(ui, say("in {}", &[&span(took.as_secs_f32())]));
             }
         }
         if state.total > 0 {
-            let text = format!("{} of {}", thousands(done), thousands(state.total));
+            let text = say("{} of {}", &[&thousands(done), &thousands(state.total)]);
             strong(ui, text);
             let room = (ui.available_width() - 850.0).clamp(0.0, 150.0);
             if room >= 40.0 {
@@ -287,20 +287,20 @@ fn config_bar(
             .speed(0.05)
             .max_decimals(2)
             .suffix(" s");
-        number(ui, 48.0, delay).on_hover_text("Pause of each worker between two requests");
+        number(ui, 48.0, delay).hint("Pause of each worker between two requests");
         muted(ui, "Parallel");
         let parallel = egui::DragValue::new(&mut state.parallel)
             .clamp_range(1..=64)
             .speed(0.1);
-        number(ui, 42.0, parallel).on_hover_text("Requests sent at the same time");
+        number(ui, 42.0, parallel).hint("Requests sent at the same time");
     });
 }
 
 fn span(seconds: f32) -> String {
     match seconds {
-        s if s < 60.0 => format!("{} s", s.ceil()),
-        s if s < 3600.0 => format!("{} min", (s / 60.0).round()),
-        s => format!("{:.1} h", s / 3600.0),
+        s if s < 60.0 => say("{} s", &[&s.ceil()]),
+        s if s < 3600.0 => say("{} min", &[&((s / 60.0).round())]),
+        s => say("{} h", &[&format!("{:.1}", s / 3600.0)]),
     }
 }
 
@@ -312,21 +312,21 @@ fn template_pane(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
         let button = |text: &str| btn(text).small();
         if ui
             .add(button("Clear").ghost())
-            .on_hover_text("Remove all markers")
+            .hint("Remove all markers")
             .clicked()
         {
             change = Some(intruder::clear_markers);
         }
         if ui
             .add(button("Auto §"))
-            .on_hover_text("Mark every parameter value")
+            .hint("Mark every parameter value")
             .clicked()
         {
             change = Some(intruder::auto_mark);
         }
         add_marker = ui
             .add(button("Add §"))
-            .on_hover_text("Mark the selected text")
+            .hint("Mark the selected text")
             .clicked();
     });
     let request = &mut state.template.text;

@@ -132,7 +132,7 @@ fn toolbar(
             forward_all(state);
         }
         ui.add_space(4.0);
-        label(ui, format!("{held} held"), W::Semi, 13.0, pal().req);
+        label(ui, say("{} held", &[&held]), W::Semi, 13.0, pal().req);
     });
 }
 
@@ -224,8 +224,8 @@ fn queue(
                 state.selected_frame_id == Some(item.id),
                 is_up,
                 &first,
-                &format!("{kind} {to}"),
-                &format!("{} s", time_since(item.since).as_secs()),
+                &format!("{} {}", t(kind), t(to)),
+                &say("{} s", &[&time_since(item.since).as_secs()]),
             );
             if response.clicked() {
                 state.selected_frame_id = Some(item.id);
@@ -282,12 +282,15 @@ fn message(
             pos2(end - 12.0, top.top() + y + 19.0),
         )
     };
-    let way = match item.direction {
-        WsDirection::ClientToServer => "to",
-        WsDirection::ServerToClient => "from",
-    };
     let place = connection.map_or("a closed connection", |c| short_url(&c.url));
-    let title = format!("{} {way} {place}", opcode_name(&item.frame.to_opcode()));
+    let title = {
+        let kind = opcode_name(&item.frame.to_opcode());
+        let to = match item.direction {
+            WsDirection::ClientToServer => "{} to {}",
+            WsDirection::ServerToClient => "{} from {}",
+        };
+        say(to, &[&kind, &t(place)])
+    };
     cell(ui, line(9.0), Align::Min, &title, font(W::Semi, 14.0), p.t0);
     let text = format!(
         "Held for {} s. Later messages wait too, so the order stays the same.",

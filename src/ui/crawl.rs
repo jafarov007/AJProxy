@@ -69,7 +69,7 @@ pub fn follow(ctx: &egui::Context, state: &mut CrawlState, scope: &Scope) {
     };
     state.is_watched = false;
     if end.is_problem() {
-        toast_error(ctx, format!("Crawler: {}", end.text()));
+        toast_error(ctx, say("Crawler: {}", &[&end.text()]));
     } else if end != End::Stopped {
         toast(
             ctx,
@@ -138,10 +138,7 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut CrawlState, scope: &mut Scope, sess
             (_, false) => "Allow the site first",
             _ => "Visits the site from this address on",
         };
-        let clicked = ui
-            .add(start.enabled(may_start))
-            .on_hover_text(hint)
-            .clicked();
+        let clicked = ui.add(start.enabled(may_start)).hint(hint).clicked();
         if let (true, Some(url)) = (clicked, &url) {
             let plan = Plan {
                 start: url.clone(),
@@ -189,19 +186,22 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut CrawlState, scope: &mut Scope, sess
             if chosen.is_none() {
                 state.session = None;
             }
-            let name = chosen.map_or("Nobody, without a session", |own| own.name.as_str());
-            pick(ui, "crawl_session", name, Some(width), false, |ui| {
+            let name = chosen.map_or(
+                "Nobody, without a session".to_string(),
+                |one| own(&one.name),
+            );
+            pick(ui, "crawl_session", &name, Some(width), false, |ui| {
                 if item(ui, "Nobody, without a session", state.session.is_none()) {
                     state.session = None;
                 }
-                for own in sessions {
-                    let fits = target.as_ref().is_some_and(|target| own.fits_host(target));
+                for one in sessions {
+                    let fits = target.as_ref().is_some_and(|target| one.fits_host(target));
                     let name = match fits {
-                        true => own.name.clone(),
-                        false => format!("{} (not for this host)", own.name),
+                        true => own(&one.name),
+                        false => format!("{} (not for this host)", own(&one.name)),
                     };
-                    if item(ui, &name, state.session == Some(own.id)) && fits {
-                        state.session = Some(own.id);
+                    if item(ui, &name, state.session == Some(one.id)) && fits {
+                        state.session = Some(one.id);
                     }
                 }
             });
@@ -235,9 +235,9 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut CrawlState, scope: &mut Scope, sess
             let text = "The crawler follows every link, so it only visits sites that you have allowed by name.";
             y += notice(ui, pos2(left, y), width, icon::HAND_PALM, text, pal().req) + 8.0;
             flow(ui, line(y, 30.0), 0.0, |ui| {
-                let button = btn(format!("Allow {}", target.authority())).icon(icon::CHECK);
+                let button = btn(say("Allow {}", &[&target.authority()])).icon(icon::CHECK);
                 let hint = "From then on, all tools send requests to allowed hosts only. The scope is in Target map.";
-                if ui.add(button).on_hover_text(hint).clicked() {
+                if ui.add(button).hint(hint).clicked() {
                     scope.only_allowed = true;
                     scope.set(&target, true);
                 }
@@ -269,7 +269,7 @@ fn results(ui: &mut Ui, rect: Rect, part: &mut Part, state: &mut CrawlState) -> 
     let shown = crawl.state();
     flow(ui, bar, 10.0, |ui| {
         page_switch(ui, part);
-        let name = |name: &str, count: usize| format!("{name} {}", thousands(count));
+        let name = |name: &str, count: usize| format!("{} {}", t(name), thousands(count));
         let names = [
             name("Pages", shown.visited.len()),
             name("Waiting", shown.frontier.waiting()),
@@ -395,7 +395,7 @@ fn visited(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) -> Option<Action
             "" => "Show it in History",
             error => error,
         };
-        if response.on_hover_text(hint).clicked() {
+        if response.hint(hint).clicked() {
             action = Some(Action::Show(own.entry));
         }
     });
@@ -430,7 +430,7 @@ fn waiting(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) {
             ui,
             table.cell(at, 1),
             Align::Min,
-            text,
+            &text,
             font(W::Regular, 12.5),
             p.t2,
         );
@@ -446,10 +446,10 @@ fn waiting(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) {
     });
 }
 
-fn label_of<'a>(kind: &Kind, text: &'a str) -> &'a str {
+fn label_of(kind: &Kind, text: &str) -> String {
     match kind {
-        Kind::Mention if text.is_empty() => "Found in a script or in data",
-        _ => text,
+        Kind::Mention if text.is_empty() => "Found in a script or in data".into(),
+        _ => own(text),
     }
 }
 
@@ -493,7 +493,7 @@ fn skipped(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) -> Option<Action
             ui,
             table.cell(at, 2),
             Align::Min,
-            text,
+            &text,
             font(W::Regular, 12.5),
             p.t2,
         );
@@ -509,7 +509,7 @@ fn skipped(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) -> Option<Action
         flow(ui, table.cell(at, 4), 0.0, |ui| {
             let button = icon_btn(icon::REPEAT).small().ghost();
             let hint = "Open it in Repeater, without sending it";
-            if ui.add(button).on_hover_text(hint).clicked() {
+            if ui.add(button).hint(hint).clicked() {
                 let request = own.request().into_iter().collect();
                 action = Some(Action::Open(Tool::Repeater, request));
             }

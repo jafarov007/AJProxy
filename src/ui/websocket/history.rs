@@ -93,7 +93,7 @@ fn toolbar(
         let mut capture = captured::captures_frames();
         let switch = toggle_with(ui, &mut capture, false, "Capture WebSockets", 9.0);
         if switch
-            .on_hover_text("Off: new WebSocket connections pass through unread")
+            .hint("Off: new WebSocket connections pass through unread")
             .changed()
         {
             captured::capture_frames(capture);
@@ -338,7 +338,7 @@ fn connection_list(
                 let button = flow_right(ui, spot, 0.0, |ui| {
                     ui.add(icon_btn(icon::X).small().ghost())
                 });
-                close = button.on_hover_text("Close this connection").clicked();
+                close = button.hint("Close this connection").clicked();
                 end = spot.left();
             } else {
                 let text = if is_open { "open" } else { "closed" };
@@ -368,14 +368,14 @@ fn connection_list(
             let from = if is_own {
                 "Opened by the Repeater".into()
             } else {
-                format!("From {}", connection.client_addr)
+                say("From {}", &[&connection.client_addr])
             };
             let since = short_time(&connection.connected_at);
             let text = format!(
                 "{}\n{status}\n{from}, {since}",
                 websocket_url(&connection.url)
             );
-            let response = response.on_hover_text(text);
+            let response = response.hint(text);
             if response.clicked() && !close {
                 state.selected_connection_id = (!is_on).then_some(connection.id);
             }
@@ -598,15 +598,15 @@ fn message(
     let fact = facts.get(&frame.id).cloned().unwrap_or_default();
     let title = match fact.number {
         0 => "Message".to_string(),
-        number => format!("Message {number}"),
+        number => say("Message {}", &[&number]),
     };
     let rest = header(ui, rect, &title, tone(&frame.direction), |ui| {
         let close = ui.add(icon_btn(icon::X).small().ghost());
-        if close.on_hover_text("Close").clicked() {
+        if close.hint("Close").clicked() {
             state.selected_frame_id = None;
         }
         let button = ui.add(icon_btn(icon::COPY).small().ghost());
-        if button.on_hover_text("Copy message").clicked() {
+        if button.hint("Copy message").clicked() {
             let text = match state.payload_view {
                 PayloadView::Text => frame.payload.clone(),
                 PayloadView::GraphQl => {
@@ -626,7 +626,7 @@ fn message(
                 Some(_) => "Edit what it answers and send it over a new connection",
                 None => "Edit it and send it over a new connection",
             };
-            if button.on_hover_text(hint).clicked() {
+            if button.hint(hint).clicked() {
                 let source = question.map_or(frame, |question| question);
                 let (opcode, payload) = (source.opcode.clone(), source.payload.clone());
                 to_repeater = Some(tab_for(connection, opcode, payload, frames));
@@ -679,7 +679,7 @@ fn message(
     let go = ui
         .interact(line, ui.id().with("cause"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(
+        .hint(
             match fact.link.is_some_and(|link| link.question.is_some()) {
                 true => "What this belongs to. Click to select it.",
                 false => "The last message of the other side. Click to select it.",
@@ -712,7 +712,7 @@ fn message(
                 "This connection is closed. Opens it in the Repeater to send it over a new one."
             }
         };
-        if !ui.add(button).on_hover_text(hint).clicked() {
+        if !ui.add(button).hint(hint).clicked() {
             return;
         }
         if websocket::send_as_client(

@@ -155,12 +155,13 @@ pub fn receive(ctx: &egui::Context, state: &mut ApisState) {
     state.reading = None;
     match result {
         Ok(api) => {
-            let mut text = format!("{} opened", plural(api.operations.len(), "request"));
-            if api.left_out > 0 {
-                text += &format!(", {} could not be read", api.left_out);
-            }
+            let count = plural(api.operations.len(), "request");
+            let text = match api.left_out {
+                0 => say("{} opened", &[&count]),
+                more => format!("{count} opened, {more} could not be read"),
+            };
             match missing(&api) {
-                Some(missing) => toast_error(ctx, format!("{text}, but {missing}")),
+                Some(missing) => toast_error(ctx, say("{}, but {}", &[&text, &missing])),
                 None => toast(ctx, text),
             }
             state.add(api);
@@ -258,7 +259,7 @@ fn first_bar(ui: &mut Ui, rect: Rect, part: &mut Part, state: &mut ApisState) {
         field.show(ui, &mut state.query);
         let button = btn("Not seen yet").icon(icon::FUNNEL).on(state.only_unseen);
         let hint = "Only requests that nobody has captured so far";
-        if ui.add(button).on_hover_text(hint).clicked() {
+        if ui.add(button).hint(hint).clicked() {
             state.only_unseen = !state.only_unseen;
         }
     });
@@ -286,13 +287,13 @@ fn second_bar(ui: &mut Ui, rect: Rect, state: &mut ApisState) -> Option<Action> 
             1..=MOST_TABS => "Makes a tab for each one. Nothing is sent yet".to_string(),
             _ => format!("Tick at most {MOST_TABS}"),
         };
-        if ui.add(button).on_hover_text(hint).clicked() {
+        if ui.add(button).hint(hint).clicked() {
             let requests = state.ticked.iter().filter_map(|at| state.request(*at));
             action = Some(Action::Open(Tool::Repeater, requests.collect()));
             state.ticked.clear();
         }
         let hint = "Also fills in what may be left out, which is often what nobody tested";
-        check(ui, &mut state.with_optional, "Optional values").on_hover_text(hint);
+        check(ui, &mut state.with_optional, "Optional values").hint(hint);
         end = ui.min_rect().left();
     });
 
@@ -302,10 +303,10 @@ fn second_bar(ui: &mut Ui, rect: Rect, state: &mut ApisState) -> Option<Action> 
     flow(ui, left, 7.0, |ui| {
         let api = &mut state.list[state.chosen];
         let title: String = match api.title.chars().count() {
-            0..=22 => api.title.clone(),
-            _ => api.title.chars().take(21).chain(['…']).collect(),
+            0..=22 => own(&api.title),
+            _ => own(&api.title.chars().take(21).chain(['…']).collect::<String>()),
         };
-        let titles: Vec<String> = state.list.iter().map(|api| api.title.clone()).collect();
+        let titles: Vec<String> = state.list.iter().map(|api| own(&api.title)).collect();
         menu(ui, "api", btn(title).caret(), |ui| {
             for (at, title) in titles.iter().enumerate() {
                 if item(ui, title, at == state.chosen) {
@@ -324,7 +325,7 @@ fn second_bar(ui: &mut Ui, rect: Rect, state: &mut ApisState) -> Option<Action> 
             .hint("https://api.example.com/v1")
             .wrong(is_wrong)
             .show(ui, &mut api.server)
-            .on_hover_text("The address that all paths are below");
+            .hint("The address that all paths are below");
         state.has_changed |= written.changed();
         if api.servers.len() > 1 {
             let servers = api.servers.clone();
@@ -336,7 +337,7 @@ fn second_bar(ui: &mut Ui, rect: Rect, state: &mut ApisState) -> Option<Action> 
                     }
                 }
             })
-            .on_hover_text("Other servers of this API");
+            .hint("Other servers of this API");
         }
     });
     if let Some(at) = chosen {
@@ -371,12 +372,15 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
 
     let table = Table::new(head.x_range(), &COLUMNS);
     let count = (0..api.operations.len()).filter(|at| seen(*at) > 0).count();
-    let title = format!("{}, {count} seen", plural(api.operations.len(), "request"));
+    let title = say(
+        "{}, {} seen",
+        &[&plural(api.operations.len(), "request"), &count],
+    );
     table.head(ui, head, &["", "Method", &title, "Needs", ">Seen"]);
     let mut all = !shown.is_empty() && shown.iter().all(|(at, _)| state.ticked.contains(at));
     let place = table.cell(head, 0);
     let choice = flow(ui, place, 0.0, |ui| check(ui, &mut all, ""));
-    if choice.on_hover_text("Tick all in this list").changed() {
+    if choice.hint("Tick all in this list").changed() {
         for (at, _) in &shown {
             match all {
                 true => state.ticked.insert(*at),
@@ -424,7 +428,7 @@ fn list(ui: &mut Ui, head: Rect, rect: Rect, state: &mut ApisState) -> Option<Ac
         let place = place.with_min_x(path.right() + 14.0);
         if place.width() > 40.0 {
             let small = font(W::Regular, 12.5);
-            cell(ui, place, Align::Min, &operation.summary, small, p.t2);
+            cell(ui, place, Align::Min, &own(&operation.summary), small, p.t2);
         }
         let small = font(W::Regular, 12.5);
         cell(
@@ -506,7 +510,14 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
         "" => operation.name(),
         summary => summary,
     };
-    cell(ui, place, Align::Min, title, font(W::Semi, 15.0), p.t0);
+    cell(
+        ui,
+        place,
+        Align::Min,
+        &own(title),
+        font(W::Semi, 15.0),
+        p.t0,
+    );
     y += 26.0;
     let seen = match state.seen.0.get(at).copied().unwrap_or(0) {
         0 => "Not seen in the captured traffic".to_string(),
@@ -521,7 +532,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
         "" => String::new(),
         login => format!(". It needs a login: {login}. A session can put it in"),
     };
-    let note = format!("{seen}{needs}.");
+    let note = format!("{}.", t(&format!("{seen}{needs}")));
     y += paragraph(ui, pos2(left, y), width, &note, 12.5, p.t2) + 11.0;
     let bar = Rect::from_min_size(pos2(left, y), vec2(width, 26.0));
     flow(ui, bar, 7.0, |ui| {
@@ -531,7 +542,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &ApisState) -> Option<Action> {
             .take(tools_for(operation))
         {
             let button = btn(title).icon(glyph).small().enabled(request.is_some());
-            if ui.add(button).on_hover_text(hint).clicked() {
+            if ui.add(button).hint(hint).clicked() {
                 action = request
                     .clone()
                     .map(|request| Action::Open(tool, vec![request]));

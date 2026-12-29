@@ -46,7 +46,7 @@ To use another program, set its proxy to `127.0.0.1:8080` and trust the certific
 
 ## Features
 
-The window has a light and a dark look, and can follow the system. The first picture shows both, the others the one that matches your GitHub theme.
+The window has a light and a dark look, and can follow the system. It speaks English and Turkish: the language of your system is used, and **Settings** has the choice. The first picture shows both, the others the one that matches your GitHub theme.
 
 ### Dashboard
 
@@ -424,7 +424,7 @@ Everything is in `~/.config/ajproxy` (in your user folder on Windows, too) and s
 
 - **The AppImage does not open.** Some systems lack FUSE. Start it with `./AJProxy-x86_64.AppImage --appimage-extract-and-run`, or install `fuse3`.
 - **"Open browser" finds no browser.** The AppImage needs Chrome, Chromium, Brave, Edge or Firefox. The `.deb` has a simple browser of its own as well.
-- **Trusting the certificate fails for Chrome or Firefox.** Install `certutil`, which is in the package `libnss3-tools` on Debian, Ubuntu and Kali, and in `nss-tools` on Fedora. The `.deb` brings it along.
+- **Trusting the certificate fails for Chrome or Firefox.** AJProxy names the reason. On Linux, that is mostly the missing program `certutil`, which is in the package `libnss3-tools` on Debian, Ubuntu and Kali, and in `nss-tools` on Fedora. The `.deb` brings it along.
 - **Windows and macOS warn about an unknown developer.** The files are not signed. On Windows, choose *More info* and *Run anyway*. On macOS, run `xattr -d com.apple.quarantine ajproxy` once.
 
 ## Build it yourself

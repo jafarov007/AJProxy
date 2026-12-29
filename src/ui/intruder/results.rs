@@ -32,7 +32,7 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
         });
         if ui
             .add(icon_btn(icon::COPY).small().ghost())
-            .on_hover_text("Copy this table for a spreadsheet")
+            .hint("Copy this table for a spreadsheet")
             .clicked()
         {
             copy(ui, as_table(state), "Table");
@@ -97,15 +97,15 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, state: &mut IntruderState) {
     let table = Table::resizable(ui, "intruder", head, &widths);
     let first_value = names.len() + 1;
     let count = names.len() + rules.len();
+    let titles: Vec<String> = names.iter().map(|name| own(name)).collect();
+    let title_of = |rule: &Rule| match rule.name.as_str() {
+        "" => "Value".to_string(),
+        name => own(name),
+    };
+    let rules_shown: Vec<String> = rules.iter().map(title_of).collect();
     let titles = std::iter::once(("#", Some(SortColumn::Id)))
-        .chain(names.iter().map(|name| (name.as_str(), None)))
-        .chain(rules.iter().enumerate().map(|(i, rule)| {
-            let name = match rule.name.as_str() {
-                "" => "Value",
-                name => name,
-            };
-            (name, Some(SortColumn::Value(i)))
-        }))
+        .chain(titles.iter().map(|name| (name.as_str(), None)))
+        .chain((0..rules.len()).map(|i| (rules_shown[i].as_str(), Some(SortColumn::Value(i)))))
         .chain([
             ("Status", Some(SortColumn::Status)),
             (">Size", Some(SortColumn::Size)),
@@ -208,7 +208,7 @@ fn values_menu(ui: &mut Ui, state: &mut IntruderState) {
     let p = pal();
     let title = match state.rules.len() {
         0 => "Values".to_string(),
-        count => format!("Values, {count}"),
+        count => say("Values, {}", &[&count]),
     };
     let button = menu(ui, "values", btn(title).small().caret(), |ui| {
         let width = 560.0;
@@ -228,10 +228,10 @@ fn values_menu(ui: &mut Ui, state: &mut IntruderState) {
                     .wrong(problem.is_some() && !rule.what.is_empty())
                     .show(ui, &mut rule.what);
                 if let Some(problem) = problem {
-                    what.on_hover_text(problem);
+                    what.hint(problem);
                 }
                 let button = ui.add(icon_btn(icon::X).small().ghost());
-                if button.on_hover_text("Remove this value").clicked() {
+                if button.hint("Remove this value").clicked() {
                     removed = Some(i);
                 }
             });
@@ -246,13 +246,13 @@ fn values_menu(ui: &mut Ui, state: &mut IntruderState) {
             }
             let hint = "Or mark it in a response and press Take value.";
             ui.label(
-                egui::RichText::new(hint)
+                egui::RichText::new(t(hint))
                     .font(font(W::Regular, 12.0))
                     .color(p.t2),
             );
         });
     });
-    button.on_hover_text("Shows a part of every answer in a column of its own");
+    button.hint("Shows a part of every answer in a column of its own");
 }
 
 /// What is shown, for a spreadsheet.
@@ -309,25 +309,25 @@ pub(super) fn detail(
     let is_narrow = rect.width() < 400.0;
     let title = match is_narrow {
         true => result.id.to_string(),
-        false => format!("Request {}", result.id),
+        false => say("Request {}", &[&result.id]),
     };
     let rest = header(ui, rect, &title, tone, |ui| {
         let close = ui.add(icon_btn(icon::X).small().ghost());
-        if close.on_hover_text("Close").clicked() {
+        if close.hint("Close").clicked() {
             state.is_open = false;
         }
         let button = ui.add(icon_btn(icon::COPY).small().ghost());
-        if button.on_hover_text("Copy").clicked() {
+        if button.hint("Copy").clicked() {
             copy(ui, text.clone(), "Message");
         }
         let button = btn(if is_narrow { "" } else { "Repeater" })
             .icon(icon::REPEAT)
             .small();
-        to_repeater = ui.add(button).on_hover_text("Open in Repeater").clicked();
+        to_repeater = ui.add(button).hint("Open in Repeater").clicked();
         if !state.show_request && !is_narrow {
             let button = ui.add(btn("Take value").small());
             let hint = "Mark a value in the response first. It then has a column in the results.";
-            takes_value = button.on_hover_text(hint).clicked();
+            takes_value = button.hint(hint).clicked();
         }
         let sides = [(true, "Request"), (false, "Response")];
         seg(ui, &mut state.show_request, &sides, true);

@@ -2,12 +2,42 @@
 
 use super::*;
 
+/// What was captured has letters of the same width. Everything else can be a
+/// text of the program, which is shown in the language of the user.
+fn is_captured(font: &FontId) -> bool {
+    match &font.family {
+        egui::FontFamily::Monospace => true,
+        egui::FontFamily::Name(name) => name.starts_with("mono"),
+        egui::FontFamily::Proportional => false,
+    }
+}
+
 pub fn layout(ui: &Ui, text: impl Into<String>, font: FontId, color: Color32) -> Arc<Galley> {
-    ui.painter().layout_no_wrap(text.into(), font, color)
+    let mut text = text.into();
+    if !is_captured(&font) {
+        text = t(&text).into_owned();
+    }
+    ui.painter().layout_no_wrap(text, font, color)
+}
+
+/// Explains something while the pointer is on it.
+pub trait Explained {
+    fn hint(self, text: impl AsRef<str>) -> Self;
+}
+
+impl Explained for Response {
+    fn hint(self, text: impl AsRef<str>) -> Self {
+        self.on_hover_text(t(text.as_ref()))
+    }
 }
 
 /// One line that ends with … when there is no room for all of it.
 pub fn layout_cut(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let translated = match is_captured(&font) {
+        true => text.into(),
+        false => t(text),
+    };
+    let text = translated.as_ref();
     // Laying out a whole body for one line would be slow.
     let end = text
         .char_indices()
@@ -82,7 +112,7 @@ pub fn filter_chip(ui: &mut Ui, text: &str) -> bool {
     );
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Remove this filter")
+        .hint("Remove this filter")
         .clicked()
 }
 
@@ -94,7 +124,8 @@ pub fn strong(ui: &mut Ui, text: impl Into<String>) -> Response {
 pub fn paragraph(ui: &mut Ui, at: Pos2, width: f32, text: &str, size: f32, color: Color32) -> f32 {
     // A browser does not count the space at the end of a line.
     let room = width + 4.0;
-    let mut job = egui::text::LayoutJob::simple(text.into(), font(W::Regular, size), color, room);
+    let mut job =
+        egui::text::LayoutJob::simple(t(text).into(), font(W::Regular, size), color, room);
     job.sections
         .iter_mut()
         .for_each(|s| s.format.line_height = Some(size * 1.35));
@@ -164,7 +195,7 @@ pub fn method(ui: &Ui, rect: Rect, name: &str) {
 /// The status code in its colour, or `none`.
 pub fn status_label(code: u16) -> String {
     match code {
-        0 => "none".into(),
+        0 => t("none").into(),
         code => code.to_string(),
     }
 }
@@ -199,6 +230,9 @@ pub fn thousands(number: usize) -> String {
 }
 
 pub fn plural(count: usize, one: &str) -> String {
+    if crate::lang::is_turkish() {
+        return format!("{} {}", thousands(count), t(one));
+    }
     match count {
         1 => format!("1 {one}"),
         _ => format!("{} {one}s", thousands(count)),
@@ -233,8 +267,8 @@ pub fn short_size(bytes: usize) -> String {
 pub fn short_duration(ms: u64) -> String {
     match ms {
         0..=999 => format!("{ms} ms"),
-        1000..=59_999 => format!("{:.1} s", ms as f64 / 1000.0),
-        60_000..=5_999_999 => format!("{} min", ms / 60_000),
-        _ => format!("{} h", ms / 3_600_000),
+        1000..=59_999 => say("{} s", &[&format!("{:.1}", ms as f64 / 1000.0)]),
+        60_000..=5_999_999 => say("{} min", &[&(ms / 60_000)]),
+        _ => say("{} h", &[&(ms / 3_600_000)]),
     }
 }

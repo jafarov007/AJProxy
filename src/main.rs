@@ -13,6 +13,7 @@ mod grpc;
 mod har;
 mod insight;
 mod intruder;
+mod lang;
 mod models;
 mod net;
 mod openapi;

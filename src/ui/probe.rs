@@ -95,7 +95,7 @@ pub fn follow(ctx: &egui::Context, state: &mut ProbeState, scope: &Scope) {
         (End::Stopped, _) => {}
         (End::Finished, 0) => toast(ctx, "The scan found nothing"),
         (End::Finished, _) => toast(ctx, format!("The scan found {}", plural(count, "problem"))),
-        _ => toast_error(ctx, format!("Scan: {}", end.text())),
+        _ => toast_error(ctx, say("Scan: {}", &[&end.text()])),
     }
 }
 
@@ -157,17 +157,14 @@ fn findings(ui: &mut Ui, rect: Rect, part: &mut Part, state: &mut ProbeState) ->
         let button = btn("Copy report").icon(icon::COPY);
         let button = ui.add(button.enabled(has_some));
         if button
-            .on_hover_text("Copies all of these findings as Markdown")
+            .hint("Copies all of these findings as Markdown")
             .clicked()
         {
             let texts: Vec<_> = state.findings.iter().map(Finding::as_markdown).collect();
             copy(ui, texts.join("\n"), "Report");
         }
         let button = ui.add(btn("Clear").icon(icon::ERASER).enabled(has_some));
-        if button
-            .on_hover_text("Removes all of these findings")
-            .clicked()
-        {
+        if button.hint("Removes all of these findings").clicked() {
             state.findings.clear();
             state.selected = None;
         }
@@ -213,11 +210,11 @@ fn findings(ui: &mut Ui, rect: Rect, part: &mut Part, state: &mut ProbeState) ->
             let start = at.min + vec2(99.0, top);
             Rect::from_min_max(start, pos2(end, start.y + 18.0))
         };
-        let title = format!("{}: {}", own.check.title(), own.place);
+        let title = format!("{}: {}", t(own.check.title()), own.place);
         let semi = font(W::Semi, 13.0);
         cell(ui, line(7.0), Align::Min, &title, semi, p.t0);
         let url = own.url.split_once("://").map_or("", |(_, url)| url);
-        let text = format!("{} {url}", own.method);
+        let text = say("{} {}", &[&own.method, &url]);
         cell(ui, line(25.0), Align::Min, &text, font(W::Mono, 12.0), p.t2);
         if response.clicked() {
             state.selected = Some(key);
@@ -251,17 +248,25 @@ fn progress(ui: &mut Ui, rect: Rect, plan: &Plan, state: &State) -> f32 {
     let sent = plural(state.sent, "request");
     let (text, color) = match &state.end {
         Some(end) if end.is_problem() => {
-            (format!("{}, after {sent}", end.text()), status_text(500))
+            (say("{}, after {}", &[&end.text(), &sent]), status_text(500))
         }
         Some(end) => {
-            let missing = match state.without_answer {
-                0 => String::new(),
-                count => format!(". {} had no useful answer", plural(count, "request")),
+            let end = end.text();
+            let text = match state.without_answer {
+                0 => say("{} after {}", &[&end, &sent]),
+                count => say(
+                    "{} after {}. {} had no useful answer",
+                    &[&end, &sent, &plural(count, "request")],
+                ),
             };
-            (format!("{} after {sent}{missing}", end.text()), p.t1)
+            (text, p.t1)
         }
         None => {
-            let text = format!("Sent {} of at most {}. {}", state.sent, most, state.now);
+            let now = match state.now.rsplit_once(": ") {
+                Some((place, check)) => format!("{place}: {}", t(check)),
+                None => state.now.clone(),
+            };
+            let text = format!("Sent {} of at most {}. {now}", state.sent, most);
             (text, p.t0)
         }
     };
@@ -287,12 +292,12 @@ fn details(ui: &mut Ui, rect: Rect, state: &mut ProbeState, i: usize) -> Option<
     let rest = header(ui, rect, own.check.title(), Tone::Plain, |ui| {
         let button = btn("Repeater").icon(icon::REPEAT).small();
         let hint = "Opens the request with the changed value";
-        if ui.add(button).on_hover_text(hint).clicked() {
+        if ui.add(button).hint(hint).clicked() {
             action = Some(open(own));
         }
         let button = ui.add(btn("Copy").icon(icon::COPY).small());
         let hint = "Copies the finding as Markdown for a report";
-        if button.on_hover_text(hint).clicked() {
+        if button.hint(hint).clicked() {
             copy(ui, own.as_markdown(), "Finding");
         }
         is_removed = ui.add(btn("Remove").icon(icon::TRASH).small()).clicked();
@@ -305,7 +310,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &mut ProbeState, i: usize) -> Option<
         Check::Condition => "Seen three times with different numbers.",
         _ => "Seen twice with different values.",
     };
-    let text = format!("{} {} {sure}", own.check.why(), own.note);
+    let text = format!("{} {} {}", t(own.check.why()), t(&own.note), t(sure));
     let mut y = at.y;
     y += paragraph(ui, pos2(at.x, y), width, &text, 13.0, p.t1) + 6.0;
     let text = format!("What helps: {}", own.check.fix());
@@ -322,7 +327,7 @@ fn details(ui: &mut Ui, rect: Rect, state: &mut ProbeState, i: usize) -> Option<
         notes
     };
     let key = own.key();
-    let title = format!("{} was changed", own.place);
+    let title = say("{} was changed", &[&own.place]);
     let below = header(ui, left, &title, Tone::Request, |ui| {
         muted(ui, own.kind.title());
     });
@@ -365,7 +370,7 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut ProbeState, scope: &mut Scope) {
         let start = btn("Start").icon(icon::PLAY).primary().small();
         let button = ui.add(start.enabled(refusal.is_none()));
         let hint = refusal.unwrap_or("Sends the requests of this plan");
-        starts = button.on_hover_text(hint).clicked();
+        starts = button.hint(hint).clicked();
     });
     // The numbers of a scan at work must stay as they are.
     let was = is_running.then(|| plan.clone());
@@ -389,8 +394,8 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut ProbeState, scope: &mut Scope) {
         let most = plan.most();
         let seconds = Duration::from_secs_f64(most as f64 / plan.per_second.max(0.05)).as_secs();
         let time = match seconds {
-            0..=90 => format!("{} seconds", seconds.max(1)),
-            _ => format!("{} minutes", seconds.div_ceil(60)),
+            0..=90 => plural(seconds.max(1) as usize, "second"),
+            _ => plural(seconds.div_ceil(60) as usize, "minute"),
         };
         let text = match most {
             0 => "No request would be sent".to_string(),
@@ -410,9 +415,9 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut ProbeState, scope: &mut Scope) {
             let text = "A scan only goes to sites that you have allowed by name.";
             y += notice(ui, pos2(left, y), width, icon::HAND_PALM, text, p.req) + 8.0;
             flow(ui, line(y, 30.0), 0.0, |ui| {
-                let button = btn(format!("Allow {host}")).icon(icon::CHECK);
+                let button = btn(say("Allow {}", &[&host])).icon(icon::CHECK);
                 let hint = "From then on, all tools send requests to allowed hosts only. The scope is in Target map.";
-                if ui.add(button).on_hover_text(hint).clicked() {
+                if ui.add(button).hint(hint).clicked() {
                     scope.only_allowed = true;
                     scope.set(&plan.target, true);
                 }
@@ -474,7 +479,7 @@ fn plan(ui: &mut Ui, rect: Rect, state: &mut ProbeState, scope: &mut Scope) {
             let half = at.left() + width * 0.5;
             flow(ui, at.with_max_x(half), 0.0, |ui| {
                 let name: String = place.name.chars().take(18).collect();
-                check(ui, &mut place.is_on, &name).on_hover_text(&place.name);
+                check(ui, &mut place.is_on, &own(&name)).hint(own(&place.name));
             });
             let kind = place.kind.title();
             let regular = font(W::Regular, 12.5);

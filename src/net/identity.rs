@@ -238,8 +238,12 @@ impl Identity {
             .unwrap_or_else(|| "No name".into());
         let until = self.cert.not_after();
         let is_over = Asn1Time::days_from_now(0).is_ok_and(|now| until < now);
-        let word = if is_over { "expired" } else { "until" };
-        format!("{name}, {word} {}", short_date(until))
+        let text = if is_over {
+            "{}, expired {}"
+        } else {
+            "{}, until {}"
+        };
+        crate::lang::say(text, &[&name, &short_date(until)])
     }
 }
 

@@ -57,7 +57,7 @@ pub fn changes_between(ui: &Ui, old: &str, new: &str, what: Compared) -> Arc<Vec
 
 /// Number of differing values as a text.
 pub fn count_changes(changes: &[Change]) -> String {
-    format!("{} changed", plural(changes.len(), "value"))
+    say("{} changed", &[&plural(changes.len(), "value")])
 }
 
 pub fn code_view(
@@ -204,7 +204,7 @@ fn was_note(ui: &Ui, at: Pos2, old: &str) {
     }
     let mut job = egui::text::LayoutJob::default();
     let plain = egui::TextFormat::simple(font(W::Regular, 12.0), p.t2);
-    job.append("was ", 0.0, plain);
+    job.append(&say("was {}", &[&""]), 0.0, plain);
     let mut crossed = egui::TextFormat::simple(font(W::Mono, 12.0), p.t2);
     crossed.strikethrough = Stroke::new(1.0_f32, p.t2);
     let old: String = old.chars().take(60).collect();

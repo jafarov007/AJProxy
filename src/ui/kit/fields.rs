@@ -95,7 +95,7 @@ impl<'a> Field<'a> {
                 .font(font)
                 .password(self.is_secret)
                 .text_color(pal().t0)
-                .hint_text(egui::RichText::new(self.hint).color(pal().t2))
+                .hint_text(egui::RichText::new(t(self.hint)).color(pal().t2))
                 .frame(false)
                 .margin(egui::Margin::ZERO)
                 .desired_width(inner.width()),

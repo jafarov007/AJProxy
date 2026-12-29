@@ -1,0 +1,53 @@
+# The start page, see src/proxy/landing/page.html. Every text on the left is
+# replaced wherever the page has it. Longer ones come before their parts.
+<html lang="en"> => <html lang="tr">
+Everything goes through AJProxy now => Artık her şey AJProxy'den geçiyor
+<b>This browser</b> => <b>Bu tarayıcı</b>
+Uses the proxy => Proxy'yi kullanıyor
+Requests go right, answers come back => İstekler sağa gider, yanıtlar geri gelir
+Checking HTTPS… => HTTPS denetleniyor…
+<b>The site</b><p>Any that you open => <b>Site</b><p>Açtığınız herhangi biri
+This browser does not trust the certificate of AJProxy yet. <a href="#device">Set it up</a> => Bu tarayıcı henüz AJProxy'nin sertifikasına güvenmiyor. <a href="#device">Kurun</a>
+This browser does not trust the certificate of AJProxy yet, because <b>certutil</b> is not installed on this computer. Run this in a terminal, close Firefox and press <b>Open browser</b> again: => Bu tarayıcı henüz AJProxy'nin sertifikasına güvenmiyor, çünkü bu bilgisayarda <b>certutil</b> kurulu değil. Terminalde şunu çalıştırın, Firefox'u kapatıp yeniden <b>Tarayıcı aç</b>'a basın:
+<h2>Try it</h2> => <h2>Deneyin</h2>
+<h3>Open any site</h3><p>in another tab, such as the one that you want to test => <h3>Bir site açın</h3><p>başka bir sekmede, örneğin test etmek istediğinizi
+<h3>Look at History</h3><p>every request is there with its answer => <h3>Geçmiş'e bakın</h3><p>her istek yanıtıyla orada
+<h3>Turn on Intercept</h3><p>the next request waits until you change, forward or drop it => <h3>Intercept'i açın</h3><p>sonraki istek siz değiştirene, iletene ya da düşürene kadar bekler
+<h3>Send one to Repeater</h3><p>change it, and send it as often as you like => <h3>Birini Repeater'a gönderin</h3><p>değiştirin ve istediğiniz kadar gönderin
+<h2>When you need more</h2> => <h2>Daha fazlası gerekince</h2>
+<summary>Connect a phone</summary> => <summary>Telefon bağlama</summary>
+In AJProxy, under <b>Settings</b>, set the address of the listener to <code>0.0.0.0</code>. => AJProxy'de <b>Ayarlar</b> altında listener'ın adresini <code>0.0.0.0</code> yapın.
+On the phone, in the same Wi-Fi, set the proxy to the address of this computer and port => Aynı Wi-Fi'deki telefonda proxy'yi bu bilgisayarın adresi yapın, port
+On the phone, open <code>http://ajproxy</code> and follow the steps there. => Telefonda <code>http://ajproxy</code> adresini açın ve oradaki adımları izleyin.
+<summary>An app does not work</summary> => <summary>Bir uygulama çalışmıyor</summary>
+Many apps only accept their own certificates. AJProxy names them under <b>problems</b> at the top. <b>Pass it on undecrypted</b> lets such an app work again, unread. The list is under <b>Never decrypt</b> in Settings. => Birçok uygulama yalnız kendi sertifikasını kabul eder. AJProxy bunları üstteki <b>sorun</b> düğmesinde gösterir. <b>Çözmeden geçir</b> böyle bir uygulamayı yeniden çalıştırır, ama okunmaz. Liste, Ayarlar'da <b>Hiç çözme</b> altındadır.
+<summary>Apps that ignore the proxy</summary> => <summary>Proxy ayarını dinlemeyen uygulamalar</summary>
+On Linux, tick <b>Transparent</b> at a listener in Settings. It shows the commands that send a program, a phone or a whole network through AJProxy, and the one that ends it. => Linux'ta Ayarlar'daki bir listener'da <b>Transparent</b> kutusunu işaretleyin. Bir programı, telefonu ya da bütün ağı AJProxy'den geçiren komutları ve bunu bitiren komutu gösterir.
+<summary>Test a site automatically</summary> => <summary>Bir siteyi otomatik test etme</summary>
+Allow the site under <b>Scope</b> in the target map first. The crawler there finds its pages, Intruder tries lists of values, and the scanner looks for known problems. Only test what you are allowed to. => Önce Hedefler sayfasında <b>Kapsam</b> altından siteye izin verin. Oradaki crawler sayfaları bulur, Intruder değer listelerini dener, Scanner bilinen sorunları arar. Yalnız izniniz olanı test edin.
+>Documentation</a> => >Belgeler</a>
+>Report a problem</a> => >Sorun bildir</a>
+This page comes from AJProxy itself, not from the internet. => Bu sayfa internetten değil, AJProxy'nin kendisinden geliyor.
+Connect this device => Bu cihazı bağlayın
+Connect this phone => Bu telefonu bağlayın
+>Download certificate</a>, install it as a certificate authority that this device trusts, and remove it again when you are done testing. => >Sertifikayı indirin</a>, bu cihazın güvendiği bir sertifika yetkilisi olarak kurun ve testiniz bitince kaldırın.
+>Download certificate</a> => >Sertifikayı indir</a>
+>Computer</button> => >Bilgisayar</button>
+Whoever has this certificate installed can be read by this copy of AJProxy. Remove it again when you are done testing. => Bu sertifikanın kurulu olduğu cihazın trafiğini bu AJProxy okuyabilir. Testiniz bitince sertifikayı kaldırın.
+>What to do next</a> => >Sırada ne var</a>
+<h1>AJProxy is running</h1> => <h1>AJProxy çalışıyor</h1>
+"Download the certificate", "with the button above" => "Sertifikayı indirin", "yukarıdaki düğmeyle"
+"Set the proxy" => "Proxy'yi ayarlayın"
+Wi-Fi settings, your network, Proxy: Manual, => Wi-Fi ayarları, ağınız, Proxy: Manuel,
+"Install it as a CA certificate" => "CA sertifikası olarak kurun"
+Search the settings of the phone for <b>CA certificate</b>, choose <b>Install anyway</b> and then the file. The phone warns you, as AJProxy can read your traffic from then on => Telefonun ayarlarında <b>CA sertifikası</b> arayın, <b>Yine de yükle</b> seçin, sonra dosyayı seçin. Telefon sizi uyarır, çünkü AJProxy bundan sonra trafiğinizi okuyabilir
+Wi-Fi settings, the (i) of your network, Configure Proxy: Manual, => Wi-Fi ayarları, ağınızın (i) işareti, Proxy'yi Ayarla: Elle,
+"Install the profile", "Settings, <b>Profile Downloaded</b>, Install" => "Profili yükleyin", "Ayarlar, <b>Profil İndirildi</b>, Yükle"
+"Turn on trust for it", "Settings, General, About, <b>Certificate Trust Settings</b>, AJProxy Root CA" => "Ona güvenmeyi açın", "Ayarlar, Genel, Hakkında, <b>Sertifika Güven Ayarları</b>, AJProxy Root CA"
+Settings, search for <b>proxy</b>, Manual, ${values}, also for HTTPS => Ayarlar, <b>vekil sunucu</b> arayın, elle, ${values}, HTTPS için de
+"Import it", "Settings, search for <b>certificates</b>, View Certificates, Authorities, Import. Tick <b>Trust this CA to identify websites</b>" => "İçe aktarın", "Ayarlar, <b>sertifika</b> arayın, Sertifikaları göster, Makamlar, İçe aktar. <b>Web sitelerini tanımlamada bu CA'ya güven</b> kutusunu işaretleyin"
+of the system or of your program: ${values} => sistemin ya da programınızın: ${values}
+"On the computer with AJProxy", "press <b>Trust</b> under Settings, and nothing has to be downloaded" => "AJProxy'nin bulunduğu bilgisayarda", "Ayarlar altında <b>Güven</b>'e basın, bir şey indirmeniz gerekmez"
+"On another computer", "download the certificate, and add it to the trusted root certificates of the system" => "Başka bir bilgisayarda", "sertifikayı indirin ve sistemin güvenilen kök sertifikalarına ekleyin"
+"✓ HTTPS can be read" => "✓ HTTPS okunabiliyor"
+"HTTPS cannot be read yet" => "HTTPS henüz okunamıyor"

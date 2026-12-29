@@ -94,10 +94,10 @@ pub(super) fn table(
     let bars = table.cell(head, 8);
     for (i, at) in flow.ticks().enumerate() {
         let text = match (i, flow.step) {
-            (0, _) => "Sent".to_string(),
+            (0, _) => t("Sent").into_owned(),
             (_, step) if step < 500 => format!("{at} ms"),
-            _ if at < 60_000 => format!("{} s", at as f64 / 1000.0),
-            _ => format!("{} min", (at as f64 / 6000.0).round() / 10.0),
+            _ if at < 60_000 => say("{} s", &[&(at as f64 / 1000.0)]),
+            _ => say("{} min", &[&((at as f64 / 6000.0).round() / 10.0)]),
         };
         let x = flow.x(bars.x_range(), at);
         if x < bars.right() - 24.0 {
@@ -156,7 +156,7 @@ pub(super) fn table(
             let mut place = table.cell(at, 3);
             if !mark.note.is_empty() {
                 let room = place.width() * 0.6;
-                let note = layout_cut(ui, &mark.note, small.clone(), p.t0, room);
+                let note = layout_cut(ui, &own(&mark.note), small.clone(), p.t0, room);
                 let x = place.right() - note.size().x;
                 let y = place.center().y;
                 glyph(ui, pos2(x - 11.0, y), icon::PENCIL_SIMPLE, 12.0, weak);
@@ -209,10 +209,10 @@ pub(super) fn table(
                 *selected = Some(entry.id);
             }
             let response = match entry.error.as_str() {
-                "" if !mark.note.is_empty() => response.on_hover_text(&mark.note),
-                "" if entry.is_crawled() => response.on_hover_text("Sent by the crawler"),
+                "" if !mark.note.is_empty() => response.hint(own(&mark.note)),
+                "" if entry.is_crawled() => response.hint("Sent by the crawler"),
                 "" => response,
-                error => response.on_hover_text(error),
+                error => response.hint(error),
             };
             response.context_menu(|ui| {
                 row_menu(ui, entry, action);
@@ -337,10 +337,7 @@ fn mark_menu(ui: &mut Ui, entry: &HttpEntry, mut mark: Mark, marks: &mut Marks) 
         ui.spacing_mut().item_spacing.x = 4.0;
         for (color, name) in MarkColor::ALL {
             let is_on = mark.color == Some(color);
-            if swatch(ui, mark_color(color), is_on)
-                .on_hover_text(name)
-                .clicked()
-            {
+            if swatch(ui, mark_color(color), is_on).hint(name).clicked() {
                 mark.color = (!is_on).then_some(color);
             }
         }

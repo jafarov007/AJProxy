@@ -10,7 +10,8 @@
 //!
 //! `SHOTS=<folder> cargo test shots -- --ignored`
 //!
-//! `PAGES` limits the pages, `DARK=1` takes the other look and `SCALE` sets
+//! `PAGES` limits the pages, `DARK=1` takes the other look, `TURKISH=1` the
+//! other language, of which it lists what was not translated, and `SCALE` sets
 //! the pixels per point.
 
 use egui::{pos2, vec2, Event, Pos2};
@@ -26,6 +27,7 @@ use crate::proxy::{history, holding};
 use crate::storage::JsonFile;
 use crate::theme::Appearance;
 use crate::ui::extensions::ExtensionsState;
+use crate::ui::kit::{plural, say, t};
 use crate::ui::target_map::Part;
 
 use super::{orders_grpc, sample, Window, DRAWS_PAGES};
@@ -128,6 +130,7 @@ impl Camera {
 #[ignore = "draws images, see the top of the file"]
 fn shots() {
     draw(std::env::var("DARK").is_ok(), None);
+    println!("{}", crate::lang::missed().join("\n"));
 }
 
 /// Fails if a page no longer looks as it was approved.
@@ -163,6 +166,10 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             Appearance::Dark
         } else {
             Appearance::Light
+        },
+        language: match std::env::var("TURKISH").is_ok() {
+            true => crate::lang::Language::Turkish,
+            false => crate::lang::Language::English,
         },
         ..sample::settings()
     };
@@ -267,7 +274,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             let count = crawl.state().frontier.skipped_count;
             count
         };
-        camera.click(&format!("Skipped {count}"));
+        camera.click(&format!("{} {count}", t("Skipped")));
         camera.shoot("07-targetmap-crawler-skipped", None);
         camera
             .app
@@ -278,7 +285,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             .state()
             .needs_scripts = true;
         camera.app.crawl.crawl.as_ref().unwrap().stop();
-        camera.click("Pages 14");
+        camera.click(&format!("{} 14", t("Pages")));
         camera.shoot("07-targetmap-crawler-scripts", None);
         camera.app.crawl = Default::default();
         camera.app.settings.scope = Scope::default();
@@ -340,7 +347,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
             what: "error".into(),
         }];
         camera.settle();
-        camera.click("Values, 1");
+        camera.click(&say("Values, {}", &[&1]));
         camera.shoot("09-intruder-values", None);
         camera.key(egui::Key::Escape);
         camera.app.intruder.rules.clear();
@@ -415,7 +422,7 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.app.settings.passthrough_hosts =
             "*.google.com, *.gstatic.com, *.ytimg.com, bank.example, pay-*.shop.example".into();
         camera.settle();
-        camera.click("5 hosts");
+        camera.click(&plural(5, "host"));
         camera.shoot("13-settings-hosts", None);
         camera.app.settings.passthrough_hosts = "*.bank.example".into();
         camera.click_at(pos2(700.0, 800.0));
@@ -567,9 +574,9 @@ fn draw(is_dark: bool, looks: Option<PathBuf>) -> Vec<String> {
         camera.shoot("16-graphql-socket-question", None);
         camera.click_nth("Repeater", 1);
         camera.shoot("16-graphql-socket-repeater", None);
-        camera.click("Handshake, 3 headers");
+        camera.click(&say("Handshake, {}", &[&plural(3, "header")]));
         camera.shoot("16-graphql-socket-handshake", None);
-        camera.click("Handshake, 3 headers");
+        camera.click(&say("Handshake, {}", &[&plural(3, "header")]));
         let question = sample::cable();
         camera.app.ws_history_state = WsHistoryState {
             selected_connection_id: Some(connection + 1),
