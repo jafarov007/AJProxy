@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use egui::Key;
+
 use crate::proxy::cert_installer;
 use crate::testing::*;
 
@@ -109,6 +111,48 @@ fn a_computer_without_any_browser_is_explained() {
     // The built-in browser is this program itself, which is a test here.
     window.wait_for("Could not start a browser");
     window.must_see(&["Firefox: stopped with", "built-in browser: stopped with"]);
+}
+
+#[test]
+#[ignore = "a scenario"]
+fn a_missing_certutil_is_named_with_the_command_for_it() {
+    let programs = Programs::with(&["certutil", "curl"]);
+    make_profiles();
+    let certutil = programs.0.join("certutil");
+    let real = std::fs::canonicalize(&certutil).unwrap();
+    std::fs::remove_file(&certutil).unwrap();
+    programs.pretend("dnf", "exit 0");
+    programs.pretend("firefox", "sleep 3");
+    let command = "sudo dnf install nss-tools";
+    let mut window = Window::open();
+    let state = |window: &Window| {
+        let text = window.curl(&["http://ajproxy/state"]).text();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["needs"].clone()
+    };
+    assert_eq!(state(&window), command);
+
+    window.click_nth("Open browser", 0);
+    window.wait_for("Firefox started, but it does not trust the certificate yet");
+    window.wait_for("1 problem");
+    window.click("1 problem");
+    window.must_see(&["because certutil is not installed", command]);
+    window.key(Key::Escape);
+
+    window.go("Settings");
+    window.wait_for("Chrome and Chromium");
+    window.must_see(&["certutil is not installed", command]);
+    window.click_near("Trust", "Firefox");
+    window.wait("the end", |_| !cert_installer::is_running());
+    window.settle();
+    let notes = window.read().matches("certutil is not installed").count();
+    assert_eq!(notes, 1, "the same is not said twice");
+
+    // Once it is there, nothing is left to say.
+    std::os::unix::fs::symlink(real, &certutil).unwrap();
+    assert!(state(&window).is_null());
+    window.click_near("Trust", "Firefox");
+    window.wait_for("Trusted by 2 browser profiles");
+    window.wait("the new state", |w| !w.sees("certutil is not installed"));
 }
 
 /// Browser profiles as Chrome and Firefox create them.

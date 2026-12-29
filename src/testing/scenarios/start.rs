@@ -134,6 +134,53 @@ fn part_find_the_mark() {
 
 #[test]
 #[ignore = "a scenario"]
+fn the_language_is_kept() {
+    run_part("part_choose_turkish");
+    run_part("part_read_turkish");
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_choose_turkish() {
+    let site = Site::http();
+    let mut window = Window::open();
+    window.visit(&[site.url("/json")]);
+    window.go("Settings");
+    window.must_see(&["Proxy listeners"]);
+    window.click("Türkçe");
+    window.must_see(&["Proxy listener'ları", "CA sertifikası", "Tarayıcı aç"]);
+    window.must_not_see(&["Proxy listeners", "CA certificate", "Open browser"]);
+    window.app.close();
+}
+
+#[test]
+#[ignore = "started by another scenario"]
+fn part_read_turkish() {
+    let mut window = Window::open();
+    window.go("History");
+    window.wait_for("/json");
+    window.click("/json");
+    // What was captured stays as it is, only the program is translated.
+    window.must_see(&["Geçmiş", "İstek", "Yanıt", "\"note\": \"thank you\""]);
+    let page = window.curl(&["http://ajproxy/"]).text();
+    assert!(
+        page.contains("lang=\"tr\"") && page.contains("AJProxy çalışıyor"),
+        "{page}"
+    );
+    // A tab can have a name that the program uses as well.
+    window.go("Repeater");
+    window.app.repeater_tabs[0].name = "Delete".into();
+    window.settle();
+    window.must_see(&["Delete"]);
+    window.go("Settings");
+    window.click("English");
+    window.must_see(&["Proxy listeners", "Open browser"]);
+    let page = window.curl(&["http://ajproxy/"]).text();
+    assert!(page.contains("AJProxy is running"), "{page}");
+}
+
+#[test]
+#[ignore = "a scenario"]
 fn the_last_project_is_opened_again() {
     run_part("part_leave_a_project_open");
     run_part("part_find_the_project");

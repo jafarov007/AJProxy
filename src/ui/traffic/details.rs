@@ -38,14 +38,14 @@ pub(super) fn details(
                 copy_menu(ui, entry, &raw, "Request");
                 if ui
                     .add(btn("Intruder").icon(icon::CROSSHAIR).small())
-                    .on_hover_text("Send to Intruder (Ctrl+I)")
+                    .hint("Send to Intruder (Ctrl+I)")
                     .clicked()
                 {
                     action.send_to = Some((entry.id, Tool::Intruder));
                 }
                 if ui
                     .add(btn("Repeater").icon(icon::REPEAT).small())
-                    .on_hover_text("Send to Repeater (Ctrl+R)")
+                    .hint("Send to Repeater (Ctrl+R)")
                     .clicked()
                 {
                     action.send_to = Some((entry.id, Tool::Repeater));
@@ -62,14 +62,14 @@ pub(super) fn details(
                 resize_button(ui, view, DetailView::Response);
                 if ui
                     .add(icon_btn(icon::COPY).small().ghost())
-                    .on_hover_text("Copy response")
+                    .hint("Copy response")
                     .clicked()
                 {
                     copy(ui, raw.clone(), "Response");
                 }
                 if ui
                     .add(btn("Compare").icon(icon::GIT_DIFF).small())
-                    .on_hover_text("Compare this response with another one")
+                    .hint("Compare this response with another one")
                     .clicked()
                 {
                     action.compare = Some(entry.id);
@@ -100,7 +100,7 @@ pub(super) fn details(
 
 fn close_button(ui: &mut Ui, selected: &mut Option<u32>) {
     let close = ui.add(icon_btn(icon::X).small().ghost());
-    if close.on_hover_text("Close").clicked() {
+    if close.hint("Close").clicked() {
         *selected = None;
     }
 }
@@ -115,21 +115,21 @@ fn resize_button(ui: &mut Ui, view: &mut DetailView, own: DetailView) {
         ),
     };
     let button = ui.add(icon_btn(glyph).small().ghost());
-    if button.on_hover_text(hint).clicked() {
+    if button.hint(hint).clicked() {
         *view = next;
     }
 }
 
 fn copy_menu(ui: &mut Ui, entry: &HttpEntry, raw: &str, what: &str) {
     menu(ui, "copy", icon_btn(icon::COPY).small().ghost(), |ui| {
-        if item(ui, &format!("Copy {}", what.to_lowercase()), false) {
+        if item(ui, &say("Copy {}", &[&what.to_lowercase()]), false) {
             copy(ui, raw.to_string(), what);
         }
         if item(ui, "Copy URL", false) {
             copy(ui, entry.url.clone(), "URL");
         }
     })
-    .on_hover_text("Copy");
+    .hint("Copy");
 }
 
 /// What somebody marked in a message.
@@ -184,7 +184,7 @@ pub fn message(ui: &mut Ui, rect: Rect, id: &str, raw: &str) -> Option<Marked> {
                 }
                 _ => "Indent JSON. Copies always contain the original.",
             };
-            if button.on_hover_text(hint).clicked() {
+            if button.hint(hint).clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !is_plain));
             }
         });

@@ -30,7 +30,7 @@ pub fn save(ctx: &egui::Context, name: &str, extension: &str, content: impl FnOn
         return;
     };
     match std::fs::write(&path, content()) {
-        Ok(()) => toast(ctx, format!("Saved to {}", path.display())),
+        Ok(()) => toast(ctx, say("Saved to {}", &[&path.display()])),
         Err(e) => toast_error(ctx, format!("Could not save {}: {e}", path.display())),
     }
 }
@@ -52,7 +52,7 @@ pub fn open(ctx: &egui::Context, marks: &mut Marks) {
             for (entry, mark) in added.iter().zip(found) {
                 marks.set(entry, mark);
             }
-            toast(ctx, format!("{} opened", plural(count, "request")));
+            toast(ctx, say("{} opened", &[&plural(count, "request")]));
         }
         Err(error) => toast_error(ctx, format!("Could not open {}: {error}", path.display())),
     }

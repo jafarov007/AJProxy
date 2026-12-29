@@ -10,10 +10,10 @@ use crate::storage;
 /// Shown for the project without a name.
 const FIRST: &str = "Default";
 
-fn title(name: &str) -> &str {
+fn title(name: &str) -> String {
     match name {
-        "" => FIRST,
-        name => name,
+        "" => FIRST.to_string(),
+        name => own(name),
     }
 }
 
@@ -57,7 +57,7 @@ pub fn chip(ui: &mut Ui, settings: &AppSettings) -> Option<String> {
     let button = btn(current).icon(icon::FOLDER_OPEN).caret();
     menu(ui, "project", button.fill(pal().top_button), |ui| {
         for name in names {
-            if item(ui, title(&name), name == settings.project) {
+            if item(ui, &title(&name), name == settings.project) {
                 open = Some(name);
             }
         }
@@ -81,8 +81,8 @@ pub fn list(
             vec2(space.width() - 2.0 * PAD, 27.0),
         );
         flow(ui, place, 9.0, |ui| {
-            let choice = radio(ui, is_open, title(name));
-            if choice.on_hover_text("Open this project").clicked() {
+            let choice = radio(ui, is_open, &title(name));
+            if choice.hint("Open this project").clicked() {
                 *open = Some(name.clone());
             }
         });
@@ -108,7 +108,7 @@ pub fn list(
             let entered = input.show(ui, &mut name).lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let hint = "Keeps its traffic, tabs and marks apart from the others";
-            if ui.add(btn("Create")).on_hover_text(hint).clicked() || entered {
+            if ui.add(btn("Create")).hint(hint).clicked() || entered {
                 let new = name.trim().to_string();
                 let is_known = names
                     .iter()
@@ -135,7 +135,7 @@ fn delete_button(ui: &mut Ui, name: &str) {
         ui.add_space(4.0);
         if ui.add(btn("Delete project").danger()).clicked() {
             match storage::delete_project(name) {
-                Ok(()) => toast(ui.ctx(), format!("{name} deleted")),
+                Ok(()) => toast(ui.ctx(), say("{} deleted", &[&name])),
                 Err(error) => {
                     toast_error(ui.ctx(), format!("{name} could not be deleted: {error}"))
                 }

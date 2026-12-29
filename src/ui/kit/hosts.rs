@@ -94,7 +94,7 @@ pub fn hosts_list(ui: &mut Ui, list: &mut Vec<String>, offer: Option<Offer>) {
         let sign = ui.interact(sign, row.id.with("sign"), Sense::click());
         !sign
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Remove")
+            .hint("Remove")
             .clicked()
     });
     let Some(mut offer) = offer else { return };
@@ -118,7 +118,7 @@ pub fn hosts_list(ui: &mut Ui, list: &mut Vec<String>, offer: Option<Offer>) {
     for host in offer.hosts.iter().take(8) {
         let row = host_row(ui, host, icon::PLUS, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        if row.on_hover_text("Add").clicked() {
+        if row.hint("Add").clicked() {
             list.push(host.clone());
         }
     }

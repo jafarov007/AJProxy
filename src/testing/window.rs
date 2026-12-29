@@ -167,7 +167,9 @@ impl Window {
     }
 
     /// Texts that are exactly this one, outside of the navigation.
+    /// They are given in English, whatever the language of the window is.
     pub fn find_all(&self, text: &str) -> Vec<Rect> {
+        let text = &*crate::lang::t(text);
         let mut found: Vec<Rect> = vec![];
         for seen in &self.texts {
             let is_new = found
@@ -384,6 +386,7 @@ impl Window {
     /// Opens a page with the navigation.
     #[track_caller]
     pub fn go(&mut self, page: &str) {
+        let page = &*crate::lang::t(page);
         let found = self
             .texts
             .iter()

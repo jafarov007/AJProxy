@@ -39,7 +39,7 @@ pub(super) fn toolbar(
         if data.hidden_as_noise > 0 {
             let text = format!("{} hidden as noise", thousands(data.hidden_as_noise));
             let hint = "The noise filters are in Settings";
-            if text_link(ui, &text).on_hover_text(hint).clicked() {
+            if text_link(ui, &text).hint(hint).clicked() {
                 action.open_settings = true;
             }
         }
@@ -48,7 +48,7 @@ pub(super) fn toolbar(
                 ui,
                 format!("{} older removed", thousands(data.older_removed)),
             )
-            .on_hover_text("The oldest requests are removed to limit the memory use.");
+            .hint("The oldest requests are removed to limit the memory use.");
         }
         right = ui.min_rect().left();
     });
@@ -118,7 +118,7 @@ pub(super) fn toolbar(
             );
             ui.add_space(6.0);
             check(ui, &mut filter.only_in_scope, "Only hosts in scope")
-                .on_hover_text("The scope is set in Target map");
+                .hint("The scope is set in Target map");
         });
         menu(ui, "path", title("Path", filter.path_filters.len()), |ui| {
             muted(ui, "Show paths that contain:");
@@ -158,7 +158,7 @@ pub(super) fn toolbar(
 fn title(label: &str, active: usize) -> Btn {
     let text = match active {
         0 => label.to_string(),
-        n => format!("{label} ({n})"),
+        n => say("{} ({})", &[&label, &n]),
     };
     btn(text).caret()
 }

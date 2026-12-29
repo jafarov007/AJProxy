@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::proxy::cert;
+use crate::proxy::{cert, cert_installer};
 
 /// Comes from the proxy itself, see `landing.rs`.
 pub const START_PAGE: &str = "http://ajproxy/";
@@ -107,11 +107,25 @@ pub fn open(proxy: &Proxy, url: &str) -> Result<String, String> {
         match result {
             Ok(true) => return Ok("Firefox started".into()),
             Ok(false) => {
+                if let Some(command) = cert_installer::how_to_install_the_tool() {
+                    crate::problems::tell(
+                        "Firefox does not trust the certificate, because certutil is not installed",
+                        format!(
+                            "HTTPS pages show a warning and cannot be read. Run this in a \
+                             terminal, close Firefox and press Open browser again: {command}"
+                        ),
+                    );
+                    return Ok(
+                        "Firefox started, but it does not trust the certificate yet. \
+                               The problems at the top say what to do"
+                            .into(),
+                    );
+                }
                 return Ok(
                     "Firefox started. If it shows certificate warnings, trust the CA in \
                            Settings first"
                         .into(),
-                )
+                );
             }
             Err(error) => problems.push(format!("{}: {error}", name(&program))),
         }

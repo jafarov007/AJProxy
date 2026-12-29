@@ -47,7 +47,7 @@ pub fn marked_tabs(
                     (W::Medium, p.t2)
                 };
                 let name = if name.is_empty() { "Unnamed" } else { name };
-                let text = layout_cut(&row, name, font(weight, 13.0), color, 200.0);
+                let text = layout_cut(&row, &own(name), font(weight, 13.0), color, 200.0);
                 let cross = if is_on { 20.0 } else { 0.0 };
                 let size = vec2(text.size().x + 22.0 + cross, 30.0);
                 let (place, tab) = row.allocate_exact_size(size, Sense::click());
@@ -88,7 +88,7 @@ pub fn marked_tabs(
                 tab.context_menu(|ui| list(ui, i));
             }
             let add = row.add(icon_btn(icon::PLUS).ghost());
-            out.add = add.on_hover_text("New tab").clicked();
+            out.add = add.hint("New tab").clicked();
             let used = row.min_rect();
             ui.allocate_rect(used, Sense::hover());
         });
@@ -120,7 +120,7 @@ pub fn plain_tabs(
                         (W::Medium, p.t2)
                     };
                     let name = if name.is_empty() { "Unnamed" } else { name };
-                    let text = layout_cut(ui, name, font(weight, 13.0), color, 160.0);
+                    let text = layout_cut(ui, &own(name), font(weight, 13.0), color, 160.0);
                     let size = vec2(text.size().x + 22.0, 26.0);
                     let (place, tab) = ui.allocate_exact_size(size, Sense::click());
                     let color = if tab.hovered() { p.t0 } else { color };

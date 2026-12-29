@@ -23,9 +23,9 @@ pub struct Btn {
 }
 
 /// A button. An icon alone makes a square one, which then needs a tooltip.
-pub fn btn(text: impl Into<String>) -> Btn {
+pub fn btn(text: impl AsRef<str>) -> Btn {
     Btn {
-        text: text.into(),
+        text: text.as_ref().to_string(),
         icon: None,
         kind: Kind::Normal,
         is_small: false,
@@ -133,7 +133,7 @@ impl Widget for Btn {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, &self.text));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, t(&self.text)));
         if !ui.is_rect_visible(rect) {
             return response;
         }
@@ -265,7 +265,7 @@ pub fn toggle_with(ui: &mut Ui, on: &mut bool, warm: bool, text: &str, gap: f32)
         *on = !*on;
         response.mark_changed();
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, *on, text));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, *on, t(text)));
     let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.1);
     let track = Align2::LEFT_CENTER.align_size_within_rect(vec2(32.0, 18.0), rect);
     let full = if warm { p.req } else { p.t0 };
@@ -312,7 +312,7 @@ fn check_with(ui: &mut Ui, on: &mut bool, text: &str, round: bool) -> Response {
         *on = !*on;
         response.mark_changed();
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, *on, text));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, *on, t(text)));
     let square = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(15.0), rect);
     let rounding = Rounding::same(if round { 7.5 } else { 3.0 });
     let painter = ui.painter();

@@ -118,6 +118,7 @@ impl AJProxyApp {
         filters::update_header_injection_rules(app.settings.header_injection_rules.clone());
         holding::choose_frame_hosts(app.settings.ws_scope_hosts.clone());
         crate::theme::follow(ctx, app.settings.appearance, false);
+        crate::lang::choose(app.settings.language);
         app.open_apis(ctx);
         app.follow_keep_traffic(ctx);
         app.finish_switching(ctx);
@@ -538,6 +539,7 @@ impl AJProxyApp {
     /// Draws the window.
     pub fn show(&mut self, ctx: &egui::Context) {
         crate::theme::follow(ctx, self.settings.appearance, self.system_is_dark);
+        crate::lang::choose(self.settings.language);
         self.sync_live_traffic();
         apis::receive(ctx, &mut self.apis);
         crawl::follow(ctx, &mut self.crawl, &self.settings.scope);

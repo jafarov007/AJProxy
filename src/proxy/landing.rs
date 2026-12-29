@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::cert;
+use super::cert_installer::how_to_install_the_tool;
 use crate::models::Target;
 use crate::net::connection::{Stream, Wire};
 use crate::net::message::{header, read_head, Request};
@@ -115,13 +116,19 @@ pub fn respond(client: &mut impl Write, head: &str, local: SocketAddr) -> io::Re
             "text/html; charset=utf-8",
             // Nobody else can put it into a page of theirs.
             "X-Frame-Options: DENY\r\n",
-            PAGE.as_bytes(),
+            crate::lang::page(PAGE).as_bytes(),
         ),
         "/ok" => send(client, "200 OK", "text/plain", &more, b"ok"),
         "/state" => {
             let tried = TRIED.load(Ordering::Relaxed);
             let steps: Vec<bool> = (0..4).map(|step| tried & 1 << step != 0).collect();
-            let state = serde_json::json!({"address": local.to_string(), "steps": steps});
+            // Nobody else has to know what this computer lacks.
+            let needs = local.ip().is_loopback().then(how_to_install_the_tool);
+            let state = serde_json::json!({
+                "address": local.to_string(),
+                "steps": steps,
+                "needs": needs.flatten(),
+            });
             let state = state.to_string();
             send(client, "200 OK", "application/json", "", state.as_bytes())
         }

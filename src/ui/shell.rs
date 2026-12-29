@@ -184,9 +184,9 @@ pub fn rail(
             *active = item.tab;
         }
         match (keys, *narrow) {
-            (Some(n), true) => response.on_hover_text(format!("{} (Ctrl+{n})", item.label)),
-            (Some(n), false) => response.on_hover_text(format!("Ctrl+{n}")),
-            (None, true) => response.on_hover_text(item.label),
+            (Some(n), true) => response.hint(format!("{} (Ctrl+{n})", t(item.label))),
+            (Some(n), false) => response.hint(format!("Ctrl+{n}")),
+            (None, true) => response.hint(item.label),
             (None, false) => response,
         };
     };
@@ -319,7 +319,7 @@ pub fn top_bar(
         let port = settings.main_listener().map_or(8080, |l| l.bind_port);
         let open = ui
             .add(btn("Open browser").icon(icon::GLOBE).fill(p.top_button))
-            .on_hover_text(format!(
+            .hint(format!(
                 "Start a browser that sends its traffic through 127.0.0.1:{port}"
             ));
         if open.clicked() {
@@ -331,7 +331,7 @@ pub fn top_bar(
         };
         if ui
             .add(icon_btn(glyph_name).fill(p.top_button))
-            .on_hover_text(hint)
+            .hint(hint)
             .clicked()
         {
             settings.appearance = other;
@@ -382,7 +382,7 @@ fn intercept_chip(ui: &mut Ui, intercept: &mut InterceptState, held: usize) {
     if response.clicked() {
         on = !on;
     }
-    response.on_hover_text("Hold messages until you forward or drop them");
+    response.hint("Hold messages until you forward or drop them");
     if on != intercept.enabled {
         intercept.enabled = on;
         crate::proxy::holding::hold_http(on);
@@ -418,7 +418,7 @@ fn rate_chip(ui: &mut Ui, entries: &[Arc<HttpEntry>]) {
         x += galley.size().x;
         ui.painter().galley(at, galley, p.t1);
     }
-    response.on_hover_text("Requests in the last 30 seconds");
+    response.hint("Requests in the last 30 seconds");
 }
 
 fn listener_chip(ui: &mut Ui, settings: &AppSettings) -> egui::Response {
@@ -434,7 +434,7 @@ fn listener_chip(ui: &mut Ui, settings: &AppSettings) -> egui::Response {
         .find(|(_, state)| matches!(state, State::Failed(_)));
     let (text, color): (String, Color32) = match (states.as_slice(), failed) {
         ([], _) => ("No listener".into(), p.chart[3]),
-        (_, Some((address, _))) => (format!("Not on {address}"), p.chart[3]),
+        (_, Some((address, _))) => (say("Not on {}", &[&address]), p.chart[3]),
         ([(address, _)], _) => (address.clone(), p.ok),
         ([(address, _), rest @ ..], _) => (format!("{address} +{}", rest.len()), p.ok),
     };
@@ -460,7 +460,7 @@ fn listener_chip(ui: &mut Ui, settings: &AppSettings) -> egui::Response {
         text,
         p.t0,
     );
-    response.on_hover_text(hint)
+    response.hint(hint)
 }
 
 pub fn open_browser(ctx: &egui::Context, settings: &AppSettings) {

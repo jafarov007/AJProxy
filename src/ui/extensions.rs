@@ -109,14 +109,14 @@ fn installed(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &mut
             }
         }
         let reload = ui.add(btn("Reload").icon(icon::ARROW_CLOCKWISE));
-        if reload.on_hover_text("Read the files again").clicked() {
+        if reload.hint("Read the files again").clicked() {
             state.reload(enabled);
             toast(ui.ctx(), "Extensions reloaded");
         }
         let folder = extensions::dir().to_string_lossy().into_owned();
         let button = ui.add(icon_btn(icon::FOLDER_OPEN).ghost());
         if button
-            .on_hover_text(format!(
+            .hint(format!(
                 "Your extensions are in {folder}\nClick to copy the path"
             ))
             .clicked()
@@ -211,7 +211,7 @@ fn installed(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &mut
                 glyph_fill(ui, center, icon_fill::WARNING, 15.0, status_text(500));
                 let spot = Rect::from_center_size(center, vec2(18.0, 18.0));
                 ui.interact(spot, ui.id().with(("error", i)), egui::Sense::hover())
-                    .on_hover_text(error);
+                    .hint(error);
                 place.min.x += 21.0;
             }
             if place.width() > 30.0 {
@@ -326,12 +326,10 @@ fn color_of(is_selected: bool) -> egui::Color32 {
 }
 
 fn about(extension: &Extension) -> String {
-    [&extension.version, &extension.author]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" by ")
+    match (extension.version.as_str(), extension.author.as_str()) {
+        ("", only) | (only, "") => only.to_string(),
+        (version, author) => say("{} by {}", &[&version, &author]),
+    }
 }
 
 fn source(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &[String]) {
@@ -355,7 +353,7 @@ fn source(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState, enabled: &[Strin
         } else if extension.is_built_in {
             let button = ui.add(btn("Edit a copy").icon(icon::COPY));
             if button
-                .on_hover_text("Included extensions cannot be changed")
+                .hint("Included extensions cannot be changed")
                 .clicked()
             {
                 match extensions::create(&extension.id, Some(&extension.source)) {
@@ -535,11 +533,11 @@ fn findings(ui: &mut Ui, rect: Rect, state: &mut ExtensionsState) -> Option<u32>
             clicked = Some(finding.entry_id);
         }
 
-        let detail = match finding.detail.as_str() {
-            "" => format!("Found by {}", finding.extension),
-            detail => format!("{detail}\nFound by {}", finding.extension),
-        };
-        let response = response.on_hover_text(detail);
+        let mut detail = say("Found by {}", &[&finding.extension]);
+        if !finding.detail.is_empty() {
+            detail = format!("{}\n{detail}", t(&finding.detail));
+        }
+        let response = response.hint(detail);
         if response.clicked() {
             clicked = Some(finding.entry_id);
         }

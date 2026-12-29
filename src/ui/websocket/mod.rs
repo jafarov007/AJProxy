@@ -195,7 +195,7 @@ fn message_cell(ui: &Ui, place: Rect, frame: &WsFrameEntry, link: Option<&Link>,
         match operation.name.as_str() {
             "" => add(&operation.label(), font(W::Medium, 12.5), pal().t0),
             name => {
-                add(name, font(W::Medium, 12.5), pal().t0);
+                add(&own(name), font(W::Medium, 12.5), pal().t0);
                 add(word, font(W::Regular, 12.5), pal().t2);
             }
         }

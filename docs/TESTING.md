@@ -59,6 +59,9 @@ The boxes have no network and do not see your files. The internet is
   computer in the tests, where packets are not lost or delayed.
 - Active scans of sites that others wrote. How often they are wrong there is not
   known.
+- **The look in Turkish.** The approved pictures are in English. To see the
+  pages in Turkish, and a list of the texts that have no translation, run
+  `TURKISH=1 SHOTS=/tmp/pages cargo test shots -- --ignored --nocapture`.
 - Upstream proxies that others wrote. The tests have a proxy of their own.
 - iPhones as clients. An Android phone was tried by hand on 29 December 2026.
 - Transparent listeners with a virtual machine or an iPhone. An Android phone was
@@ -74,6 +77,8 @@ The boxes have no network and do not see your files. The internet is
 ## When you change something
 
 - **A new function** gets a scenario that uses it the way people do.
+- **A new text** gets its line in `src/lang/turkish.txt`. Names from a site or
+  the user go through `own`, so that they are never translated.
 - **A bug** gets a scenario that fails first.
 - **A page that looks different on purpose:** look at the new pictures in
   `target/scenarios`, then approve them with

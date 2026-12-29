@@ -267,10 +267,7 @@ fn group_bar(
                 .small();
             let response = ui.add(button.enabled(problem.is_none()));
             let hint = "Holds back the end of each request until the server has all the rest, and then sends all ends at the same moment";
-            if response
-                .on_hover_text(problem.as_deref().unwrap_or(hint))
-                .clicked()
-            {
+            if response.hint(problem.as_deref().unwrap_or(hint)).clicked() {
                 send_group(ui, tabs);
             }
         }
@@ -281,7 +278,7 @@ fn group_bar(
             for tab in tabs.iter_mut() {
                 ui.horizontal(|ui| {
                     ui.set_height(30.0);
-                    let name: String = tab.name.chars().take(26).collect();
+                    let name = own(&tab.name.chars().take(26).collect::<String>());
                     check(ui, &mut tab.in_group, &name);
                     if tab.in_group {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -298,7 +295,7 @@ fn group_bar(
                 1 => "The server got the ends of all requests with one packet, whatever happened on the way",
                 _ => "With HTTP/2, the ends of all requests to a server fit into one packet",
             };
-            muted(ui, describe_spread(spread)).on_hover_text(hint);
+            muted(ui, describe_spread(spread)).hint(hint);
         }
         end = ui.min_rect().left();
     });
@@ -431,10 +428,10 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> 
         check(ui, &mut tab.fix_content_length, "Update Content-Length");
         if let Some(session) = &session {
             let name = &session.session().name;
-            let shown: String = name.chars().take(16).collect();
+            let shown = own(&name.chars().take(16).collect::<String>());
             let mut is_used = !tab.without_session;
             check(ui, &mut is_used, &shown)
-                .on_hover_text(format!("Send it with the values of the session “{name}”"));
+                .hint(format!("Send it with the values of the session “{name}”"));
             tab.without_session = !is_used;
         }
     });
@@ -450,7 +447,7 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> 
         } else {
             let ready = !tab.target_host.trim().is_empty();
             let button = btn("Send").icon(icon::PAPER_PLANE_RIGHT).primary();
-            let response = ui.add(button.enabled(ready)).on_hover_text(if ready {
+            let response = ui.add(button.enabled(ready)).hint(if ready {
                 "Ctrl+Enter"
             } else {
                 "Enter a host first"
@@ -468,7 +465,7 @@ fn target_bar(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab, scope: &Scope) -> 
         }
         let button = ui.add(icon_btn(icon::SCAN));
         let hint = "Scan this request for problems. Nothing is sent before you start it";
-        if button.on_hover_text(hint).clicked() {
+        if button.hint(hint).clicked() {
             to = Some(Tool::Scanner);
         }
     });
@@ -482,9 +479,14 @@ struct Line {
     note: String,
 }
 
+/// What `changes` calls the parts of a first line.
+const PARTS: [&str; 3] = ["method", "path", "protocol"];
+
 fn describe(changes: &[Change]) -> Line {
     let name = |change: &Change| match change.name.as_str() {
-        "" => "text".to_string(),
+        "" => t("text").into_owned(),
+        // The others are keys of the body or the address.
+        name if PARTS.contains(&name) || name.contains(' ') => t(name).into_owned(),
         name => name.to_string(),
     };
     let first = &changes[0];
@@ -497,9 +499,9 @@ fn describe(changes: &[Change]) -> Line {
         }
     };
     let note = match changes {
-        [one] => name(one),
-        [a, b] => format!("{} and {}", name(a), name(b)),
-        [a, rest @ ..] => format!("{} and {} more", name(a), rest.len()),
+        [one] => own(&name(one)),
+        [a, b] => say("{} and {}", &[&name(a), &name(b)]),
+        [a, rest @ ..] => say("{} and {} more", &[&name(a), &rest.len()]),
         [] => unreachable!(),
     };
     Line { old, new, note }
@@ -534,7 +536,9 @@ fn line(ui: &Ui, tab: &RepeaterTab, send: &RepeaterSend) -> Line {
     }
     let changes = compare(ui, &base, &comparable(ui, &send.draft), true);
     match (changes.as_slice(), &tab.origin, tab.against) {
-        ([], Some((id, _)), _) if target.is_none() => plain("as captured", format!("Request {id}")),
+        ([], Some((id, _)), _) if target.is_none() => {
+            plain("as captured", say("Request {}", &[&id]))
+        }
         ([], _, Some(number)) => plain("no change", format!("same as send {number}")),
         ([], ..) => plain("no change", String::new()),
         (changes, ..) => describe(changes),
@@ -729,7 +733,7 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let mut wants_schema = false;
     let rest = header(ui, rect, "Request", Tone::Request, |ui| {
         let button = ui.add(icon_btn(icon::COPY).small().ghost());
-        if button.on_hover_text("Copy request").clicked() {
+        if button.hint("Copy request").clicked() {
             copy(ui, tab.draft.text.clone(), "Request");
         }
         view_switch(ui, &mut tab.view, &tab.draft);
@@ -740,7 +744,7 @@ fn request(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         };
         if !hint.is_empty() && ui.available_width() > 90.0 {
             let button = btn("Get schema").small().ghost();
-            wants_schema = ui.add(button).on_hover_text(hint).clicked();
+            wants_schema = ui.add(button).hint(hint).clicked();
         }
         if let (Some(text), false) = (text, changes.is_empty()) {
             muted(ui, text);
@@ -779,7 +783,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
     let rest = header(ui, rect, "Response", Tone::Response, |ui| {
         if let Some(answer) = answer.filter(|a| !a.is_error) {
             let button = ui.add(icon_btn(icon::COPY).small().ghost());
-            if button.on_hover_text("Copy response").clicked() {
+            if button.hint("Copy response").clicked() {
                 copy(ui, answer.text.clone(), "Response");
             }
             if answer.indented.is_some() {
@@ -789,7 +793,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
                 } else {
                     "Show JSON as it was sent"
                 };
-                if button.on_hover_text(hint).clicked() {
+                if button.hint(hint).clicked() {
                     is_raw = !is_raw;
                 }
             }
@@ -798,7 +802,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
         if crate::openapi::looks_like_one(body.as_bytes()) {
             let button = btn("Open as API").icon(icon::BRACKETS_CURLY).small();
             let hint = "Shows everything in it as ready requests, on the page Target map";
-            is_opened = ui.add(button).on_hover_text(hint).clicked();
+            is_opened = ui.add(button).hint(hint).clicked();
         }
         if tab.sends.len() > 1 {
             let title = match against {
@@ -810,7 +814,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
                     against = None;
                 }
                 for send in tab.sends.iter().rev().take(30) {
-                    let text = format!("Send {}", send.number);
+                    let text = say("Send {}", &[&send.number]);
                     if item(ui, &text, against == Some(send.number)) {
                         against = Some(send.number);
                     }
@@ -833,7 +837,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
                     true => format!("The session “{name}” was over, so it logged in again and sent the request once more"),
                     false => format!("Sent with the session “{name}”"),
                 };
-                glyph_label(ui, icon::KEY, 14.0, pal().t2).on_hover_text(hint);
+                glyph_label(ui, icon::KEY, 14.0, pal().t2).hint(hint);
             }
             status_in_row(ui, answer.status);
         }
@@ -849,7 +853,7 @@ fn response(ui: &mut Ui, rect: Rect, tab: &mut RepeaterTab) -> bool {
                 rest,
                 icon::HOURGLASS,
                 "Waiting for the response",
-                &format!("{waited} s"),
+                &say("{} s", &[&waited]),
             );
         }
         (_, Some(answer)) if answer.is_error => {

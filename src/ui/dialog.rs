@@ -9,24 +9,25 @@ pub type Kind<'a> = (&'a str, &'a [&'a str]);
 #[cfg_attr(test, allow(dead_code))]
 mod system {
     use super::*;
+    use crate::lang::t;
     use rfd::FileDialog;
 
     pub fn save(name: &str, (kind, endings): Kind) -> Option<PathBuf> {
         let dialog = FileDialog::new().set_file_name(name);
-        dialog.add_filter(kind, endings).save_file()
+        dialog.add_filter(t(kind), endings).save_file()
     }
 
     pub fn open(title: &str, (kind, endings): Kind) -> Option<PathBuf> {
-        let dialog = FileDialog::new().set_title(title);
+        let dialog = FileDialog::new().set_title(t(title));
         match endings {
             [] => dialog.pick_file(),
-            _ => dialog.add_filter(kind, endings).pick_file(),
+            _ => dialog.add_filter(t(kind), endings).pick_file(),
         }
     }
 
     pub fn open_several(title: &str, (kind, endings): Kind) -> Option<Vec<PathBuf>> {
-        let dialog = FileDialog::new().set_title(title);
-        dialog.add_filter(kind, endings).pick_files()
+        let dialog = FileDialog::new().set_title(t(title));
+        dialog.add_filter(t(kind), endings).pick_files()
     }
 }
 

@@ -262,7 +262,7 @@ fn target_bar(
         if is_closed {
             tab.target_url = url;
         } else {
-            address.on_hover_text("Disconnect to change the address");
+            address.hint("Disconnect to change the address");
         }
         menu(ui, "ws_captured", btn("Captured").caret(), |ui| {
             let mut found: Vec<(String, &WsConnection)> = vec![];
@@ -291,13 +291,13 @@ fn target_bar(
             .count()
         {
             0 => "Handshake".to_string(),
-            count => format!("Handshake, {}", plural(count, "header")),
+            count => say("Handshake, {}", &[&plural(count, "header")]),
         };
         let hint = "The headers of the connection, and a message that always goes first";
         menu(ui, "ws_handshake", btn(title).caret(), |ui| {
             handshake(ui, tab)
         })
-        .on_hover_text(hint);
+        .hint(hint);
     });
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
@@ -305,7 +305,7 @@ fn target_bar(
             .icon(icon::PAPER_PLANE_RIGHT)
             .primary()
             .enabled(ready);
-        let clicked = ui.add(button).on_hover_text("Ctrl+Enter").clicked();
+        let clicked = ui.add(button).hint("Ctrl+Enter").clicked();
         let shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let target = Target::from_url(tab.target_url.trim());
         let refusal = target.and_then(|target| scope.refusal(&target));
@@ -419,8 +419,7 @@ fn editor(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
                 _ => "Send on one line",
             };
             flow(ui, foot, 0.0, |ui| {
-                check(ui, &mut tab.one_line, name)
-                    .on_hover_text("The line breaks are only there to edit it")
+                check(ui, &mut tab.one_line, name).hint("The line breaks are only there to edit it")
             });
         }
     }
@@ -449,7 +448,7 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
             return;
         }
         let button = ui.add(icon_btn(icon::ERASER).small().ghost());
-        clear = button.on_hover_text("Clear conversation").clicked();
+        clear = button.hint("Clear conversation").clicked();
         muted(
             ui,
             format!(
@@ -578,10 +577,7 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
                     again = Some(i);
                 }
                 let button = ui.add(btn("Edit").icon(icon::PENCIL_SIMPLE).small().ghost());
-                if button
-                    .on_hover_text("Puts this message into the editor")
-                    .clicked()
-                {
+                if button.hint("Puts this message into the editor").clicked() {
                     edit = Some(i);
                 }
                 place.max.x = ui.min_rect().left() - 12.0;
@@ -602,7 +598,7 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
             opcode_name(&frame.opcode),
             short_size(frame.length)
         );
-        if response.on_hover_text(kind).clicked() {
+        if response.hint(kind).clicked() {
             select = Some((!is_on).then_some(i));
         }
     });
@@ -618,7 +614,7 @@ fn conversation(ui: &mut Ui, rect: Rect, tab: &mut WsRepeaterTab) {
                 select = Some(None);
             }
             let button = ui.add(icon_btn(icon::COPY).small().ghost());
-            if button.on_hover_text("Copy message").clicked() {
+            if button.hint("Copy message").clicked() {
                 copy(ui, frame.payload.clone(), "Message");
             }
         });

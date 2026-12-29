@@ -135,8 +135,12 @@ fn summary(ui: &mut Ui, rect: Rect, state: &mut ComparerState, diff: &Diff, is_e
             .galley(pos2(x, at.top() + ascent - unit_ascent), unit, p.t1);
         ui.add_space(21.0);
         let count = diff.places.len();
-        let differ = if count == 1 { "differs" } else { "differ" };
-        muted(ui, format!("{} {differ}", plural(count, "place")));
+        let text = if count == 1 {
+            "{} differs"
+        } else {
+            "{} differ"
+        };
+        muted(ui, say(text, &[&plural(count, "place")]));
         if count == 0 || state.is_editing {
             return;
         }
@@ -144,26 +148,26 @@ fn summary(ui: &mut Ui, rect: Rect, state: &mut ComparerState, diff: &Diff, is_e
         ui.spacing_mut().item_spacing.x = 7.0;
         let place = state.place.min(count - 1);
         let up = ui.add(icon_btn(icon::ARROW_UP).small());
-        if up.on_hover_text("Previous difference").clicked() {
+        if up.hint("Previous difference").clicked() {
             (state.place, state.jump) = ((place + count - 1) % count, true);
         }
-        strong(ui, format!("{} of {count}", place + 1));
+        strong(ui, say("{} of {}", &[&(place + 1), &count]));
         let down = ui.add(icon_btn(icon::ARROW_DOWN).small());
-        if down.on_hover_text("Next difference").clicked() {
+        if down.hint("Next difference").clicked() {
             (state.place, state.jump) = ((place + 1) % count, true);
         }
     });
     let right = Rect::from_min_max(rect.min, rect.max - vec2(10.0, 0.0));
     flow_right(ui, right, 7.0, |ui| {
         let clear = ui.add(icon_btn(icon::ERASER).ghost());
-        if clear.on_hover_text("Clear both sides").clicked() {
+        if clear.hint("Clear both sides").clicked() {
             let new = ComparerState::default();
             (state.left_text, state.right_text) = (new.left_text, new.right_text);
             (state.left_label, state.right_label) = (new.left_label, new.right_label);
             state.is_editing = true;
         }
         let swap = ui.add(icon_btn(icon::ARROWS_LEFT_RIGHT).ghost());
-        if swap.on_hover_text("Swap sides").clicked() {
+        if swap.hint("Swap sides").clicked() {
             std::mem::swap(&mut state.left_text, &mut state.right_text);
             std::mem::swap(&mut state.left_label, &mut state.right_label);
         }
@@ -232,7 +236,7 @@ fn side_header(
                     }
                     let name = format!("{kind} {}", entry.id);
                     let path: String = entry.path.chars().take(40).collect();
-                    if item(ui, &format!("{name}   {path}"), *label == name) {
+                    if item(ui, &format!("{}   {path}", t(&name)), *label == name) {
                         chosen = Some((name, entry.clone(), is_response));
                     }
                 }
@@ -263,7 +267,7 @@ fn side_header(
             } else {
                 "Edit the texts"
             };
-            if button.on_hover_text(hint).clicked() {
+            if button.hint(hint).clicked() {
                 *is_editing = !*is_editing;
             }
         }

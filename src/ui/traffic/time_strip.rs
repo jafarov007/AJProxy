@@ -68,7 +68,7 @@ pub(super) fn time_strip(ui: &mut Ui, rect: Rect, data: &View, filter: &mut Filt
             );
         }
         right = (
-            format!("{} to {}", clock(from, true), clock(to, true)),
+            format!("{} {} {}", clock(from, true), t("to"), clock(to, true)),
             W::Semi,
             p.t0,
         );
@@ -88,7 +88,7 @@ pub(super) fn time_strip(ui: &mut Ui, rect: Rect, data: &View, filter: &mut Filt
     painter.text(
         pos2(chart.left() + 332.0, y),
         Align2::CENTER_CENTER,
-        hint,
+        t(hint),
         label,
         p.t2,
     );

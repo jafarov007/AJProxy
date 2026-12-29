@@ -222,7 +222,7 @@ fn scope_menu(ui: &mut Ui, scope: &mut Scope) {
             }
         }
     })
-    .on_hover_text(hint);
+    .hint(hint);
 }
 
 fn toolbar(
@@ -274,10 +274,13 @@ fn toolbar(
             host.endpoints.iter().filter(sent).count()
         };
         let tested: usize = targets.hosts.iter().map(tested).sum();
-        let text = format!(
-            "{}, {}, {tested} tested",
-            plural(targets.hosts.len(), "host"),
-            plural(endpoints, "endpoint")
+        let text = say(
+            "{}, {}, {} tested",
+            &[
+                &plural(targets.hosts.len(), "host"),
+                &plural(endpoints, "endpoint"),
+                &tested,
+            ],
         );
         let galley = layout(ui, text.as_str(), font(W::Regular, 12.0), pal().t2);
         if ui.available_width() > galley.size().x + 8.0 {
@@ -389,9 +392,7 @@ fn host_row(
     let mut in_scope = is_in_scope(scope, host);
     let place = Rect::from_min_size(pos2(left + 39.0, rect.top()), vec2(15.0, rect.height()));
     let changed = flow(ui, place, 0.0, |ui| check(ui, &mut in_scope, ""))
-        .on_hover_text(
-            "In scope. The tools send nothing to other hosts, and History can leave them out.",
-        )
+        .hint("In scope. The tools send nothing to other hosts, and History can leave them out.")
         .changed();
     if let (true, Some(target)) = (changed, Target::from_url(&host.origin)) {
         scope.set(&target, in_scope);
@@ -474,7 +475,7 @@ fn endpoint_row(
         let start = table.cell(rect, 2);
         let place = start.with_max_x(table.cell(rect, 6).right());
         let answers = plural(endpoint.message_answers, "answer");
-        let text = format!("WebSocket, {answers}");
+        let text = say("WebSocket, {}", &[&answers]);
         cell(ui, place, Align::Min, &text, font(W::Regular, 12.5), p.t2);
     }
     for (i, method) in METHODS.iter().enumerate().filter(|_| !is_socket) {
@@ -577,7 +578,7 @@ fn method_cell(
 fn times(count: usize) -> String {
     match count {
         1 => "once".to_string(),
-        n => format!("{} times", thousands(n)),
+        n => say("{} times", &[&thousands(n)]),
     }
 }
 
@@ -606,7 +607,10 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
     let is_socket = endpoint.entries.is_empty();
     let text = match is_socket {
         true => place,
-        false => format!("{place}, median {}", short_duration(endpoint.median_ms)),
+        false => say(
+            "{}, median {}",
+            &[&place, &short_duration(endpoint.median_ms)],
+        ),
     };
     cell(
         ui,
@@ -632,7 +636,7 @@ fn details(ui: &mut Ui, rect: Rect, host: &Host, endpoint: &Endpoint) -> Option<
         }
         if let Some(newest) = endpoint.newest_message {
             let button = ui.add(show(plural(endpoint.messages, "message")));
-            if button.on_hover_text("Shows the last one of them").clicked() {
+            if button.hint("Shows the last one of them").clicked() {
                 action = Some(Action::ShowMessage(newest));
             }
             let button = btn("Repeater").icon(icon::REPEAT).small();

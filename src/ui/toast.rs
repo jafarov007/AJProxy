@@ -55,7 +55,7 @@ pub fn clear(ctx: &Context) {
 
 pub fn copy(ui: &Ui, text: String, what: &str) {
     ui.output_mut(|o| o.copied_text = text);
-    toast(ui.ctx(), format!("{what} copied"));
+    toast(ui.ctx(), say("{} copied", &[&what]));
 }
 
 pub fn show_toasts(ctx: &Context) {
@@ -97,7 +97,7 @@ fn draw(ui: &mut Ui, toast: &Toast) {
     };
     popup_frame().show(ui, |ui| {
         let font = font(W::Regular, 13.0);
-        let text = ui.fonts(|f| f.layout(toast.text.clone(), font, p.t0, 400.0));
+        let text = ui.fonts(|f| f.layout(t(&toast.text).into(), font, p.t0, 400.0));
         let size = vec2(text.size().x + 41.0, text.size().y.max(18.0) + 10.0);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         glyph_fill(

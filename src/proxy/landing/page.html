@@ -91,6 +91,7 @@ footer { margin-top: 26px; }
     <div class="stop"><b>The site</b><p>Any that you open</p></div>
   </div>
   <p id="untrusted" hidden style="margin-top: 14px">This browser does not trust the certificate of AJProxy yet. <a href="#device">Set it up</a></p>
+  <div id="needs" hidden style="margin-top: 14px"><p>This browser does not trust the certificate of AJProxy yet, because <b>certutil</b> is not installed on this computer. Run this in a terminal, close Firefox and press <b>Open browser</b> again:</p><p style="margin-top: 8px"><code id="command"></code></p></div>
 
   <h2>Try it</h2>
   <ol class="steps" id="tour">
@@ -137,7 +138,7 @@ const $ = id => document.getElementById(id);
 const agent = navigator.userAgent;
 const isPhone = /Android|iPhone|iPad|iPod/.test(agent) || /Macintosh/.test(agent) && navigator.maxTouchPoints > 1;
 const isOwnName = location.hostname === "ajproxy";
-let address = location.host, isTrusted = null, isProxied = isOwnName, hasFile = false;
+let address = location.host, isTrusted = null, isProxied = isOwnName, hasFile = false, needs = null;
 let kind = /Android/.test(agent) ? "android" : isPhone ? "ios" : /Firefox/.test(agent) ? "firefox" : "computer";
 
 // What to do, and how the page can tell that it is done.
@@ -179,7 +180,11 @@ function show() {
     element.textContent = isTrusted === null ? "Checking HTTPS…" : isTrusted ? "✓ HTTPS can be read" : "HTTPS cannot be read yet";
     element.classList.toggle("ok", isTrusted === true);
   }
-  $("untrusted").hidden = isTrusted !== false;
+  // Only Firefox needs that program to be set up.
+  const isStuck = isTrusted === false && needs && /Firefox/.test(agent);
+  $("needs").hidden = !isStuck;
+  $("command").textContent = needs ?? "";
+  $("untrusted").hidden = isTrusted !== false || isStuck;
   $("back").hidden = isTrusted !== true;
   for (const element of document.querySelectorAll("[data-address]")) element.textContent = address;
   for (const element of document.querySelectorAll("[data-port]")) element.textContent = address.match(/\d+$/)?.[0] ?? "8080";
@@ -197,6 +202,7 @@ async function look() {
     const state = await fetch("/state", { cache: "no-store" }).then(r => r.json(), () => null);
     if (state) {
       if (isOwnName) address = state.address;
+      needs = state.needs;
       state.steps.forEach((isDone, i) => $("tour").children[i].classList.toggle("done", isDone));
     }
     // A real connection with the certificate, which the browser accepts or not.
